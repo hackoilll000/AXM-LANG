@@ -5,6 +5,7 @@ members = [
     "crates/axm-manifest",
     "crates/axm-lexer",
     "crates/axm-parser",
+    "crates/axm-sema",
 ]
 
 [workspace.package]

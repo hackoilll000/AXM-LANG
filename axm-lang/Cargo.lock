@@ -27,3 +27,12 @@ dependencies = [
  "axm-diag",
  "axm-lexer",
 ]
+
+[[package]]
+name = "axm-sema"
+version = "4.0.0"
+dependencies = [
+ "axm-diag",
+ "axm-manifest",
+ "axm-parser",
+]

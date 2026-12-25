@@ -1,0 +1,14 @@
+[package]
+name = "axm-sema"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+axm-diag = { path = "../axm-diag" }
+axm-manifest = { path = "../axm-manifest" }
+axm-parser = { path = "../axm-parser" }
+
+[lints]
+workspace = true
