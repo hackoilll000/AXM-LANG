@@ -4,7 +4,7 @@
  */
 
 import { Diagnostic } from './diagnostics';
-import { AxmManifest, parseAxmToml } from './manifest';
+import { AxmManifest, generateAxmLock, parseAxmToml } from './manifest';
 import { AstModule, parseAxm } from './parser';
 import { SemaReport, analyzeSemantics } from './sema';
 import { IrResult, buildAndOptimizeIr } from './ir';
@@ -20,6 +20,7 @@ import {
 
 export interface CompileOutput {
   manifest: AxmManifest;
+  lockfile: string;
   tokens: Token[];
   ast: AstModule;
   sema: SemaReport;
@@ -54,11 +55,13 @@ export function compileAxm(source: string, tomlSource: string, fileName = 'main.
   const wgsl = emitWgsl(parseRes.ast);
   const sv = emitSystemVerilog(parseRes.ast);
   const webHtml = emitWebBundleHtml(parseRes.ast);
+  const lockfile = generateAxmLock(manifestRes.manifest, source, fileName);
 
   const end = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   return {
     manifest: manifestRes.manifest,
+    lockfile,
     tokens: parseRes.tokens,
     ast: parseRes.ast,
     sema,

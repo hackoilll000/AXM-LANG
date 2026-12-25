@@ -452,4 +452,26 @@ fn main() -> ExitCode {
 }
 `,
   },
+  {
+    path: 'editors/axm.tmLanguage.json',
+    language: 'json',
+    description: 'TextMate syntax grammar for VS Code, Acode, and Neovim highlighting of .axm files.',
+    content: `{
+  "name": "AXM",
+  "scopeName": "source.axm",
+  "fileTypes": ["axm"],
+  "patterns": [
+    { "name": "comment.line.number-sign.axm", "match": "#.*$" },
+    { "name": "comment.documentation.axm", "match": "///.*$" },
+    { "name": "keyword.control.axm", "match": "\\\\b(app|site|vault|sync|fn|let|mut|const|type|struct|enum|trait|pub|import|extern|where|if|else|match|for|in|out|while|loop|return|async|await|view|style|theme|i18n|server|api|query|game|component|system|chip|circuit|comb|sync|require|ensure|invariant|prove|uses)\\\\b" },
+    { "name": "storage.type.bitwidth.axm", "match": "\\\\b([ui]([1-9]|[1-9][0-9]|[1-9][0-9]{2}|[1-3][0-9]{3}|40[0-8][0-9]|409[0-6])|f16|bf16|f32|f64|str|bytes|bool|Secret|Tensor)\\\\b" },
+    { "name": "constant.numeric.unit.axm", "match": "\\\\b\\\\d+(\\\\.\\\\d+)?(GHz|MHz|kHz|Hz|dvh|dvw|rem|px|em|fr|ms|ns|us|deg|rad|TB|GB|MB|KB|s|m|h|%)\\\\b" },
+    { "name": "constant.other.color.axm", "match": "#[0-9a-fA-F]{3,8}\\\\b|oklch\\\\([^)]*\\\\)" },
+    { "name": "entity.name.decorator.axm", "match": "@[a-zA-Z_][a-zA-Z0-9_]*" },
+    { "name": "string.quoted.double.axm", "begin": "\\"", "end": "\\"" }
+  ]
+}
+`,
+  },
 ];
+

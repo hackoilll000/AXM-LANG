@@ -34,6 +34,7 @@ export interface IrResult {
     egraphRewrites: number;
     deadRemoved: number;
     stackPromoted: number;
+    autoGpuOffloads: number;
   };
 }
 
@@ -47,6 +48,7 @@ export function buildAndOptimizeIr(ast: AstModule): IrResult {
   let egraphRewrites = 0;
   let deadRemoved = 0;
   let stackPromoted = 0;
+  let autoGpuOffloads = 0;
 
   for (const d of ast.decls) {
     if (d.kind === 'fn' || d.kind === 'shader' || d.kind === 'chip' || d.kind === 'circuit' || d.kind === 'app') {
@@ -130,7 +132,8 @@ export function buildAndOptimizeIr(ast: AstModule): IrResult {
           }
 
           if (line.includes('par_for')) {
-            instrs.push({ op: 'simd.par_for', dst: nextReg(), args: [line], type: 'vector' });
+            instrs.push({ op: 'simd.par_for', dst: nextReg(), args: [line], type: 'vector', note: 'auto-gpu/simd eligible' });
+            autoGpuOffloads++;
           }
         }
         if (instrs.length === 0) {
@@ -176,8 +179,18 @@ export function buildAndOptimizeIr(ast: AstModule): IrResult {
             cloned.op = 'copy'; cloned.args = [rhs]; cloned.note = 'e-graph: 0 + x -> x'; egraphRewrites++;
           } else if (cloned.op === 'mul' && b === 1) {
             cloned.op = 'copy'; cloned.args = [lhs]; cloned.note = 'e-graph: x * 1 -> x'; egraphRewrites++;
-          } else if (cloned.op === 'mul' && b === 0) {
+          } else if (cloned.op === 'mul' && a === 1) {
+            cloned.op = 'copy'; cloned.args = [rhs]; cloned.note = 'e-graph: 1 * x -> x'; egraphRewrites++;
+          } else if (cloned.op === 'mul' && (b === 0 || a === 0)) {
             cloned.op = 'const'; cloned.args = ['0']; cloned.note = 'e-graph: x * 0 -> 0'; egraphRewrites++;
+          } else if (cloned.op === 'div' && b === 1) {
+            cloned.op = 'copy'; cloned.args = [lhs]; cloned.note = 'e-graph: x / 1 -> x'; egraphRewrites++;
+          } else if (cloned.op === 'or' && b === 0) {
+            cloned.op = 'copy'; cloned.args = [lhs]; cloned.note = 'e-graph: x | 0 -> x'; egraphRewrites++;
+          } else if (cloned.op === 'and' && b === 0) {
+            cloned.op = 'const'; cloned.args = ['0']; cloned.note = 'e-graph: x & 0 -> 0'; egraphRewrites++;
+          } else if (cloned.op === 'and' && lhs === rhs) {
+            cloned.op = 'copy'; cloned.args = [lhs]; cloned.note = 'e-graph: x & x -> x'; egraphRewrites++;
           } else if (cloned.op === 'xor' && lhs === rhs) {
             cloned.op = 'const'; cloned.args = ['0']; cloned.note = 'e-graph: x ^ x -> 0'; egraphRewrites++;
           } else if (cloned.op === 'sub' && lhs === rhs) {
@@ -218,6 +231,7 @@ export function buildAndOptimizeIr(ast: AstModule): IrResult {
       egraphRewrites,
       deadRemoved,
       stackPromoted,
+      autoGpuOffloads,
     },
   };
 }

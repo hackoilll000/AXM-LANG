@@ -30,7 +30,7 @@ export interface VaultField {
 }
 
 export interface AppBlueprintItem {
-  kind: 'vault' | 'ui.auto' | 'sync.p2p' | 'other';
+  kind: 'vault' | 'ui.auto' | 'sync.p2p' | 'crud' | 'auth' | 'other';
   name?: string;
   fields?: VaultField[];
   options: Record<string, string>;
@@ -635,6 +635,30 @@ function parseBlueprintBody(body: string, baseLine: number, file: string): AppBl
       continue;
     }
 
+    const crudMatch = /^crud\s*\(([^)]*)\)/.exec(trimmed);
+    if (crudMatch) {
+      const parts = crudMatch[1].split(',').map((p) => p.trim()).filter(Boolean);
+      const target = parts[0];
+      const options: Record<string, string> = {};
+      for (const opt of parts.slice(1)) {
+        const [k, v = 'true'] = opt.split(':').map((s) => s.trim());
+        options[k] = v;
+      }
+      items.push({ kind: 'crud', name: target, options, raw: trimmed, span });
+      continue;
+    }
+
+    const authMatch = /^auth\s*\(([^)]*)\)/.exec(trimmed);
+    if (authMatch) {
+      const options: Record<string, string> = {};
+      for (const opt of authMatch[1].split(',').map((p) => p.trim()).filter(Boolean)) {
+        const [k, v = 'true'] = opt.split(':').map((s) => s.trim());
+        options[k] = v;
+      }
+      items.push({ kind: 'auth', options, raw: trimmed, span });
+      continue;
+    }
+
     items.push({ kind: 'other', options: {}, raw: trimmed, span });
   }
   return items;
@@ -749,6 +773,20 @@ function expandBlueprints(decls: AstDecl[]): { code: string; count: number } {
           out.push(`  let enc_alg = "${item.options.encryption ?? 'ML_KEM_1024'}"`);
           out.push(`  let packet = std.p2p.seal(payload, enc_alg)`);
           out.push(`  return std.p2p.broadcast_mesh(packet, mesh: ${item.options.mesh ?? 'true'})`);
+          out.push(`}`);
+          out.push('');
+        } else if (item.kind === 'crud' && item.name) {
+          const tLower = item.name.toLowerCase();
+          out.push(`server ${item.name}CrudApi {`);
+          out.push(`  GET "/api/${tLower}" => query { SELECT * FROM ${tLower} }`);
+          out.push(`  POST "/api/${tLower}" => query { INSERT INTO ${tLower} VALUES (:record) }`);
+          out.push(`  DELETE "/api/${tLower}/:id" => query { DELETE FROM ${tLower} WHERE id = :id }`);
+          out.push(`}`);
+          out.push('');
+        } else if (item.kind === 'auth') {
+          out.push(`pub fn verify_${d.name.toLowerCase()}_auth(token: Secret<str>) -> Result<bool, AuthErr> uses crypto {`);
+          out.push(`  let method = "${item.options.mode ?? 'biometric+passkey'}"`);
+          out.push(`  return std.crypto.verify_session(token, method)`);
           out.push(`}`);
           out.push('');
         }

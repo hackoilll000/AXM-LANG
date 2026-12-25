@@ -5,7 +5,7 @@ import { AXM_EXAMPLES, AxmExample } from '../axm/examples';
 import { formatDiagnosticsHuman, formatDiagnosticsJson } from '../axm/diagnostics';
 import { formatAxm } from '../axm/codegen';
 
-type OutputTab = 'diagnostics' | 'blueprint' | 'ir' | 'c11' | 'wgsl' | 'sv' | 'vm';
+type OutputTab = 'diagnostics' | 'blueprint' | 'ir' | 'c11' | 'wgsl' | 'sv' | 'vm' | 'lock';
 type EditorPane = 'source' | 'manifest';
 
 interface CompilerViewProps {
@@ -80,6 +80,8 @@ export const CompilerView: React.FC<CompilerViewProps> = ({
           'Register Bytecode:',
           ...output.vm.bytecode.map((l) => `  ${l}`),
         ].join('\n');
+      case 'lock':
+        return output.lockfile;
     }
   }, [outTab, diagFormat, irMode, output, source]);
 
@@ -102,6 +104,7 @@ export const CompilerView: React.FC<CompilerViewProps> = ({
       wgsl: 'wgsl',
       sv: 'sv',
       vm: 'txt',
+      lock: 'lock',
     };
     const blob = new Blob([activeOutputText], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -129,6 +132,7 @@ export const CompilerView: React.FC<CompilerViewProps> = ({
     { id: 'wgsl', label: 'WGSL' },
     { id: 'sv', label: 'SystemVerilog' },
     { id: 'vm', label: 'VM Run' },
+    { id: 'lock', label: 'axm.lock' },
   ];
 
   return (
@@ -373,6 +377,7 @@ export const CompilerView: React.FC<CompilerViewProps> = ({
               <span>E-Graph Rewrites: <strong className="text-[#E5A93C] font-medium">{output.ir.stats.egraphRewrites}</strong></span>
               <span>Dead Removed: <strong className="text-[#F0F0F2] font-medium">{output.ir.stats.deadRemoved}</strong></span>
               <span>Stack Promoted: <strong className="text-[#F0F0F2] font-medium">{output.ir.stats.stackPromoted}</strong></span>
+              <span>Auto-GPU Loops: <strong className="text-[#E5A93C] font-medium">{output.ir.stats.autoGpuOffloads}</strong></span>
             </div>
           )}
 

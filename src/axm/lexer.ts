@@ -158,6 +158,20 @@ export function lexAxm(source: string, file = 'main.axm'): LexResult {
       continue;
     }
 
+    // Color literal: oklch(...)
+    if (source.startsWith('oklch(', i)) {
+      let lexeme = '';
+      while (i < len && peek() !== ')') lexeme += advance();
+      if (peek() === ')') lexeme += advance();
+      tokens.push({
+        kind: 'COLOR_LIT',
+        lexeme,
+        value: lexeme,
+        span: makeSpan(file, startLine, startCol, startOffset, lexeme.length, line, col),
+      });
+      continue;
+    }
+
     // Line comment: # ...
     if (ch === '#') {
       while (i < len && peek() !== '\n') advance();

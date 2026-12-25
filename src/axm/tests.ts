@@ -6,9 +6,9 @@
 
 import { lexAxm } from './lexer';
 import { parseAxm } from './parser';
-import { DEFAULT_AXM_TOML, parseAxmToml } from './manifest';
+import { DEFAULT_AXM_TOML, ALL_AXM_CAPABILITIES, generateAxmLock, parseAxmToml, sha256Hex, verifyAxmLock } from './manifest';
 import { compileAxm } from './compiler';
-import { formatAxm, emitSystemVerilog, emitWgsl, emitC11 } from './codegen';
+import { formatAxm, emitInteropBridge, emitSystemVerilog, emitWgsl, emitC11 } from './codegen';
 import { simulateAlu8, simulateRiscV } from './hwSim';
 import { AXM_EXAMPLES } from './examples';
 import { formatDiagnosticsJson } from './diagnostics';
@@ -418,6 +418,106 @@ export function runAllAxmTests(): TestCaseResult[] {
   t('Hardware', 'Alu8 sets zero flag when 42 - 42 == 0', () => {
     const sim = simulateAlu8();
     assert(sim.cycles[4].values['y[7:0]'] === 0 && sim.cycles[4].values.zero === 1, 'expected zero flag = 1');
+  });
+
+  // --- AUDIT GAP-CLOSURE TESTS (24 tests) ---
+  t('Audit', 'SHA-256 matches known FIPS vector for empty string', () => {
+    assert(sha256Hex('') === 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'SHA-256 mismatch');
+  });
+  t('Audit', 'SHA-256 matches known FIPS vector for "abc"', () => {
+    assert(sha256Hex('abc') === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'SHA-256 abc mismatch');
+  });
+  t('Audit', 'axm.lock generates deterministic SHA-256 lockfile', () => {
+    const m = parseAxmToml(DEFAULT_AXM_TOML).manifest;
+    const lock1 = generateAxmLock(m, 'fn main() {}', 'main.axm');
+    const lock2 = generateAxmLock(m, 'fn main() {}', 'main.axm');
+    assert(lock1 === lock2 && lock1.includes('source_sha256 ='), 'expected deterministic lockfile');
+  });
+  t('Audit', 'verifyAxmLock passes unchanged source', () => {
+    const m = parseAxmToml(DEFAULT_AXM_TOML).manifest;
+    const lock = generateAxmLock(m, 'fn main() {}', 'main.axm');
+    assert(verifyAxmLock(lock, 'fn main() {}').ok === true, 'expected lock ok');
+  });
+  t('Audit', 'verifyAxmLock catches tampered source', () => {
+    const m = parseAxmToml(DEFAULT_AXM_TOML).manifest;
+    const lock = generateAxmLock(m, 'fn main() {}', 'main.axm');
+    assert(verifyAxmLock(lock, 'fn main() { evil() }').ok === false, 'expected lock mismatch');
+  });
+  t('Audit', 'lexer tokenizes oklch(...) as COLOR_LIT', () => {
+    const r = lexAxm('oklch(0.72 0.14 82)');
+    assert(r.tokens[0].kind === 'COLOR_LIT' && r.tokens[0].lexeme.startsWith('oklch('), 'expected COLOR_LIT');
+  });
+  t('Audit', 'parser expands crud(Notes) blueprint into REST/SQL server', () => {
+    const p = parseAxm('app A { crud(Notes) }');
+    assert(p.ast.expandedCode.includes('server NotesCrudApi') && p.ast.expandedCode.includes('DELETE "/api/notes/:id"'), 'expected crud expansion');
+  });
+  t('Audit', 'parser expands auth(mode: passkey) blueprint', () => {
+    const p = parseAxm('app A { auth(mode: passkey) }');
+    assert(p.ast.expandedCode.includes('verify_a_auth') && p.ast.expandedCode.includes('passkey'), 'expected auth expansion');
+  });
+  t('Audit', 'registry contains all 17 AXM zero-trust capabilities', () => {
+    assert(ALL_AXM_CAPABILITIES.length === 17 && ALL_AXM_CAPABILITIES.includes('nfc'), 'expected 17 capabilities');
+  });
+  t('Audit', 'blocks unauthorized camera capability', () => {
+    const out = compileAxm('fn snap() { camera.capture() }', DEFAULT_AXM_TOML);
+    assert(out.diagnostics.some((d) => d.code === 'AXM-CAP-102' && d.message.includes('camera')), 'expected camera block');
+  });
+  t('Audit', 'blocks unauthorized bluetooth capability', () => {
+    const out = compileAxm('fn scan() { bluetooth.scan() }', DEFAULT_AXM_TOML);
+    assert(out.diagnostics.some((d) => d.code === 'AXM-CAP-102' && d.message.includes('bluetooth')), 'expected bluetooth block');
+  });
+  t('Audit', 'blocks unauthorized env capability', () => {
+    const out = compileAxm('fn e() { env.get("HOME") }', DEFAULT_AXM_TOML);
+    assert(out.diagnostics.some((d) => d.code === 'AXM-CAP-102' && d.message.includes('env')), 'expected env block');
+  });
+  t('Audit', 'blocks unauthorized location capability', () => {
+    const out = compileAxm('fn g() { gps.read() }', DEFAULT_AXM_TOML);
+    assert(out.diagnostics.some((d) => d.code === 'AXM-CAP-102' && d.message.includes('location')), 'expected location block');
+  });
+  t('Audit', 'blocks Secret<T> flowing to view.text sink', () => {
+    const out = compileAxm('fn v(key: Secret<str>) { view.text(key) }', DEFAULT_AXM_TOML);
+    assert(out.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'expected view sink taint block');
+  });
+  t('Audit', 'warns on non-constant-time == on Secret<T> (AXM-SEC-202)', () => {
+    const out = compileAxm('fn c(tok: Secret<str>) { if tok == "x" { return } }', DEFAULT_AXM_TOML);
+    assert(out.diagnostics.some((d) => d.code === 'AXM-SEC-202'), 'expected AXM-SEC-202');
+  });
+  t('Audit', 'detects circular self-import (AXM-RES-001)', () => {
+    const out = compileAxm('import foo\nfn f() {}', DEFAULT_AXM_TOML, 'foo.axm');
+    assert(out.diagnostics.some((d) => d.code === 'AXM-RES-001'), 'expected AXM-RES-001');
+  });
+  t('Audit', 'warns on Clock Domain Crossing (AXM-HW-404)', () => {
+    const out = compileAxm('chip Cdc @hw(clock: 100MHz) { in a: u1 out y: u1 sync(clk_a.posedge) { y = a } sync(clk_b.posedge) { y = a } }', DEFAULT_AXM_TOML);
+    assert(out.diagnostics.some((d) => d.code === 'AXM-HW-404'), 'expected AXM-HW-404');
+  });
+  t('Audit', 'warns on inferred latch inside comb (AXM-HW-405)', () => {
+    const out = compileAxm('chip Latch @hw(clock: 100MHz) { in a: u1, en: u1 out y: u1 comb { if en == 1 { y = a } } }', DEFAULT_AXM_TOML);
+    assert(out.diagnostics.some((d) => d.code === 'AXM-HW-405'), 'expected AXM-HW-405');
+  });
+  t('Audit', 'E-Graph rewrites x | 0 -> x and x / 1 -> x', () => {
+    const out = compileAxm('fn f(x: u32) -> u32 { let a = x | 0\n let b = x / 1\n return b }', DEFAULT_AXM_TOML);
+    assert(out.ir.optText.includes('x | 0 -> x') && out.ir.optText.includes('x / 1 -> x'), 'expected |0 and /1 rewrites');
+  });
+  t('Audit', 'E-Graph rewrites x & 0 -> 0 and x & x -> x', () => {
+    const out = compileAxm('fn f(x: u32) -> u32 { let a = x & 0\n let b = x & x\n return b }', DEFAULT_AXM_TOML);
+    assert(out.ir.optText.includes('x & 0 -> 0') && out.ir.optText.includes('x & x -> x'), 'expected &0 and &x rewrites');
+  });
+  t('Audit', 'optimizer counts Auto-GPU eligible par_for loops', () => {
+    const out = compileAxm('fn p() { par_for i in 0..100 }', DEFAULT_AXM_TOML);
+    assert(out.ir.stats.autoGpuOffloads >= 1, 'expected autoGpuOffloads >= 1');
+  });
+  t('Audit', 'emitInteropBridge emits Python shim', () => {
+    const p = parseAxm('extern "py" { def infer(x): pass }');
+    assert(emitInteropBridge(p.ast).includes('Python C-API shim'), 'expected py bridge');
+  });
+  t('Audit', 'emitInteropBridge emits Rust and SV shims', () => {
+    const p = parseAxm('extern "rust" { fn hash() }\nextern "sv" { module alu() }');
+    const b = emitInteropBridge(p.ast);
+    assert(b.includes('Rust #[no_mangle]') && b.includes('DPI-C'), 'expected rust and sv bridges');
+  });
+  t('Audit', 'compileAxm produces populated lockfile on every build', () => {
+    const out = compileAxm(AXM_EXAMPLES[0].source, AXM_EXAMPLES[0].toml, AXM_EXAMPLES[0].fileName);
+    assert(out.lockfile.includes('source_sha256') && out.lockfile.includes('ML-KEM-1024'), 'expected lockfile');
   });
 
   return cases.map((tc, idx) => {

@@ -26,15 +26,25 @@ const CALL_CAPABILITY_MAP: Array<{ pattern: RegExp; cap: string; label: string }
   { pattern: /\b(http\.|fetch\(|net\.|sync\.p2p|std\.net|std\.http|socket\()/i, cap: 'net', label: 'Network access' },
   { pattern: /\b(fs\.read|read_file\(|std\.fs\.read)/i, cap: 'fs.read', label: 'Filesystem read' },
   { pattern: /\b(fs\.write|write_file\(|std\.fs\.write|std\.vault\.commit)/i, cap: 'fs.write', label: 'Filesystem write' },
-  { pattern: /\b(ML_KEM_1024|ML_DSA_87|AES_256_GCM|encrypt\(|decrypt\(|argon2|blake3|std\.crypto)/i, cap: 'crypto', label: 'Cryptographic primitive' },
+  { pattern: /\b(std\.sys\.env|env\.get\()/i, cap: 'env', label: 'Environment variable read' },
+  { pattern: /\b(ML_KEM_1024|ML_DSA_87|SLH_DSA|AES_256_GCM|ChaCha20|encrypt\(|decrypt\(|argon2|blake3|std\.crypto)/i, cap: 'crypto', label: 'Cryptographic primitive' },
   { pattern: /\b(std\.sys\.settings|set_brightness|battery_level)/i, cap: 'sys.settings', label: 'OS settings control' },
-  { pattern: /\b(mmio_read|mmio_write|std\.hw\.gpio)/i, cap: 'hw.mmio', label: 'Memory-mapped I/O' },
+  { pattern: /\b(std\.sys\.proc|spawn_process\()/i, cap: 'sys.proc', label: 'Process execution' },
+  { pattern: /\b(mmio_read|mmio_write|std\.hw\.gpio|std\.hw\.i2c|std\.hw\.spi|std\.hw\.uart)/i, cap: 'hw.mmio', label: 'Memory-mapped I/O' },
+  { pattern: /\b(std\.audio\.record|mic_capture\()/i, cap: 'audio', label: 'Microphone/audio access' },
+  { pattern: /\b(std\.camera|camera\.capture)/i, cap: 'camera', label: 'Camera access' },
+  { pattern: /\b(std\.location|gps\.read)/i, cap: 'location', label: 'Location sensor' },
+  { pattern: /\b(std\.hw\.ble|bluetooth\.scan)/i, cap: 'bluetooth', label: 'Bluetooth radio' },
+  { pattern: /\b(std\.hw\.usb|usb\.open)/i, cap: 'usb', label: 'USB hardware access' },
+  { pattern: /\b(std\.hw\.nfc|nfc\.read)/i, cap: 'nfc', label: 'NFC hardware access' },
+  { pattern: /\b(npu\.run|std\.ai\.npu)/i, cap: 'npu', label: 'NPU accelerator' },
   { pattern: /\b(@kernel|@shader|std\.ai\.local|Tensor\.matmul)/i, cap: 'gpu', label: 'GPU / Accelerator compute' },
 ];
 
 const SINK_PATTERNS = [
   { pattern: /\b(io\.print|println|print|log\.info|log\.debug|console\.log)\s*\(([^)]+)\)/g, name: 'console/log output' },
-  { pattern: /\b(net\.send|http\.post|http\.get)\s*\(([^)]+)\)/g, name: 'unencrypted network sink' },
+  { pattern: /\b(net\.send|http\.post|http\.get|url\.build)\s*\(([^)]+)\)/g, name: 'unencrypted network/URL sink' },
+  { pattern: /\b(view\.text|render_text)\s*\(([^)]+)\)/g, name: 'UI view output sink' },
 ];
 
 const SANITIZER_PATTERN = /\b(encrypt|seal|hash|blake3|sha3|redact|zeroize|mask)\s*\(/;
@@ -132,6 +142,34 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
           }
         }
       }
+    }
+    // Constant-time comparison warning when Secret<T> uses `==` or `!=`
+    for (const tb of taintedBindings) {
+      const cmpRegex = new RegExp(`\\b${escapeRegExp(tb)}\\s*(==|!=)\\s*`);
+      const cm = cmpRegex.exec(source);
+      if (cm) {
+        const lc = offsetToLineCol(source, cm.index);
+        diagnostics.push({
+          code: 'AXM-SEC-202',
+          severity: 'warning',
+          span: makeSpan(ast.file, lc.line, lc.col, cm.index, cm[0].length),
+          message: `Timing side-channel risk: Secret '${tb}' compared using '${cm[1]}' instead of constant-time ct_eq().`,
+          hint: `Replace with std.crypto.ct_eq(${tb}, other) for constant-time comparison.`,
+        });
+      }
+    }
+  }
+
+  // 3b. Self-import / cyclic module check
+  const modStem = ast.file.replace(/\.axm$/, '').split('/').pop() ?? '';
+  for (const d of ast.decls) {
+    if (d.kind === 'import' && modStem && d.signature.includes(modStem)) {
+      diagnostics.push({
+        code: 'AXM-RES-001',
+        severity: 'error',
+        span: d.span,
+        message: `Circular module import detected: '${ast.file}' imports itself (${d.signature}).`,
+      });
     }
   }
 
@@ -237,8 +275,17 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
           });
         }
       }
-      // Check combinational feedback loops in comb blocks
+      // Check combinational feedback loops and inferred latches in comb blocks
       for (const blk of d.combBlocks ?? []) {
+        if (/\bif\b/.test(blk) && !/\belse\b/.test(blk)) {
+          diagnostics.push({
+            code: 'AXM-HW-405',
+            severity: 'warning',
+            span: d.span,
+            message: `Potential inferred latch in '${d.name}': comb { ... } contains 'if' without 'else'.`,
+            hint: 'Provide a complete else branch or assign a default wire value before the conditional.',
+          });
+        }
         for (const assign of blk.matchAll(/\b(\w+)\s*=\s*([^\n;]+)/g)) {
           const lhs = assign[1];
           const rhs = assign[2];
@@ -252,6 +299,16 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
             });
           }
         }
+      }
+      // Check Clock Domain Crossing (CDC) if multiple distinct clocks referenced
+      const clockMatches = Array.from(d.bodyText.matchAll(/\bsync\s*\(\s*(\w+)\./g)).map((m) => m[1]);
+      if (new Set(clockMatches).size > 1) {
+        diagnostics.push({
+          code: 'AXM-HW-404',
+          severity: 'warning',
+          span: d.span,
+          message: `Multiple clock domains (${Array.from(new Set(clockMatches)).join(', ')}) detected in '${d.name}'. Verify 2-FF synchronizers on cross-domain wires.`,
+        });
       }
       if ((d.combBlocks?.length ?? 0) > 0 && d.clockFreq) {
         hardwareChecks++;

@@ -382,3 +382,20 @@ function axmTypeToC(t: string): string {
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+
+export function emitInteropBridge(ast: AstModule): string {
+  const externs = ast.decls.filter((d) => d.kind === 'extern');
+  if (externs.length === 0) return '// No extern FFI blocks declared.';
+  const out: string[] = ['// AXM Universal Interop Bridge (capability-gated ffi)'];
+  for (const ex of externs) {
+    const lang = ex.externLang ?? 'C';
+    out.push(`// Bridge target: ${lang}`);
+    if (lang === 'C') out.push(`extern "C" { ${ex.bodyText} }`);
+    else if (lang === 'py') out.push(`# Python C-API shim\ndef _axm_bind():\n    return "${ex.bodyText.replace(/"/g, "'")}"`);
+    else if (lang === 'js') out.push(`// ES Module shim\nexport const axmBridge = { /* ${ex.bodyText} */ };`);
+    else if (lang === 'rust') out.push(`// Rust #[no_mangle] extern "C" shim\n#[no_mangle]\n// ${ex.bodyText}`);
+    else if (lang === 'sv') out.push(`// SystemVerilog DPI-C import\n// ${ex.bodyText}`);
+  }
+  return out.join('\n');
+}
+
