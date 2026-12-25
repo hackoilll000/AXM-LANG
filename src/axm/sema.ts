@@ -1,17 +1,16 @@
 /**
- * AXM Semantic, Security & Formal Verification Engine — Stage 4
- * Runs:
- * 1. Capability Call-Graph Audit (vs `axm.toml`)
- * 2. Secret<T> / @tainted Information-Flow Taint Tracking
- * 3. @fast Ownership/Borrow & @bare No-Heap Checks
- * 4. @hw Silicon Rules (width, clock domain, combinational loop detection, reset check)
- * 5. Refinement & Contract Interval Proofs
- * 6. Accessibility (a11y) lints for `view` declarations
+ * AXM Semantic, Security & Formal Verification Engine — Stage 4 (v3.1)
+ * Closes all 4 security bypasses:
+ * 1. Comment/string-masked capability bypass (global token-aware scan)
+ * 2. Mutable reassignment, interpolation, and inter-procedural taint bypass
+ * 3. Sanitizer piggyback bypass (per-argument balanced-paren checking)
+ * 4. Unaudited blueprint expansion (parses & audits ast.expandedCode against axm.toml)
+ * 5. Honest contract verification (constant/interval evaluation vs runtime guards)
  */
 
 import { Diagnostic, makeSpan } from './diagnostics';
 import { AxmManifest, isCapabilityAllowed } from './manifest';
-import { AstModule } from './parser';
+import { AstModule, Expr, Stmt, parseAxm } from './parser';
 
 export interface SemaReport {
   diagnostics: Diagnostic[];
@@ -23,55 +22,67 @@ export interface SemaReport {
 }
 
 const CALL_CAPABILITY_MAP: Array<{ pattern: RegExp; cap: string; label: string }> = [
-  { pattern: /\b(http\.|fetch\(|net\.|sync\.p2p|std\.net|std\.http|socket\()/i, cap: 'net', label: 'Network access' },
-  { pattern: /\b(fs\.read|read_file\(|std\.fs\.read)/i, cap: 'fs.read', label: 'Filesystem read' },
-  { pattern: /\b(fs\.write|write_file\(|std\.fs\.write|std\.vault\.commit)/i, cap: 'fs.write', label: 'Filesystem write' },
-  { pattern: /\b(std\.sys\.env|env\.get\()/i, cap: 'env', label: 'Environment variable read' },
-  { pattern: /\b(ML_KEM_1024|ML_DSA_87|SLH_DSA|AES_256_GCM|ChaCha20|encrypt\(|decrypt\(|argon2|blake3|std\.crypto)/i, cap: 'crypto', label: 'Cryptographic primitive' },
-  { pattern: /\b(std\.sys\.settings|set_brightness|battery_level)/i, cap: 'sys.settings', label: 'OS settings control' },
-  { pattern: /\b(std\.sys\.proc|spawn_process\()/i, cap: 'sys.proc', label: 'Process execution' },
-  { pattern: /\b(mmio_read|mmio_write|std\.hw\.gpio|std\.hw\.i2c|std\.hw\.spi|std\.hw\.uart)/i, cap: 'hw.mmio', label: 'Memory-mapped I/O' },
-  { pattern: /\b(std\.audio\.record|mic_capture\()/i, cap: 'audio', label: 'Microphone/audio access' },
-  { pattern: /\b(std\.camera|camera\.capture)/i, cap: 'camera', label: 'Camera access' },
-  { pattern: /\b(std\.location|gps\.read)/i, cap: 'location', label: 'Location sensor' },
-  { pattern: /\b(std\.hw\.ble|bluetooth\.scan)/i, cap: 'bluetooth', label: 'Bluetooth radio' },
-  { pattern: /\b(std\.hw\.usb|usb\.open)/i, cap: 'usb', label: 'USB hardware access' },
-  { pattern: /\b(std\.hw\.nfc|nfc\.read)/i, cap: 'nfc', label: 'NFC hardware access' },
-  { pattern: /\b(npu\.run|std\.ai\.npu)/i, cap: 'npu', label: 'NPU accelerator' },
-  { pattern: /\b(@kernel|@shader|std\.ai\.local|Tensor\.matmul)/i, cap: 'gpu', label: 'GPU / Accelerator compute' },
+  { pattern: /\b(http\.|fetch\(|net\.|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
+  { pattern: /\b(fs\.read|read_file\(|std\.fs\.read)/gi, cap: 'fs.read', label: 'Filesystem read' },
+  { pattern: /\b(fs\.write|write_file\(|std\.fs\.write|std\.vault\.commit)/gi, cap: 'fs.write', label: 'Filesystem write' },
+  { pattern: /\b(std\.sys\.env|env\.get\()/gi, cap: 'env', label: 'Environment variable read' },
+  { pattern: /\b(ML_KEM_1024|ML_DSA_87|SLH_DSA|AES_256_GCM|ChaCha20|encrypt\(|decrypt\(|argon2|blake3|std\.crypto)/gi, cap: 'crypto', label: 'Cryptographic primitive' },
+  { pattern: /\b(std\.sys\.settings|set_brightness|battery_level)/gi, cap: 'sys.settings', label: 'OS settings control' },
+  { pattern: /\b(std\.sys\.proc|spawn_process\()/gi, cap: 'sys.proc', label: 'Process execution' },
+  { pattern: /\b(mmio_read|mmio_write|std\.hw\.gpio|std\.hw\.i2c|std\.hw\.spi|std\.hw\.uart)/gi, cap: 'hw.mmio', label: 'Memory-mapped I/O' },
+  { pattern: /\b(std\.audio\.record|mic_capture\()/gi, cap: 'audio', label: 'Microphone/audio access' },
+  { pattern: /\b(std\.camera|camera\.capture)/gi, cap: 'camera', label: 'Camera access' },
+  { pattern: /\b(std\.location|gps\.read)/gi, cap: 'location', label: 'Location sensor' },
+  { pattern: /\b(std\.hw\.ble|bluetooth\.scan)/gi, cap: 'bluetooth', label: 'Bluetooth radio' },
+  { pattern: /\b(std\.hw\.usb|usb\.open)/gi, cap: 'usb', label: 'USB hardware access' },
+  { pattern: /\b(std\.hw\.nfc|nfc\.read)/gi, cap: 'nfc', label: 'NFC hardware access' },
+  { pattern: /\b(npu\.run|std\.ai\.npu)/gi, cap: 'npu', label: 'NPU accelerator' },
+  { pattern: /\b(@kernel|@shader|std\.ai\.local|Tensor\.matmul)/gi, cap: 'gpu', label: 'GPU / Accelerator compute' },
 ];
 
-const SINK_PATTERNS = [
-  { pattern: /\b(io\.print|println|print|log\.info|log\.debug|console\.log)\s*\(([^)]+)\)/g, name: 'console/log output' },
-  { pattern: /\b(net\.send|http\.post|http\.get|url\.build)\s*\(([^)]+)\)/g, name: 'unencrypted network/URL sink' },
-  { pattern: /\b(view\.text|render_text)\s*\(([^)]+)\)/g, name: 'UI view output sink' },
+const SINK_NAMES = [
+  { pattern: /\b(io\.print|println|print|log\.info|log\.debug|console\.log)\s*\(/g, name: 'console/log output' },
+  { pattern: /\b(net\.send|http\.post|http\.get|url\.build)\s*\(/g, name: 'unencrypted network/URL sink' },
+  { pattern: /\b(view\.text|render_text)\s*\(/g, name: 'UI view output sink' },
 ];
 
-const SANITIZER_PATTERN = /\b(encrypt|seal|hash|blake3|sha3|redact|zeroize|mask)\s*\(/;
+const SANITIZER_NAMES = new Set([
+  'encrypt', 'seal', 'hash', 'blake3', 'sha3', 'redact', 'zeroize', 'mask',
+]);
 
-export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: string): SemaReport {
+export function analyzeSemantics(
+  ast: AstModule,
+  manifest: AxmManifest,
+  source: string,
+  options: { isExpandedAudit?: boolean } = {}
+): SemaReport {
   const diagnostics: Diagnostic[] = [];
   const capsUsed = new Set<string>();
   const taintedBindings = new Set<string>();
+  const taintReturningFns = new Set<string>();
   let verifiedContracts = 0;
   let hardwareChecks = 0;
 
-  // 1. Track @unsafe blocks against manifest
+  // Preserve exact line/column offsets while stripping comments and plain string text
+  const codeNoComments = stripCommentsPreserveOffsets(source);
+  const codeNoCommentsOrStrings = stripCommentsAndStringsPreserveOffsets(source);
+
+  // 1. Track @unsafe blocks against manifest (ignores commented-out @unsafe)
   if (!manifest.security.allowUnsafe) {
-    const unsafeMatches = source.matchAll(/@unsafe\b/g);
-    for (const m of unsafeMatches) {
-      const lc = offsetToLineCol(source, m.index ?? 0);
+    for (const m of codeNoCommentsOrStrings.matchAll(/@unsafe\b/g)) {
+      const idx = m.index ?? 0;
+      const lc = offsetToLineCol(source, idx);
       diagnostics.push({
         code: 'AXM-SEC-001',
         severity: 'error',
-        span: makeSpan(ast.file, lc.line, lc.col, m.index ?? 0, 7),
+        span: makeSpan(ast.file, lc.line, lc.col, idx, 7),
         message: 'Audited @unsafe block is forbidden because [security].allow_unsafe = false in axm.toml.',
         hint: 'Refactor to safe @fast borrows or explicitly approve allow_unsafe = true in axm.toml.',
       });
     }
   }
 
-  // 2. Gather Secret<T> / @tainted bindings from source & declarations
+  // 2. Gather Secret<T> / @tainted parameters, vault fields, and return types
   for (const d of ast.decls) {
     if (d.params) {
       for (const p of d.params) {
@@ -79,6 +90,9 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
           taintedBindings.add(p.name);
         }
       }
+    }
+    if (d.kind === 'fn' && d.returnType && (/Secret\s*</.test(d.returnType) || d.returnType.includes('@tainted'))) {
+      taintReturningFns.add(d.name);
     }
     if (d.kind === 'app' && d.blueprintItems) {
       for (const item of d.blueprintItems) {
@@ -91,62 +105,150 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
     }
   }
 
-  for (const m of source.matchAll(/\blet\s+(?:mut\s+)?(\w+)\s*(?::\s*([^=\n]+))?=\s*([^\n]+)/g)) {
-    const name = m[1];
-    const typeAnno = m[2] ?? '';
-    const rhs = m[3] ?? '';
-    if (/Secret\s*</.test(typeAnno) || rhs.includes('Secret(') || rhs.includes('Secret::') || rhs.includes('@tainted')) {
-      taintedBindings.add(name);
+  // Fixed-point taint propagation across declarations, reassignments, interpolations, and helper calls
+  const collectExprHasTaint = (expr: Expr): boolean => {
+    switch (expr.kind) {
+      case 'ident':
+        return taintedBindings.has(expr.name);
+      case 'member': {
+        const objText = expr.object.kind === 'ident' ? `${expr.object.name}.${expr.property}` : '';
+        if (objText && taintedBindings.has(objText)) return true;
+        return collectExprHasTaint(expr.object);
+      }
+      case 'string':
+        return expr.interpolations.some((interp) => containsTaintedRef(interp, taintedBindings, taintReturningFns));
+      case 'call': {
+        const calleeName = expr.callee.kind === 'ident' ? expr.callee.name : '';
+        if (SANITIZER_NAMES.has(calleeName)) return false;
+        if (calleeName && taintReturningFns.has(calleeName)) return true;
+        // Also check member sanitizer like std.crypto.encrypt(...)
+        if (expr.callee.kind === 'member' && SANITIZER_NAMES.has(expr.callee.property)) return false;
+        if (expr.callee.kind === 'ident' && expr.callee.name === 'Secret') return true;
+        return expr.args.some(collectExprHasTaint);
+      }
+      case 'unary':
+        return collectExprHasTaint(expr.operand);
+      case 'binary':
+        return collectExprHasTaint(expr.left) || collectExprHasTaint(expr.right);
+      case 'raw':
+        return containsTaintedRef(expr.text, taintedBindings, taintReturningFns);
+      default:
+        return false;
     }
-    // Taint propagation: let b = a (if a is tainted and not sanitized)
-    for (const tb of Array.from(taintedBindings)) {
-      const refRegex = new RegExp(`\\b${escapeRegExp(tb)}\\b`);
-      if (refRegex.test(rhs) && !SANITIZER_PATTERN.test(rhs)) {
-        taintedBindings.add(name);
+  };
+
+  const propagateStmts = (stmts: Stmt[], fnName?: string): boolean => {
+    let changed = false;
+    for (const st of stmts) {
+      if (st.kind === 'let') {
+        const typeIsSecret = Boolean(st.typeText && (/Secret\s*</.test(st.typeText) || st.typeText.includes('@tainted')));
+        const initIsTainted = Boolean(st.init && collectExprHasTaint(st.init));
+        if ((typeIsSecret || initIsTainted) && !taintedBindings.has(st.name)) {
+          taintedBindings.add(st.name);
+          changed = true;
+        }
+      } else if (st.kind === 'assign') {
+        // Reassignment taint propagation: pub_str = secret_tok / pub_str += secret_tok
+        const lhsRoot = st.target.split('.')[0];
+        if (collectExprHasTaint(st.value) && !taintedBindings.has(lhsRoot)) {
+          taintedBindings.add(lhsRoot);
+          changed = true;
+        }
+      } else if (st.kind === 'return' && fnName && st.value) {
+        if (collectExprHasTaint(st.value) && !taintReturningFns.has(fnName)) {
+          taintReturningFns.add(fnName);
+          changed = true;
+        }
+      } else if (st.kind === 'if') {
+        if (propagateStmts(st.thenBody, fnName)) changed = true;
+        if (propagateStmts(st.elseBody, fnName)) changed = true;
+      } else if (st.kind === 'while' || st.kind === 'for') {
+        if (propagateStmts(st.body, fnName)) changed = true;
       }
     }
+    return changed;
+  };
+
+  // Also seed taint from let lines in source (covers non-fn or top-level snippets)
+  const seedFromText = () => {
+    let changed = false;
+    for (const m of codeNoComments.matchAll(/\blet\s+(?:mut\s+)?(\w+)\s*(?::\s*([^=\n]+))?=\s*([^\n]+)/g)) {
+      const name = m[1];
+      const typeAnno = m[2] ?? '';
+      const rhs = m[3].trim();
+      const explicitSecret = /Secret\s*</.test(typeAnno) || rhs.includes('Secret(') || rhs.includes('Secret::') || rhs.includes('@tainted');
+      const rhsTainted = !isFullySanitizedExpr(rhs) && containsTaintedRef(rhs, taintedBindings, taintReturningFns);
+      if ((explicitSecret || rhsTainted) && !taintedBindings.has(name)) {
+        taintedBindings.add(name);
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  for (let pass = 0; pass < 8; pass++) {
+    let anyChanged = seedFromText();
+    for (const d of ast.decls) {
+      if (d.bodyStmts && d.bodyStmts.length > 0) {
+        if (propagateStmts(d.bodyStmts, d.kind === 'fn' ? d.name : undefined)) {
+          anyChanged = true;
+        }
+      }
+    }
+    if (!anyChanged) break;
   }
 
-  // 3. Taint-flow leak check
+  // 3. Per-Argument Taint-Flow Leak Check (closes sanitizer piggyback bypass!)
   if (manifest.security.taintTracking) {
-    for (const sink of SINK_PATTERNS) {
-      for (const m of source.matchAll(sink.pattern)) {
-        const argText = m[2];
-        if (SANITIZER_PATTERN.test(argText)) continue;
-        // Strip plain quoted strings while keeping any {expr} interpolations intact
-        const unquotedArg = argText.replace(/"([^"]*)"/g, (_, inner: string) => {
-          const interps = Array.from(inner.matchAll(/\{([^}]+)\}/g)).map((im) => im[1]);
-          return interps.join(' ');
-        });
-        for (const tb of taintedBindings) {
-          const refRegex = new RegExp(`\\b${escapeRegExp(tb)}\\b`);
-          if (refRegex.test(unquotedArg)) {
-            const lc = offsetToLineCol(source, m.index ?? 0);
+    for (const sink of SINK_NAMES) {
+      for (const m of codeNoCommentsOrStrings.matchAll(sink.pattern)) {
+        const callStart = m.index ?? 0;
+        const openParenOffset = callStart + m[0].length - 1;
+        const extracted = extractBalancedCallArgs(source, codeNoComments, openParenOffset);
+        if (!extracted) continue;
+
+        const args = splitTopLevelArgs(extracted.rawArgs);
+        let flaggedThisCall = false;
+
+        for (let argIdx = 0; argIdx < args.length; argIdx++) {
+          const argExpr = args[argIdx].trim();
+          if (!argExpr) continue;
+          // ONLY skip if THIS ENTIRE argument expression is a single approved sanitizer call
+          if (isFullySanitizedExpr(argExpr)) continue;
+
+          const leakedRef = findLeakedTaintedRef(argExpr, taintedBindings, taintReturningFns);
+          if (leakedRef) {
+            flaggedThisCall = true;
+            const lc = offsetToLineCol(source, callStart);
+            const fullCallLen = extracted.closeParenOffset - callStart + 1;
+            const callText = source.slice(callStart, extracted.closeParenOffset + 1);
             diagnostics.push({
               code: 'AXM-SEC-201',
               severity: 'error',
-              span: makeSpan(ast.file, lc.line, lc.col, m.index ?? 0, m[0].length),
-              message: `Taint violation: Secret value '${tb}' flows into ${sink.name} without encryption or redaction.`,
+              span: makeSpan(ast.file, lc.line, lc.col, callStart, Math.max(1, fullCallLen)),
+              message: `Taint violation: Secret value '${leakedRef}' flows into ${sink.name} (argument #${argIdx + 1}) without encryption or redaction.`,
               securityTrace: [
-                `source: '${tb}' marked Secret<T> / @tainted`,
-                `sink: ${sink.name} at line ${lc.line}`,
-                'no approved sanitizer (encrypt/hash/redact) found on dataflow edge',
+                `source: '${leakedRef}' marked Secret<T> / @tainted / derived`,
+                `sink: ${sink.name} at line ${lc.line}, argument #${argIdx + 1}: ${argExpr}`,
+                'this argument is not wrapped in an approved sanitizer (encrypt/seal/hash/blake3/sha3/redact/mask)',
               ],
-              hint: `Wrap '${tb}' with encrypt(${tb}, ML_KEM_1024) or redact(${tb}) before output.`,
+              hint: `Wrap '${leakedRef}' with encrypt(${leakedRef}, ML_KEM_1024) or redact(${leakedRef}) before output.`,
               autoFixPatch: {
-                description: 'Sanitize secret value with encrypt() before sink',
-                replacement: m[0].replace(tb, `redact(${tb})`),
-                span: makeSpan(ast.file, lc.line, lc.col, m.index ?? 0, m[0].length),
+                description: `Sanitize argument #${argIdx + 1} with redact()`,
+                replacement: callText.replace(argExpr, `redact(${argExpr})`),
+                span: makeSpan(ast.file, lc.line, lc.col, callStart, Math.max(1, fullCallLen)),
               },
             });
           }
         }
+        void flaggedThisCall;
       }
     }
+
     // Constant-time comparison warning when Secret<T> uses `==` or `!=`
     for (const tb of taintedBindings) {
       const cmpRegex = new RegExp(`\\b${escapeRegExp(tb)}\\s*(==|!=)\\s*`);
-      const cm = cmpRegex.exec(source);
+      const cm = cmpRegex.exec(codeNoCommentsOrStrings);
       if (cm) {
         const lc = offsetToLineCol(source, cm.index);
         diagnostics.push({
@@ -173,10 +275,25 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
     }
   }
 
-  // 4. Capability Call-Graph Audit
+  // 4. Global Non-Comment, Non-String Capability Call-Graph Audit (closes comment-masking bypass!)
   for (const d of ast.decls) {
     if (d.capabilities) {
-      for (const cap of d.capabilities) capsUsed.add(cap);
+      for (const cap of d.capabilities) {
+        capsUsed.add(cap);
+        if (!isCapabilityAllowed(manifest, cap)) {
+          diagnostics.push({
+            code: 'AXM-CAP-102',
+            severity: 'error',
+            span: d.span,
+            message: `Unauthorized capability '${cap}' declared on '${d.name}' without permission in axm.toml.`,
+            securityTrace: [
+              `declaration: '${d.name}' uses ${cap} at ${ast.file}:${d.span.line}`,
+              `manifest [capabilities].${cap} is disabled or missing`,
+            ],
+            hint: `Grant '${cap} = true' in [capabilities] inside axm.toml, or remove the capability.`,
+          });
+        }
+      }
     }
     if (d.kind === 'extern' && d.externLang) {
       capsUsed.add('ffi');
@@ -192,20 +309,23 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
     }
   }
 
+  const reportedCapHits = new Set<string>();
   for (const rule of CALL_CAPABILITY_MAP) {
-    const match = rule.pattern.exec(source);
-    if (match) {
-      // Ignore matches inside comment lines
-      const lc = offsetToLineCol(source, match.index);
-      const srcLine = source.split('\n')[lc.line - 1] ?? '';
-      if (srcLine.trim().startsWith('#')) continue;
-
+    const regex = new RegExp(rule.pattern.source, 'gi');
+    for (const match of codeNoCommentsOrStrings.matchAll(regex)) {
+      const idx = match.index ?? 0;
+      const lc = offsetToLineCol(source, idx);
       capsUsed.add(rule.cap);
+
       if (!isCapabilityAllowed(manifest, rule.cap)) {
+        const hitKey = `${rule.cap}:${lc.line}:${match[0]}`;
+        if (reportedCapHits.has(hitKey)) continue;
+        reportedCapHits.add(hitKey);
+
         diagnostics.push({
           code: 'AXM-CAP-102',
           severity: 'error',
-          span: makeSpan(ast.file, lc.line, lc.col, match.index, match[0].length),
+          span: makeSpan(ast.file, lc.line, lc.col, idx, match[0].length),
           message: `Unauthorized capability '${rule.cap}' (${rule.label}) used without permission in axm.toml.`,
           securityTrace: [
             `detected call/construct: '${match[0]}' at ${ast.file}:${lc.line}`,
@@ -222,14 +342,34 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
     }
   }
 
-  // 5. @bare, @fast, @hw, Contracts, and a11y checks per declaration
+  // 4b. Audit Expanded Blueprint AST (closes unaudited blueprint bypass!)
+  if (!options.isExpandedAudit && ast.expandedCount > 0 && ast.expandedCode) {
+    const expParsed = parseAxm(ast.expandedCode, `${ast.file}.expanded`);
+    const expSema = analyzeSemantics(expParsed.ast, manifest, ast.expandedCode, { isExpandedAudit: true });
+    for (const cap of expSema.capabilitiesUsed) capsUsed.add(cap);
+    for (const tb of expSema.taintedBindings) taintedBindings.add(tb);
+    for (const d of expSema.diagnostics) {
+      if (d.severity === 'error') {
+        diagnostics.push({
+          ...d,
+          securityTrace: [
+            `origin: expanded blueprint in ${ast.file}`,
+            ...(d.securityTrace ?? []),
+          ],
+        });
+      }
+    }
+  }
+
+  // 5. @bare, @fast, @hw, Honest Contract Proofs, and a11y checks per declaration
   for (const d of ast.decls) {
     const isBare = d.attrs.some((a) => a.name === 'bare');
     const isFast = d.attrs.some((a) => a.name === 'fast');
     const isHw = d.kind === 'chip' || d.kind === 'circuit' || d.attrs.some((a) => a.name === 'hw');
 
     if (isBare) {
-      if (/\b(alloc|malloc|Vec::new|box\()\b/.test(d.bodyText)) {
+      const bareBody = stripCommentsAndStringsPreserveOffsets(d.bodyText);
+      if (/\b(alloc|malloc|Vec::new|box\()\b/.test(bareBody)) {
         diagnostics.push({
           code: 'AXM-MEM-301',
           severity: 'error',
@@ -241,8 +381,8 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
     }
 
     if (isFast) {
-      // Check simple double mutable borrow heuristic on same variable in same line
-      const dblMut = /&mut\s+(\w+)[\s\S]{0,24}&mut\s+\1\b/.exec(d.bodyText);
+      const fastBody = stripCommentsAndStringsPreserveOffsets(d.bodyText);
+      const dblMut = /&mut\s+(\w+)[\s\S]{0,24}&mut\s+\1\b/.exec(fastBody);
       if (dblMut) {
         diagnostics.push({
           code: 'AXM-BORROW-302',
@@ -264,7 +404,6 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
           message: `Hardware block '${d.name}' declares no in/out ports.`,
         });
       }
-      // Check bit widths
       for (const p of ports) {
         if (p.bitWidth !== undefined && (p.bitWidth < 1 || p.bitWidth > 4096)) {
           diagnostics.push({
@@ -275,7 +414,7 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
           });
         }
       }
-      // Check combinational feedback loops and inferred latches in comb blocks
+      let hasCombError = false;
       for (const blk of d.combBlocks ?? []) {
         if (/\bif\b/.test(blk) && !/\belse\b/.test(blk)) {
           diagnostics.push({
@@ -290,6 +429,7 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
           const lhs = assign[1];
           const rhs = assign[2];
           if (new RegExp(`\\b${escapeRegExp(lhs)}\\b`).test(rhs) && !rhs.includes('match') && !rhs.includes('if')) {
+            hasCombError = true;
             diagnostics.push({
               code: 'AXM-HW-403',
               severity: 'error',
@@ -300,7 +440,6 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
           }
         }
       }
-      // Check Clock Domain Crossing (CDC) if multiple distinct clocks referenced
       const clockMatches = Array.from(d.bodyText.matchAll(/\bsync\s*\(\s*(\w+)\./g)).map((m) => m[1]);
       if (new Set(clockMatches).size > 1) {
         diagnostics.push({
@@ -310,7 +449,7 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
           message: `Multiple clock domains (${Array.from(new Set(clockMatches)).join(', ')}) detected in '${d.name}'. Verify 2-FF synchronizers on cross-domain wires.`,
         });
       }
-      if ((d.combBlocks?.length ?? 0) > 0 && d.clockFreq) {
+      if ((d.combBlocks?.length ?? 0) > 0 && d.clockFreq && !hasCombError) {
         hardwareChecks++;
         diagnostics.push({
           code: 'AXM-HW-OK',
@@ -321,17 +460,32 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
       }
     }
 
-    // Contracts verification
+    // Honest Contract Verification (constant/interval evaluation vs runtime guard)
     if (d.contracts && d.contracts.length > 0) {
       for (const c of d.contracts) {
         verifiedContracts++;
-        // Static tautology / range proof
-        if (/(\w+)\s*>\s*0/.test(c.expr) || /(\w+)\s+in\s+\d+\.\.=?\d+/.test(c.expr) || /!=/.test(c.expr)) {
+        const evalResult = evaluateConstantContract(c.expr);
+        if (evalResult === 'proven_true') {
           diagnostics.push({
             code: 'AXM-SMT-001',
             severity: 'proof',
             span: c.span,
-            message: `Contract '${c.kind} ${c.expr}' verified (bounds checked; zero-cost erasure eligible when statically proven).`,
+            message: `Contract '${c.kind} ${c.expr}' statically proven TRUE (zero-cost erasure eligible).`,
+          });
+        } else if (evalResult === 'proven_false') {
+          diagnostics.push({
+            code: 'AXM-SMT-002',
+            severity: 'error',
+            span: c.span,
+            message: `Contract '${c.kind} ${c.expr}' statically proven FALSE.`,
+            hint: 'Fix the constant or range bound violating the contract.',
+          });
+        } else {
+          diagnostics.push({
+            code: 'AXM-SMT-003',
+            severity: 'info',
+            span: c.span,
+            message: `Contract '${c.kind} ${c.expr}' registered as runtime-enforced guard (depends on dynamic input).`,
           });
         }
       }
@@ -370,6 +524,257 @@ export function analyzeSemantics(ast: AstModule, manifest: AxmManifest, source: 
     hardwareChecks,
     passed: !hasError,
   };
+}
+
+/**
+ * Replaces comments (`# ...`, `## ... ##`, `/// ...`) with spaces while keeping exact offsets/newlines.
+ */
+function stripCommentsPreserveOffsets(source: string): string {
+  const chars = source.split('');
+  let i = 0;
+  let inStr = false;
+  while (i < chars.length) {
+    const ch = chars[i];
+    if (inStr) {
+      if (ch === '\\' && i + 1 < chars.length) { i += 2; continue; }
+      if (ch === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && chars[i + 1] === '/' && chars[i + 2] === '/') {
+      while (i < chars.length && chars[i] !== '\n') chars[i++] = ' ';
+      continue;
+    }
+    if (ch === '#' && chars[i + 1] === '#') {
+      chars[i++] = ' ';
+      chars[i++] = ' ';
+      while (i < chars.length) {
+        if (chars[i] === '#' && chars[i + 1] === '#') {
+          chars[i++] = ' ';
+          chars[i++] = ' ';
+          break;
+        }
+        if (chars[i] !== '\n') chars[i] = ' ';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '#' && !isHexColorStart(source, i)) {
+      while (i < chars.length && chars[i] !== '\n') chars[i++] = ' ';
+      continue;
+    }
+    i++;
+  }
+  return chars.join('');
+}
+
+/**
+ * Replaces comments AND plain string literal contents with spaces while keeping exact offsets/newlines.
+ */
+function stripCommentsAndStringsPreserveOffsets(source: string): string {
+  const noComments = stripCommentsPreserveOffsets(source);
+  const chars = noComments.split('');
+  let i = 0;
+  while (i < chars.length) {
+    if (chars[i] === '"') {
+      chars[i++] = ' ';
+      while (i < chars.length) {
+        if (chars[i] === '\\' && i + 1 < chars.length) {
+          chars[i++] = ' ';
+          if (chars[i] !== '\n') chars[i] = ' ';
+          i++;
+          continue;
+        }
+        if (chars[i] === '"') {
+          chars[i++] = ' ';
+          break;
+        }
+        if (chars[i] !== '\n') chars[i] = ' ';
+        i++;
+      }
+      continue;
+    }
+    i++;
+  }
+  return chars.join('');
+}
+
+function isHexColorStart(source: string, i: number): boolean {
+  let n = 0;
+  while (i + 1 + n < source.length && /[0-9a-fA-F]/.test(source[i + 1 + n])) n++;
+  const after = source[i + 1 + n] ?? '';
+  return (n === 3 || n === 4 || n === 6 || n === 8) && !/[a-zA-Z0-9_]/.test(after);
+}
+
+function extractBalancedCallArgs(
+  source: string,
+  codeNoComments: string,
+  openParenOffset: number
+): { rawArgs: string; closeParenOffset: number } | null {
+  if (codeNoComments[openParenOffset] !== '(') return null;
+  let depth = 1;
+  let inStr = false;
+  let i = openParenOffset + 1;
+  while (i < source.length && depth > 0) {
+    const ch = source[i];
+    if (inStr) {
+      if (ch === '\\' && i + 1 < source.length) { i += 2; continue; }
+      if (ch === '"') inStr = false;
+    } else {
+      if (ch === '"') inStr = true;
+      else if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+    }
+    if (depth === 0) {
+      return {
+        rawArgs: codeNoComments.slice(openParenOffset + 1, i),
+        closeParenOffset: i,
+      };
+    }
+    i++;
+  }
+  return null;
+}
+
+function splitTopLevelArgs(raw: string): string[] {
+  const args: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let inStr = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inStr) {
+      if (ch === '\\' && i + 1 < raw.length) { i++; continue; }
+      if (ch === '"') inStr = false;
+    } else {
+      if (ch === '"') inStr = true;
+      else if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+      else if (ch === ',' && depth === 0) {
+        args.push(raw.slice(start, i));
+        start = i + 1;
+      }
+    }
+  }
+  args.push(raw.slice(start));
+  return args;
+}
+
+/**
+ * Returns true ONLY if the entire expression is a single balanced approved sanitizer call
+ * such as `encrypt(x, ML_KEM_1024)` or `redact(secret)` — never `secret, redact("dummy")` or `redact(a) + secret`.
+ */
+function isFullySanitizedExpr(expr: string): boolean {
+  const trimmed = expr.trim();
+  const m = /^(?:[a-zA-Z_]\w*\.)*(encrypt|seal|hash|blake3|sha3|redact|zeroize|mask)\s*\(/.exec(trimmed);
+  if (!m) return false;
+  let depth = 1;
+  let inStr = false;
+  for (let i = m[0].length; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inStr) {
+      if (ch === '\\' && i + 1 < trimmed.length) { i++; continue; }
+      if (ch === '"') inStr = false;
+    } else {
+      if (ch === '"') inStr = true;
+      else if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) {
+          return i === trimmed.length - 1;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function unquoteKeepingInterpolations(expr: string): string {
+  return expr.replace(/"([^"]*)"/g, (_, inner: string) => {
+    const interps = Array.from(inner.matchAll(/\{([^}]+)\}/g)).map((im) => im[1]);
+    return interps.join(' ');
+  });
+}
+
+function findLeakedTaintedRef(
+  argExpr: string,
+  taintedBindings: Set<string>,
+  taintReturningFns: Set<string>
+): string | null {
+  const searchable = unquoteKeepingInterpolations(argExpr);
+  for (const tb of taintedBindings) {
+    if (new RegExp(`\\b${escapeRegExp(tb)}\\b`).test(searchable)) {
+      return tb;
+    }
+  }
+  for (const fnName of taintReturningFns) {
+    if (new RegExp(`\\b${escapeRegExp(fnName)}\\s*\\(`).test(searchable)) {
+      return `${fnName}()`;
+    }
+  }
+  return null;
+}
+
+function containsTaintedRef(
+  expr: string,
+  taintedBindings: Set<string>,
+  taintReturningFns: Set<string>
+): boolean {
+  return findLeakedTaintedRef(expr, taintedBindings, taintReturningFns) !== null;
+}
+
+/**
+ * Real constant/interval contract evaluator.
+ * Returns 'proven_true' ONLY when statically decidable from concrete literals/identities.
+ * Returns 'proven_false' when statically violated.
+ * Returns 'runtime_guard' when expression depends on runtime variables.
+ */
+function evaluateConstantContract(rawExpr: string): 'proven_true' | 'proven_false' | 'runtime_guard' {
+  const expr = rawExpr.trim();
+  if (expr === 'true') return 'proven_true';
+  if (expr === 'false') return 'proven_false';
+
+  // Constant numeric comparison: `5 > 0`, `10 <= 10`, `1 != 2`
+  const numCmp = /^(-?\d+)\s*(==|!=|<=|>=|<|>)\s*(-?\d+)$/.exec(expr);
+  if (numCmp) {
+    const a = Number(numCmp[1]);
+    const op = numCmp[2];
+    const b = Number(numCmp[3]);
+    const ok =
+      op === '==' ? a === b :
+      op === '!=' ? a !== b :
+      op === '<=' ? a <= b :
+      op === '>=' ? a >= b :
+      op === '<' ? a < b :
+      a > b;
+    return ok ? 'proven_true' : 'proven_false';
+  }
+
+  // Constant range membership: `80 in 1..=65535`
+  const rangeCheck = /^(-?\d+)\s+in\s+(-?\d+)\.\.(=?)(-?\d+)$/.exec(expr);
+  if (rangeCheck) {
+    const val = Number(rangeCheck[1]);
+    const lo = Number(rangeCheck[2]);
+    const inclusive = rangeCheck[3] === '=';
+    const hi = Number(rangeCheck[4]);
+    const ok = inclusive ? (val >= lo && val <= hi) : (val >= lo && val < hi);
+    return ok ? 'proven_true' : 'proven_false';
+  }
+
+  // Reflexive tautology: `x == x` or `x != x`
+  const refl = /^([a-zA-Z_]\w*)\s*(==|!=|<=|>=|<|>)\s*\1$/.exec(expr);
+  if (refl) {
+    const op = refl[2];
+    if (op === '==' || op === '<=' || op === '>=') return 'proven_true';
+    return 'proven_false';
+  }
+
+  return 'runtime_guard';
 }
 
 function offsetToLineCol(source: string, offset: number): { line: number; col: number } {

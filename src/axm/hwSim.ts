@@ -393,3 +393,138 @@ function buildVcd(scope: string, signals: SignalSpec[], cycles: CycleSnapshot[])
   }
   return lines.join('\n');
 }
+
+/**
+ * Generic AST-driven cycle-accurate RTL simulator for any parsed AXM `chip` declaration.
+ * Evaluates `comb` and `sync` blocks across stimulus vectors and emits an IEEE 1364 `.vcd` trace.
+ */
+export function simulateChipAst(
+  chip: { name: string; clockFreq?: string; ports?: Array<{ dir: string; name: string; bitWidth?: number }>; combBlocks?: string[]; syncBlocks?: string[] },
+  stimulus: Array<Record<string, number>>,
+  totalCycles?: number
+): SimResult {
+  const ports = chip.ports ?? [];
+  const signals: SignalSpec[] = [
+    { id: '!', name: 'clk', width: 1, kind: 'clock' },
+    ...ports.map((p, idx) => ({
+      id: String.fromCharCode(35 + (idx % 60)),
+      name: p.bitWidth && p.bitWidth > 1 ? `${p.name}[${p.bitWidth - 1}:0]` : p.name,
+      width: p.bitWidth ?? 1,
+      kind: (p.bitWidth ?? 1) > 1 ? ('bus' as const) : ('bit' as const),
+    })),
+  ];
+
+  const state: Record<string, number> = {};
+  for (const p of ports) state[p.name] = 0;
+
+  const maskPort = (name: string, val: number): number => {
+    const p = ports.find((x) => x.name === name);
+    const w = p?.bitWidth ?? 32;
+    if (w >= 32) return val >>> 0;
+    return (val >>> 0) & ((1 << w) - 1);
+  };
+
+  const evalRtlExpr = (expr: string, env: Record<string, number>): number => {
+    const t = expr.trim().replace(/,$/, '').replace(/;$/, '');
+    if (/^0b[01_]+$/i.test(t)) return parseInt(t.slice(2).replace(/_/g, ''), 2);
+    if (/^0x[0-9a-f_]+$/i.test(t)) return parseInt(t.slice(2).replace(/_/g, ''), 16);
+    if (/^-?\d+$/.test(t)) return Number(t);
+    if (t in env) return env[t];
+
+    const ifM = /^if\s+(.+?)\s*\{\s*([^}]+)\s*\}\s*else\s*\{\s*([^}]+)\s*\}$/.exec(t);
+    if (ifM) {
+      return evalRtlExpr(ifM[1], env) ? evalRtlExpr(ifM[2], env) : evalRtlExpr(ifM[3], env);
+    }
+
+    const binM = /^(.+?)\s*(\+%|-%|==|!=|<=|>=|<|>|\+|-|\*|&|\||\^)\s*(.+)$/.exec(t);
+    if (binM) {
+      const a = evalRtlExpr(binM[1], env);
+      const b = evalRtlExpr(binM[3], env);
+      switch (binM[2]) {
+        case '+': case '+%': return (a + b) | 0;
+        case '-': case '-%': return (a - b) | 0;
+        case '*': return (a * b) | 0;
+        case '&': return a & b;
+        case '|': return a | b;
+        case '^': return a ^ b;
+        case '==': return a === b ? 1 : 0;
+        case '!=': return a !== b ? 1 : 0;
+        case '<': return a < b ? 1 : 0;
+        case '<=': return a <= b ? 1 : 0;
+        case '>': return a > b ? 1 : 0;
+        case '>=': return a >= b ? 1 : 0;
+      }
+    }
+    return 0;
+  };
+
+  const count = totalCycles ?? Math.max(1, stimulus.length);
+  const cycles: CycleSnapshot[] = [];
+
+  for (let c = 0; c < count; c++) {
+    const stim = stimulus[c] ?? {};
+    for (const [k, v] of Object.entries(stim)) state[k] = maskPort(k, v);
+
+    // Evaluate combinational blocks
+    for (const blk of chip.combBlocks ?? []) {
+      const matchM = /(\w+)\s*=\s*match\s+(\w+)\s*\{([\s\S]*?)\}/.exec(blk);
+      if (matchM) {
+        const dst = matchM[1];
+        const sel = envOrZero(state, matchM[2]);
+        for (const arm of matchM[3].split('\n')) {
+          const am = /^\s*([^=]+?)\s*=>\s*([^,]+),?\s*$/.exec(arm.trim());
+          if (!am) continue;
+          const patStr = am[1].trim();
+          if (patStr === '_' || evalRtlExpr(patStr, state) === sel) {
+            state[dst] = maskPort(dst, evalRtlExpr(am[2], state));
+            break;
+          }
+        }
+      }
+      for (const line of blk.split('\n')) {
+        const clean = line.replace(/#.*$/, '').trim();
+        if (!clean || clean.includes('match ') || clean.includes('=>') || clean === '}') continue;
+        const am = /^(\w+)\s*=\s*(.+)$/.exec(clean);
+        if (am) state[am[1]] = maskPort(am[1], evalRtlExpr(am[2], state));
+      }
+    }
+
+    // Evaluate synchronous blocks (non-blocking snapshot)
+    const nextState: Record<string, number> = {};
+    for (const blk of chip.syncBlocks ?? []) {
+      for (const line of blk.split('\n')) {
+        const clean = line.replace(/#.*$/, '').trim();
+        const am = /^(\w+)\s*=\s*(.+)$/.exec(clean);
+        if (am) nextState[am[1]] = maskPort(am[1], evalRtlExpr(am[2], state));
+      }
+    }
+    for (const [k, v] of Object.entries(nextState)) state[k] = v;
+
+    const snapValues: Record<string, number> = { clk: c % 2 };
+    ports.forEach((p, idx) => {
+      snapValues[signals[idx + 1].name] = state[p.name] ?? 0;
+    });
+
+    cycles.push({
+      cycle: c,
+      timeNs: c * 10,
+      values: snapValues,
+      asm: `${chip.name} cycle ${c}`,
+    });
+  }
+
+  return {
+    design: 'alu8',
+    title: `${chip.name} (AST Simulation)`,
+    clockFreq: chip.clockFreq ?? '100MHz',
+    signals,
+    cycles,
+    vcd: buildVcd(`${chip.name.toLowerCase()}_tb`, signals, cycles),
+    sv: '',
+  };
+}
+
+function envOrZero(env: Record<string, number>, key: string): number {
+  return key in env ? env[key] : 0;
+}
+

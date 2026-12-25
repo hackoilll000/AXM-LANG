@@ -51,7 +51,7 @@ export function compileAxm(source: string, tomlSource: string, fileName = 'main.
 
   const success = !allDiagnostics.some((d) => d.severity === 'error');
   const vm = runAxmVm(parseRes.ast);
-  const c11 = emitC11(parseRes.ast);
+  const c11 = emitC11(parseRes.ast, ir);
   const wgsl = emitWgsl(parseRes.ast);
   const sv = emitSystemVerilog(parseRes.ast);
   const webHtml = emitWebBundleHtml(parseRes.ast);

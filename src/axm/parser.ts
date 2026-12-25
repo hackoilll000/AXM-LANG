@@ -1,9 +1,9 @@
 /**
- * AXM Parser & Deterministic Blueprint Expander — Stage 2
- * Parses core declarations, Intent Blueprints (`app`, `site`, `crud`),
- * Web/UI (`view`, `style`, `theme`, `i18n`, `route`), Backend (`server`, `api`, `query`),
- * Game/GPU (`game`, `component`, `system`, `@shader`), Hardware (`chip`, `circuit`, `comb`, `sync`),
- * and formal contracts (`require`, `ensure`, `invariant`, `prove`).
+ * AXM Parser & Deterministic Blueprint Expander — Stage 2 (v3.1)
+ * - Balanced-brace hardware block scanner for nested if/else & match inside comb/sync
+ * - Multi-line Intent Blueprint parser (vault, ui.auto, sync.p2p, crud, auth)
+ * - Structured Statement & Expression AST for fn/shader, view, and server/api bodies
+ * - Real AXM-PAR-* diagnostics on malformed declarations and body syntax
  */
 
 import { Diagnostic, Span, makeSpan } from './diagnostics';
@@ -23,6 +23,14 @@ export interface PortDecl {
   span: Span;
 }
 
+export interface HwBlock {
+  kind: 'comb' | 'sync';
+  clock?: string;
+  edge?: 'posedge' | 'negedge';
+  body: string;
+  span: Span;
+}
+
 export interface VaultField {
   name: string;
   typeText: string;
@@ -35,6 +43,43 @@ export interface AppBlueprintItem {
   fields?: VaultField[];
   options: Record<string, string>;
   raw: string;
+  span: Span;
+}
+
+export type Expr =
+  | { kind: 'number'; value: number; raw: string; span: Span }
+  | { kind: 'bool'; value: boolean; span: Span }
+  | { kind: 'string'; value: string; raw: string; interpolations: string[]; span: Span }
+  | { kind: 'ident'; name: string; span: Span }
+  | { kind: 'member'; object: Expr; property: string; span: Span }
+  | { kind: 'call'; callee: Expr; args: Expr[]; span: Span }
+  | { kind: 'unary'; op: string; operand: Expr; span: Span }
+  | { kind: 'binary'; op: string; left: Expr; right: Expr; span: Span }
+  | { kind: 'raw'; text: string; span: Span };
+
+export type Stmt =
+  | { kind: 'let'; name: string; mutable: boolean; typeText?: string; init?: Expr; span: Span }
+  | { kind: 'assign'; target: string; op: string; value: Expr; span: Span }
+  | { kind: 'if'; cond: Expr; thenBody: Stmt[]; elseBody: Stmt[]; span: Span }
+  | { kind: 'while'; cond: Expr; body: Stmt[]; span: Span }
+  | { kind: 'for'; iterVar: string; iterable: Expr; body: Stmt[]; isParallel: boolean; span: Span }
+  | { kind: 'return'; value?: Expr; span: Span }
+  | { kind: 'contract'; contractKind: 'require' | 'ensure' | 'invariant' | 'prove'; exprText: string; span: Span }
+  | { kind: 'expr'; value: Expr; span: Span };
+
+export interface ViewNode {
+  kind: 'state' | 'heading' | 'text' | 'input' | 'button' | 'list' | 'layout' | 'gate' | 'raw';
+  name?: string;
+  value?: string;
+  attrs: Record<string, string>;
+  span: Span;
+}
+
+export interface ApiRouteNode {
+  method: string;
+  path: string;
+  handler?: string;
+  querySql?: string;
   span: Span;
 }
 
@@ -79,6 +124,7 @@ export interface AstDecl {
   ports?: PortDecl[];
   combBlocks?: string[];
   syncBlocks?: string[];
+  hwBlocks?: HwBlock[];
   clockFreq?: string;
   refinement?: string;
   shaderStage?: string;
@@ -89,6 +135,10 @@ export interface AstDecl {
   externLang?: string;
   i18nLocales?: string[];
   routes?: Array<{ method: string; path: string }>;
+  // v3.1 Structured Body AST
+  bodyStmts?: Stmt[];
+  viewNodes?: ViewNode[];
+  apiRoutes?: ApiRouteNode[];
 }
 
 export interface AstModule {
@@ -121,10 +171,10 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
     return source.slice(startSpan.offset, Math.max(startSpan.offset, endOffset));
   };
 
-  const skipBalancedBlock = (): { bodyTokens: Token[]; endSpan: Span; bodyText: string } => {
+  const skipBalancedBlock = (): { bodyTokens: Token[]; endSpan: Span; bodyText: string; innerStartOffset: number } => {
     const openTok = peek();
     if (openTok.lexeme !== '{') {
-      return { bodyTokens: [], endSpan: openTok.span, bodyText: '' };
+      return { bodyTokens: [], endSpan: openTok.span, bodyText: '', innerStartOffset: openTok.span.offset };
     }
     const open = advance();
     const startIdx = pos;
@@ -151,6 +201,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       bodyTokens,
       endSpan: last.span,
       bodyText: source.slice(innerStart, innerEnd).trim(),
+      innerStartOffset: innerStart,
     };
   };
 
@@ -171,7 +222,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       advance();
       const args: string[] = [];
       if (peek().lexeme === '(') {
-        advance();
+        const openParen = advance();
         let depth = 1;
         let current = '';
         while (!isEof() && depth > 0) {
@@ -192,6 +243,14 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
           } else {
             current += (current && needsSpace(t.lexeme) ? ' ' : '') + t.lexeme;
           }
+        }
+        if (depth > 0) {
+          diagnostics.push({
+            code: 'AXM-PAR-004',
+            severity: 'error',
+            span: openParen.span,
+            message: `Unclosed "(" in attribute '@${nameTok.lexeme}'.`,
+          });
         }
       }
       attrs.push({ name: nameTok.lexeme, args, span: atTok.span });
@@ -219,7 +278,6 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         break;
       }
       if (last.span.line > startSpan.line && peek().span.line > last.span.line && peek().lexeme !== '{') {
-        // Allow multiline fn signatures only inside parens
         break;
       }
     }
@@ -227,14 +285,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
   };
 
   while (!isEof()) {
-    // Skip doc comments at top level
-    if (peek().kind === 'DOC_COMMENT') {
-      advance();
-      continue;
-    }
-
-    // Skip stray semicolons
-    if (peek().lexeme === ';') {
+    if (peek().kind === 'DOC_COMMENT' || peek().lexeme === ';') {
       advance();
       continue;
     }
@@ -264,7 +315,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         bodyTokens = blk.bodyTokens;
         endSpan = blk.endSpan;
       }
-      const blueprintItems = parseBlueprintBody(bodyText, nameTok.span.line, file);
+      const blueprintItems = parseBlueprintBody(bodyTokens, source, file, diagnostics);
       decls.push({
         kind: kw,
         name: nameTok.lexeme,
@@ -293,7 +344,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         bodyTokens = blk.bodyTokens;
         endSpan = blk.endSpan;
       }
-      const hwParsed = parseHardwareBody(bodyText, file, nameTok.span.line);
+      const hwParsed = parseHardwareBody(bodyTokens, source, file, diagnostics);
       const clockAttr = allAttrs.find((a) => a.name === 'hw');
       const clockMatch = clockAttr?.args.find((a) => /clock\s*:/.test(a));
       const clockFreq = clockMatch ? clockMatch.split(':')[1]?.trim() : '100MHz';
@@ -310,6 +361,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         ports: hwParsed.ports,
         combBlocks: hwParsed.combBlocks,
         syncBlocks: hwParsed.syncBlocks,
+        hwBlocks: hwParsed.hwBlocks,
         clockFreq,
       });
       continue;
@@ -322,7 +374,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       const nameTok = peek().kind === 'IDENT' || peek().kind === 'KEYWORD' ? advance() : tok;
       const params: Array<{ name: string; typeText: string }> = [];
       if (peek().lexeme === '(') {
-        advance();
+        const openP = advance();
         let depth = 1;
         let paramBuf = '';
         while (!isEof() && depth > 0) {
@@ -340,6 +392,14 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
             paramBuf += (paramBuf ? ' ' : '') + t.lexeme;
           }
         }
+        if (depth > 0) {
+          diagnostics.push({
+            code: 'AXM-PAR-004',
+            severity: 'error',
+            span: openP.span,
+            message: `Unclosed parameter list "(" in function '${nameTok.lexeme}'.`,
+          });
+        }
       }
       let returnType = 'void';
       if (peek().lexeme === '->') {
@@ -349,18 +409,27 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
           if (peek().kind === 'IDENT' && peek().lexeme === 'cap') break;
           rtTokens.push(advance().lexeme);
         }
-        returnType = rtTokens.join(' ').trim() || 'void';
+        returnType = rtTokens.join(' ').trim().replace(/\s*<\s*/g, '<').replace(/\s*>\s*/g, '>') || 'void';
       }
 
       const capabilities: string[] = [];
       if (peek().lexeme === 'uses' || peek().lexeme === 'cap') {
         advance();
+        let curCap = '';
         while (!isEof() && peek().lexeme !== '{' && peek().lexeme !== 'require' && peek().lexeme !== 'ensure') {
           const c = advance();
-          if (c.lexeme !== ',' && c.lexeme !== '(' && c.lexeme !== ')') {
-            capabilities.push(c.lexeme);
+          if (c.lexeme === ',' || c.lexeme === '(' || c.lexeme === ')') {
+            if (curCap) { capabilities.push(curCap); curCap = ''; }
+          } else if (c.lexeme === '.') {
+            curCap += '.';
+          } else if (curCap.endsWith('.')) {
+            curCap += c.lexeme;
+          } else {
+            if (curCap) capabilities.push(curCap);
+            curCap = c.lexeme;
           }
         }
+        if (curCap) capabilities.push(curCap);
       }
 
       const contracts: Array<{ kind: 'require' | 'ensure' | 'invariant' | 'prove'; expr: string; span: Span }> = [];
@@ -387,14 +456,9 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         endSpan = blk.endSpan;
       }
 
-      // Extract inline require/ensure contracts inside body
-      for (const lineMatch of bodyText.matchAll(/\b(require|ensure|invariant|prove)\s+([^\n;]+)/g)) {
-        contracts.push({
-          kind: lineMatch[1] as 'require' | 'ensure' | 'invariant' | 'prove',
-          expr: lineMatch[2].trim(),
-          span: tok.span,
-        });
-      }
+      // Structured Statement & Expression AST parsing
+      const bodyStmts = parseStmtList(bodyTokens, source, file, diagnostics);
+      collectContractsFromStmts(bodyStmts, contracts);
 
       decls.push({
         kind: hasShader || hasKernel ? 'shader' : 'fn',
@@ -410,6 +474,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         capabilities,
         contracts,
         shaderStage: hasShader?.args[0] ?? (hasKernel ? 'compute' : undefined),
+        bodyStmts,
       });
       continue;
     }
@@ -442,11 +507,16 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         ? Array.from(bodyText.matchAll(/^\s*([a-z]{2}(?:-[A-Z]{2})?)\s*[:{]/gm)).map((m) => m[1])
         : undefined;
 
-      const routes = kw === 'server' || kw === 'api'
-        ? Array.from(bodyText.matchAll(/\b(GET|POST|PUT|DELETE|WS)\s+["']([^"']+)["']/g)).map((m) => ({
-            method: m[1],
-            path: m[2],
-          }))
+      const viewNodes = kw === 'view'
+        ? parseViewBody(bodyTokens, source, file)
+        : undefined;
+
+      const apiRoutes = kw === 'server' || kw === 'api'
+        ? parseServerBody(bodyTokens, source, file, diagnostics)
+        : undefined;
+
+      const routes = apiRoutes
+        ? apiRoutes.map((r) => ({ method: r.method, path: r.path }))
         : undefined;
 
       decls.push({
@@ -460,6 +530,8 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         span: makeSpan(file, tok.span.line, tok.span.column, tok.span.offset, endSpan.offset + endSpan.length - tok.span.offset),
         i18nLocales,
         routes,
+        viewNodes,
+        apiRoutes,
       });
       continue;
     }
@@ -542,7 +614,6 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       continue;
     }
 
-    // Unknown top-level token — emit diagnostic and recover
     diagnostics.push({
       code: 'AXM-PAR-003',
       severity: 'error',
@@ -589,134 +660,885 @@ function pushParam(params: Array<{ name: string; typeText: string }>, raw: strin
   }
 }
 
-function parseBlueprintBody(body: string, baseLine: number, file: string): AppBlueprintItem[] {
-  const items: AppBlueprintItem[] = [];
-  const lines = body.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const span = makeSpan(file, baseLine + i + 1, 3, 0, trimmed.length);
-
-    const vaultMatch = /^vault\s+(\w+)\s*\{([^}]*)\}/.exec(trimmed);
-    if (vaultMatch) {
-      const fields = vaultMatch[2]
-        .split(',')
-        .map((f) => f.trim())
-        .filter(Boolean)
-        .map((f) => {
-          const [fn, ft = 'str'] = f.split(':').map((s) => s.trim());
-          return { name: fn, typeText: ft, isSecret: ft.includes('Secret<') };
-        });
-      items.push({ kind: 'vault', name: vaultMatch[1], fields, options: {}, raw: trimmed, span });
-      continue;
+function collectContractsFromStmts(
+  stmts: Stmt[],
+  out: Array<{ kind: 'require' | 'ensure' | 'invariant' | 'prove'; expr: string; span: Span }>
+) {
+  for (const s of stmts) {
+    if (s.kind === 'contract') {
+      out.push({ kind: s.contractKind, expr: s.exprText, span: s.span });
+    } else if (s.kind === 'if') {
+      collectContractsFromStmts(s.thenBody, out);
+      collectContractsFromStmts(s.elseBody, out);
+    } else if (s.kind === 'while' || s.kind === 'for') {
+      collectContractsFromStmts(s.body, out);
     }
-
-    const uiMatch = /^ui\.auto\s*\(([^)]*)\)/.exec(trimmed);
-    if (uiMatch) {
-      const parts = uiMatch[1].split(',').map((p) => p.trim()).filter(Boolean);
-      const target = parts[0];
-      const options: Record<string, string> = {};
-      for (const opt of parts.slice(1)) {
-        const [k, v = 'true'] = opt.split(':').map((s) => s.trim());
-        options[k] = v;
-      }
-      items.push({ kind: 'ui.auto', name: target, options, raw: trimmed, span });
-      continue;
-    }
-
-    const p2pMatch = /^sync\.p2p\s*\(([^)]*)\)/.exec(trimmed);
-    if (p2pMatch) {
-      const options: Record<string, string> = {};
-      for (const opt of p2pMatch[1].split(',').map((p) => p.trim()).filter(Boolean)) {
-        const [k, v = 'true'] = opt.split(':').map((s) => s.trim());
-        options[k] = v;
-      }
-      items.push({ kind: 'sync.p2p', options, raw: trimmed, span });
-      continue;
-    }
-
-    const crudMatch = /^crud\s*\(([^)]*)\)/.exec(trimmed);
-    if (crudMatch) {
-      const parts = crudMatch[1].split(',').map((p) => p.trim()).filter(Boolean);
-      const target = parts[0];
-      const options: Record<string, string> = {};
-      for (const opt of parts.slice(1)) {
-        const [k, v = 'true'] = opt.split(':').map((s) => s.trim());
-        options[k] = v;
-      }
-      items.push({ kind: 'crud', name: target, options, raw: trimmed, span });
-      continue;
-    }
-
-    const authMatch = /^auth\s*\(([^)]*)\)/.exec(trimmed);
-    if (authMatch) {
-      const options: Record<string, string> = {};
-      for (const opt of authMatch[1].split(',').map((p) => p.trim()).filter(Boolean)) {
-        const [k, v = 'true'] = opt.split(':').map((s) => s.trim());
-        options[k] = v;
-      }
-      items.push({ kind: 'auth', options, raw: trimmed, span });
-      continue;
-    }
-
-    items.push({ kind: 'other', options: {}, raw: trimmed, span });
   }
+}
+
+/**
+ * Real Token-Based Balanced-Block Statement & Expression Parser
+ */
+function parseStmtList(
+  tokens: Token[],
+  source: string,
+  file: string,
+  diagnostics: Diagnostic[]
+): Stmt[] {
+  const filtered = tokens.filter((t) => t.kind !== 'DOC_COMMENT' && t.kind !== 'EOF');
+  let pos = 0;
+
+  const peek = (off = 0): Token | undefined => filtered[pos + off];
+  const advance = (): Token | undefined => filtered[pos++];
+
+  const parseBraceSubTokens = (): { inner: Token[]; closeSpan?: Span } | null => {
+    const open = peek();
+    if (!open || open.lexeme !== '{') return null;
+    advance();
+    const start = pos;
+    let depth = 1;
+    let last: Token = open;
+    while (pos < filtered.length && depth > 0) {
+      const t = advance()!;
+      last = t;
+      if (t.lexeme === '{') depth++;
+      else if (t.lexeme === '}') depth--;
+    }
+    if (depth > 0) {
+      diagnostics.push({
+        code: 'AXM-PAR-005',
+        severity: 'error',
+        span: open.span,
+        message: 'Unclosed "{" inside statement block.',
+      });
+      return { inner: filtered.slice(start), closeSpan: last.span };
+    }
+    return { inner: filtered.slice(start, pos - 1), closeSpan: last.span };
+  };
+
+  const collectLineTokens = (stopBeforeBrace = false): Token[] => {
+    const out: Token[] = [];
+    let startLine = peek()?.span.line;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    while (pos < filtered.length) {
+      const t = peek()!;
+      if (parenDepth === 0 && bracketDepth === 0) {
+        if (t.lexeme === ';') {
+          advance();
+          break;
+        }
+        if (stopBeforeBrace && t.lexeme === '{') break;
+        if (out.length > 0 && t.span.line > startLine!) {
+          // Allow multiline continuation after trailing binary op or comma
+          const prev = out[out.length - 1];
+          if (prev.lexeme !== ',' && prev.kind !== 'OP') break;
+        }
+      }
+      if (t.lexeme === '(') parenDepth++;
+      else if (t.lexeme === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (t.lexeme === '[') bracketDepth++;
+      else if (t.lexeme === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+
+      startLine = t.span.line;
+      out.push(advance()!);
+    }
+    return out;
+  };
+
+  const stmts: Stmt[] = [];
+
+  while (pos < filtered.length) {
+    const tok = peek()!;
+    if (tok.lexeme === ';') {
+      advance();
+      continue;
+    }
+
+    // Handle `let` / `let mut`
+    if (tok.lexeme === 'let') {
+      const startTok = advance()!;
+      let mutable = false;
+      if (peek()?.lexeme === 'mut') {
+        mutable = true;
+        advance();
+      }
+      const nameTok = peek();
+      if (!nameTok || (nameTok.kind !== 'IDENT' && nameTok.kind !== 'KEYWORD')) {
+        diagnostics.push({
+          code: 'AXM-PAR-006',
+          severity: 'error',
+          span: startTok.span,
+          message: 'Expected binding identifier after "let".',
+        });
+        collectLineTokens();
+        continue;
+      }
+      advance();
+      let typeText: string | undefined;
+      if (peek()?.lexeme === ':') {
+        advance();
+        const typeToks: string[] = [];
+        while (pos < filtered.length && peek()!.lexeme !== '=' && peek()!.lexeme !== ';' && peek()!.span.line === nameTok.span.line) {
+          typeToks.push(advance()!.lexeme);
+        }
+        typeText = typeToks.join('').trim() || undefined;
+      }
+      let init: Expr | undefined;
+      if (peek()?.lexeme === '=') {
+        advance();
+        const exprToks = collectLineTokens();
+        if (exprToks.length === 0) {
+          diagnostics.push({
+            code: 'AXM-PAR-007',
+            severity: 'error',
+            span: startTok.span,
+            message: `Expected initializer expression after '=' in binding '${nameTok.lexeme}'.`,
+          });
+        } else {
+          init = parseExprFromTokens(exprToks, source, file, diagnostics);
+        }
+      } else {
+        diagnostics.push({
+          code: 'AXM-PAR-008',
+          severity: 'error',
+          span: nameTok.span,
+          message: `Expected '=' initializer for 'let ${nameTok.lexeme}'.`,
+        });
+        collectLineTokens();
+      }
+      stmts.push({ kind: 'let', name: nameTok.lexeme, mutable, typeText, init, span: startTok.span });
+      continue;
+    }
+
+    // Handle `return`
+    if (tok.lexeme === 'return') {
+      const startTok = advance()!;
+      const next = peek();
+      let value: Expr | undefined;
+      if (next && next.lexeme !== ';' && next.lexeme !== '}' && next.span.line === startTok.span.line) {
+        const exprToks = collectLineTokens();
+        if (exprToks.length > 0) value = parseExprFromTokens(exprToks, source, file, diagnostics);
+      }
+      stmts.push({ kind: 'return', value, span: startTok.span });
+      continue;
+    }
+
+    // Handle inline contracts
+    if (tok.lexeme === 'require' || tok.lexeme === 'ensure' || tok.lexeme === 'invariant' || tok.lexeme === 'prove') {
+      const cTok = advance()!;
+      const exprToks = collectLineTokens();
+      const exprText = exprToks.length > 0
+        ? source.slice(exprToks[0].span.offset, exprToks[exprToks.length - 1].span.offset + exprToks[exprToks.length - 1].span.length).trim()
+        : '';
+      stmts.push({
+        kind: 'contract',
+        contractKind: cTok.lexeme as 'require' | 'ensure' | 'invariant' | 'prove',
+        exprText,
+        span: cTok.span,
+      });
+      continue;
+    }
+
+    // Handle `if cond { ... } else { ... }`
+    if (tok.lexeme === 'if') {
+      const startTok = advance()!;
+      const condToks = collectLineTokens(true);
+      const cond: Expr = condToks.length > 0
+        ? parseExprFromTokens(condToks, source, file, diagnostics)
+        : { kind: 'bool', value: true, span: startTok.span };
+      if (condToks.length === 0) {
+        diagnostics.push({
+          code: 'AXM-PAR-009',
+          severity: 'error',
+          span: startTok.span,
+          message: 'Expected condition expression after "if".',
+        });
+      }
+      const thenBlk = parseBraceSubTokens();
+      const thenBody = thenBlk ? parseStmtList(thenBlk.inner, source, file, diagnostics) : [];
+      let elseBody: Stmt[] = [];
+      if (peek()?.lexeme === 'else') {
+        advance();
+        if (peek()?.lexeme === 'if') {
+          const nestedIfTok = peek()!;
+          const nested = parseStmtList(filtered.slice(pos), source, file, []);
+          if (nested.length > 0 && nested[0].kind === 'if') {
+            elseBody = [nested[0]];
+            // Consume matching tokens for the else-if chain
+            while (pos < filtered.length && peek()!.span.offset <= nestedIfTok.span.offset) advance();
+            while (pos < filtered.length && peek()!.lexeme !== '{') advance();
+            if (peek()?.lexeme === '{') parseBraceSubTokens();
+            while (peek()?.lexeme === 'else') {
+              advance();
+              if (peek()?.lexeme === 'if') {
+                while (pos < filtered.length && peek()!.lexeme !== '{') advance();
+              }
+              if (peek()?.lexeme === '{') parseBraceSubTokens();
+            }
+          }
+        } else {
+          const elseBlk = parseBraceSubTokens();
+          elseBody = elseBlk ? parseStmtList(elseBlk.inner, source, file, diagnostics) : [];
+        }
+      }
+      stmts.push({ kind: 'if', cond, thenBody, elseBody, span: startTok.span });
+      continue;
+    }
+
+    // Handle `while cond { ... }`
+    if (tok.lexeme === 'while') {
+      const startTok = advance()!;
+      const condToks = collectLineTokens(true);
+      const cond: Expr = condToks.length > 0
+        ? parseExprFromTokens(condToks, source, file, diagnostics)
+        : { kind: 'bool', value: true, span: startTok.span };
+      const blk = parseBraceSubTokens();
+      const body = blk ? parseStmtList(blk.inner, source, file, diagnostics) : [];
+      stmts.push({ kind: 'while', cond, body, span: startTok.span });
+      continue;
+    }
+
+    // Handle `for x in iter { ... }` / `par_for x in iter { ... }`
+    if (tok.lexeme === 'for' || tok.lexeme === 'par_for') {
+      const startTok = advance()!;
+      const isParallel = startTok.lexeme === 'par_for';
+      const iterTok = peek();
+      const iterVar = iterTok ? advance()!.lexeme : '_';
+      if (peek()?.lexeme === 'in') advance();
+      const iterExprToks = collectLineTokens(true);
+      const iterable: Expr = iterExprToks.length > 0
+        ? parseExprFromTokens(iterExprToks, source, file, diagnostics)
+        : { kind: 'raw', text: '', span: startTok.span };
+      const blk = parseBraceSubTokens();
+      const body = blk ? parseStmtList(blk.inner, source, file, diagnostics) : [];
+      stmts.push({ kind: 'for', iterVar, iterable, body, isParallel, span: startTok.span });
+      continue;
+    }
+
+    // Handle assignment (`x = expr`, `x += expr`, `a.b = expr`) or standalone expression
+    const lineToks = collectLineTokens();
+    if (lineToks.length === 0) {
+      advance();
+      continue;
+    }
+    const assignIdx = findTopLevelAssign(lineToks);
+    if (assignIdx > 0) {
+      const targetToks = lineToks.slice(0, assignIdx);
+      const opTok = lineToks[assignIdx];
+      const rhsToks = lineToks.slice(assignIdx + 1);
+      const target = targetToks.map((t) => t.lexeme).join('');
+      const value = rhsToks.length > 0
+        ? parseExprFromTokens(rhsToks, source, file, diagnostics)
+        : { kind: 'raw' as const, text: '', span: opTok.span };
+      stmts.push({ kind: 'assign', target, op: opTok.lexeme, value, span: targetToks[0].span });
+    } else {
+      const value = parseExprFromTokens(lineToks, source, file, diagnostics);
+      stmts.push({ kind: 'expr', value, span: lineToks[0].span });
+    }
+  }
+
+  return stmts;
+}
+
+function findTopLevelAssign(toks: Token[]): number {
+  let depth = 0;
+  for (let i = 0; i < toks.length; i++) {
+    const l = toks[i].lexeme;
+    if (l === '(' || l === '[' || l === '{') depth++;
+    else if (l === ')' || l === ']' || l === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && (l === '=' || l === '+=' || l === '-=' || l === '*=' || l === '/=')) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Pratt Expression Parser supporting precedence, member access, calls, unary, and interpolated strings.
+ */
+function parseExprFromTokens(
+  tokens: Token[],
+  source: string,
+  file: string,
+  diagnostics: Diagnostic[]
+): Expr {
+  let pos = 0;
+  const peek = (): Token | undefined => tokens[pos];
+  const advance = (): Token | undefined => tokens[pos++];
+
+  const prec = (op: string): number => {
+    switch (op) {
+      case '|>': return 1;
+      case '||': case '??': return 2;
+      case '&&': return 3;
+      case '|': return 4;
+      case '^': return 5;
+      case '&': return 6;
+      case '==': case '!=': return 7;
+      case '<': case '<=': case '>': case '>=': return 8;
+      case '<<': case '>>': return 9;
+      case '+': case '-': case '+%': case '-%': return 10;
+      case '*': case '/': case '%': case '*%': return 11;
+      default: return 0;
+    }
+  };
+
+  const parsePrimary = (): Expr => {
+    const tok = peek();
+    if (!tok) {
+      return { kind: 'raw', text: '', span: makeSpan(file, 1, 1, 0, 0) };
+    }
+    if (tok.lexeme === '(') {
+      const open = advance()!;
+      const inner = parseBinary(0);
+      if (peek()?.lexeme === ')') {
+        advance();
+      } else {
+        diagnostics.push({
+          code: 'AXM-PAR-004',
+          severity: 'error',
+          span: open.span,
+          message: 'Unclosed "(" in expression.',
+        });
+      }
+      return inner;
+    }
+    if (tok.lexeme === '-' || tok.lexeme === '!' || tok.lexeme === '~' || tok.lexeme === '&') {
+      advance();
+      const operand = parsePostfix();
+      return { kind: 'unary', op: tok.lexeme, operand, span: tok.span };
+    }
+    if (tok.kind === 'NUMBER' || tok.kind === 'FLOAT') {
+      advance();
+      return { kind: 'number', value: Number(tok.value ?? tok.lexeme), raw: tok.lexeme, span: tok.span };
+    }
+    if (tok.lexeme === 'true' || tok.lexeme === 'false') {
+      advance();
+      return { kind: 'bool', value: tok.lexeme === 'true', span: tok.span };
+    }
+    if (tok.kind === 'STRING' || tok.kind === 'RAW_STRING') {
+      advance();
+      const val = String(tok.value ?? '');
+      const interpolations = tok.kind === 'STRING'
+        ? Array.from(val.matchAll(/\{([^{}]+)\}/g)).map((m) => m[1].trim())
+        : [];
+      return { kind: 'string', value: val, raw: tok.lexeme, interpolations, span: tok.span };
+    }
+    if (tok.kind === 'IDENT' || tok.kind === 'KEYWORD' || tok.kind === 'COLOR_LIT' || tok.kind === 'UNIT_LIT') {
+      advance();
+      return { kind: 'ident', name: tok.lexeme, span: tok.span };
+    }
+    advance();
+    return { kind: 'raw', text: tok.lexeme, span: tok.span };
+  };
+
+  const parsePostfix = (): Expr => {
+    let expr = parsePrimary();
+    while (pos < tokens.length) {
+      const tok = peek()!;
+      if (tok.lexeme === '.' || tok.lexeme === '?.') {
+        advance();
+        const prop = advance();
+        if (prop) {
+          expr = { kind: 'member', object: expr, property: prop.lexeme, span: expr.span };
+        }
+        continue;
+      }
+      if (tok.lexeme === '(') {
+        const open = advance()!;
+        const args: Expr[] = [];
+        while (pos < tokens.length && peek()!.lexeme !== ')') {
+          const argStart = pos;
+          let depth = 0;
+          while (pos < tokens.length) {
+            const c = peek()!;
+            if (depth === 0 && (c.lexeme === ',' || c.lexeme === ')')) break;
+            if (c.lexeme === '(' || c.lexeme === '[' || c.lexeme === '{') depth++;
+            else if (c.lexeme === ')' || c.lexeme === ']' || c.lexeme === '}') depth = Math.max(0, depth - 1);
+            advance();
+          }
+          const argSlice = tokens.slice(argStart, pos);
+          if (argSlice.length > 0) {
+            args.push(parseExprFromTokens(argSlice, source, file, diagnostics));
+          }
+          if (peek()?.lexeme === ',') advance();
+        }
+        if (peek()?.lexeme === ')') {
+          advance();
+        } else {
+          diagnostics.push({
+            code: 'AXM-PAR-004',
+            severity: 'error',
+            span: open.span,
+            message: 'Unclosed "(" in function call arguments.',
+          });
+        }
+        expr = { kind: 'call', callee: expr, args, span: expr.span };
+        continue;
+      }
+      break;
+    }
+    return expr;
+  };
+
+  const parseBinary = (minPrec: number): Expr => {
+    let left = parsePostfix();
+    while (pos < tokens.length) {
+      const opTok = peek()!;
+      const p = prec(opTok.lexeme);
+      if (p === 0 || p < minPrec) break;
+      advance();
+      const right = parseBinary(p + 1);
+      left = { kind: 'binary', op: opTok.lexeme, left, right, span: left.span };
+    }
+    return left;
+  };
+
+  return parseBinary(0);
+}
+
+/**
+ * Multi-line Intent Blueprint Parser (vault, ui.auto, sync.p2p, crud, auth)
+ */
+function parseBlueprintBody(
+  bodyTokens: Token[],
+  source: string,
+  file: string,
+  diagnostics: Diagnostic[]
+): AppBlueprintItem[] {
+  const toks = bodyTokens.filter((t) => t.kind !== 'DOC_COMMENT' && t.kind !== 'EOF');
+  const items: AppBlueprintItem[] = [];
+  let pos = 0;
+
+  const peek = (off = 0): Token | undefined => toks[pos + off];
+  const advance = (): Token | undefined => toks[pos++];
+
+  const readBalanced = (openChar: string, closeChar: string): Token[] => {
+    const open = advance();
+    if (!open || open.lexeme !== openChar) return [];
+    const start = pos;
+    let depth = 1;
+    while (pos < toks.length && depth > 0) {
+      const t = advance()!;
+      if (t.lexeme === openChar) depth++;
+      else if (t.lexeme === closeChar) depth--;
+    }
+    if (depth > 0) {
+      diagnostics.push({
+        code: 'AXM-PAR-011',
+        severity: 'error',
+        span: open.span,
+        message: `Unclosed "${openChar}" inside blueprint declaration.`,
+      });
+      return toks.slice(start);
+    }
+    return toks.slice(start, pos - 1);
+  };
+
+  const sliceToks = (list: Token[]): string => {
+    if (list.length === 0) return '';
+    return source.slice(list[0].span.offset, list[list.length - 1].span.offset + list[list.length - 1].span.length).trim();
+  };
+
+  const parseOptions = (argToks: Token[]): { target?: string; options: Record<string, string> } => {
+    const segments: Token[][] = [];
+    let cur: Token[] = [];
+    let depth = 0;
+    for (const t of argToks) {
+      if (t.lexeme === '(' || t.lexeme === '{' || t.lexeme === '[') depth++;
+      else if (t.lexeme === ')' || t.lexeme === '}' || t.lexeme === ']') depth = Math.max(0, depth - 1);
+      if (t.lexeme === ',' && depth === 0) {
+        if (cur.length > 0) segments.push(cur);
+        cur = [];
+      } else {
+        cur.push(t);
+      }
+    }
+    if (cur.length > 0) segments.push(cur);
+
+    let target: string | undefined;
+    const options: Record<string, string> = {};
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const colonIdx = seg.findIndex((t) => t.lexeme === ':');
+      if (colonIdx > 0) {
+        const key = seg.slice(0, colonIdx).map((t) => t.lexeme).join('').trim();
+        const val = sliceToks(seg.slice(colonIdx + 1));
+        options[key] = val;
+      } else if (i === 0 && seg.length === 1) {
+        target = seg[0].lexeme;
+      } else {
+        const rawSeg = sliceToks(seg);
+        if (rawSeg) options[rawSeg] = 'true';
+      }
+    }
+    return { target, options };
+  };
+
+  while (pos < toks.length) {
+    const t = peek()!;
+    if (t.lexeme === ';') {
+      advance();
+      continue;
+    }
+
+    // vault Name { field: Type, ... } (single-line or multi-line)
+    if (t.lexeme === 'vault') {
+      const startTok = advance()!;
+      const nameTok = advance();
+      const fieldToks = peek()?.lexeme === '{' ? readBalanced('{', '}') : [];
+      const fields: VaultField[] = [];
+      const rawFields = sliceToks(fieldToks);
+      // Split by commas or newlines cleanly
+      const fieldEntries = rawFields
+        .split(/[,\n]/)
+        .map((f) => f.replace(/#.*$/, '').trim())
+        .filter(Boolean);
+      for (const entry of fieldEntries) {
+        const colon = entry.indexOf(':');
+        if (colon >= 0) {
+          const fname = entry.slice(0, colon).trim();
+          const ftype = entry.slice(colon + 1).trim();
+          fields.push({ name: fname, typeText: ftype, isSecret: /Secret\s*</.test(ftype) });
+        }
+      }
+      if (!nameTok) {
+        diagnostics.push({
+          code: 'AXM-PAR-012',
+          severity: 'error',
+          span: startTok.span,
+          message: 'Expected vault name after "vault".',
+        });
+      }
+      items.push({
+        kind: 'vault',
+        name: nameTok?.lexeme,
+        fields,
+        options: {},
+        raw: `vault ${nameTok?.lexeme ?? ''} { ${rawFields} }`,
+        span: startTok.span,
+      });
+      continue;
+    }
+
+    // Dotted blueprint calls: ui.auto(...), sync.p2p(...)
+    if ((t.lexeme === 'ui' || t.lexeme === 'sync') && peek(1)?.lexeme === '.' && peek(2)) {
+      const startTok = advance()!;
+      advance(); // .
+      const sub = advance()!;
+      const fullName = `${startTok.lexeme}.${sub.lexeme}`;
+      const argToks = peek()?.lexeme === '(' ? readBalanced('(', ')') : [];
+      const parsed = parseOptions(argToks);
+      if (fullName === 'ui.auto') {
+        items.push({
+          kind: 'ui.auto',
+          name: parsed.target,
+          options: parsed.options,
+          raw: `${fullName}(${sliceToks(argToks)})`,
+          span: startTok.span,
+        });
+        continue;
+      }
+      if (fullName === 'sync.p2p') {
+        items.push({
+          kind: 'sync.p2p',
+          name: parsed.target,
+          options: parsed.options,
+          raw: `${fullName}(${sliceToks(argToks)})`,
+          span: startTok.span,
+        });
+        continue;
+      }
+    }
+
+    // crud(...) and auth(...) (single-line or multi-line)
+    if ((t.lexeme === 'crud' || t.lexeme === 'auth') && peek(1)?.lexeme === '(') {
+      const startTok = advance()!;
+      const argToks = readBalanced('(', ')');
+      const parsed = parseOptions(argToks);
+      items.push({
+        kind: startTok.lexeme as 'crud' | 'auth',
+        name: parsed.target,
+        options: parsed.options,
+        raw: `${startTok.lexeme}(${sliceToks(argToks)})`,
+        span: startTok.span,
+      });
+      continue;
+    }
+
+    // Fallback item on current line
+    const lineTok = advance()!;
+    const rest: Token[] = [lineTok];
+    while (pos < toks.length && peek()!.span.line === lineTok.span.line) {
+      rest.push(advance()!);
+    }
+    items.push({
+      kind: 'other',
+      options: {},
+      raw: sliceToks(rest),
+      span: makeSpan(file, lineTok.span.line, lineTok.span.column, lineTok.span.offset, lineTok.span.length),
+    });
+  }
+
   return items;
 }
 
+/**
+ * Balanced-Brace Hardware Block & Port Parser (handles nested if/else and match inside comb/sync!)
+ */
 function parseHardwareBody(
-  body: string,
+  bodyTokens: Token[],
+  source: string,
   file: string,
-  baseLine: number
-): { ports: PortDecl[]; combBlocks: string[]; syncBlocks: string[] } {
+  diagnostics: Diagnostic[]
+): { ports: PortDecl[]; combBlocks: string[]; syncBlocks: string[]; hwBlocks: HwBlock[] } {
+  const toks = bodyTokens.filter((t) => t.kind !== 'DOC_COMMENT' && t.kind !== 'EOF');
   const ports: PortDecl[] = [];
   const combBlocks: string[] = [];
   const syncBlocks: string[] = [];
+  const hwBlocks: HwBlock[] = [];
 
-  const lines = body.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    const pm = /^(in|out|inout|wire|reg|mem)\s+(.+)$/.exec(line);
-    if (pm) {
-      const dir = pm[1] as PortDecl['dir'];
-      const rest = pm[2].replace(/#.*$/, '').trim();
-      const entries = rest.split(',').map((s) => s.trim()).filter(Boolean);
-      let lastType = 'u1';
-      // Back-propagate type for shorthand like `in a, b: u8`
-      const parsed: Array<{ name: string; typeText?: string }> = entries.map((e) => {
-        const ci = e.indexOf(':');
-        if (ci >= 0) {
-          const t = e.slice(ci + 1).trim();
-          lastType = t;
-          return { name: e.slice(0, ci).trim(), typeText: t };
-        }
-        return { name: e };
+  let pos = 0;
+  const peek = (off = 0): Token | undefined => toks[pos + off];
+  const advance = (): Token | undefined => toks[pos++];
+
+  const extractBalancedBraceText = (openTok: Token): string => {
+    const innerStart = openTok.span.offset + 1;
+    let depth = 1;
+    let last: Token = openTok;
+    while (pos < toks.length && depth > 0) {
+      const t = advance()!;
+      last = t;
+      if (t.lexeme === '{') depth++;
+      else if (t.lexeme === '}') depth--;
+    }
+    if (depth > 0) {
+      diagnostics.push({
+        code: 'AXM-PAR-010',
+        severity: 'error',
+        span: openTok.span,
+        message: 'Unclosed "{" inside hardware comb/sync block.',
       });
-      for (let j = parsed.length - 1; j >= 0; j--) {
-        if (!parsed[j].typeText) parsed[j].typeText = lastType;
-        else lastType = parsed[j].typeText!;
+      return source.slice(innerStart, last.span.offset + last.span.length).trim();
+    }
+    return source.slice(innerStart, Math.max(innerStart, last.span.offset)).trim();
+  };
+
+  while (pos < toks.length) {
+    const tok = peek()!;
+
+    // Port / wire / reg / mem declarations
+    if (['in', 'out', 'inout', 'wire', 'reg', 'mem'].includes(tok.lexeme)) {
+      const dirTok = advance()!;
+      const dir = dirTok.lexeme as PortDecl['dir'];
+      const entries: Array<{ name: string; typeText?: string; span: Span }> = [];
+      let curName = '';
+      let curType: string | undefined;
+      let curSpan: Span = dirTok.span;
+      let readingType = false;
+
+      while (pos < toks.length) {
+        const t = peek()!;
+        if (t.lexeme === ';') { advance(); break; }
+        if (['in', 'out', 'inout', 'wire', 'reg', 'mem', 'comb', 'sync', 'fsm'].includes(t.lexeme)) {
+          if (curName || entries.length > 0) break;
+        }
+        if (t.span.line > dirTok.span.line && (entries.length > 0 || (readingType && curType)) && t.lexeme !== ',') break;
+        advance();
+        if (t.lexeme === ':') {
+          readingType = true;
+          continue;
+        }
+        if (t.lexeme === ',') {
+          if (curName) entries.push({ name: curName, typeText: curType, span: curSpan });
+          curName = '';
+          curType = undefined;
+          readingType = false;
+          continue;
+        }
+        if (!readingType) {
+          curName = t.lexeme;
+          curSpan = t.span;
+        } else {
+          curType = (curType ? curType : '') + t.lexeme;
+        }
       }
-      for (const p of parsed) {
+      if (curName) entries.push({ name: curName, typeText: curType, span: curSpan });
+
+      // Back-propagate shorthand type `in a, b: u8`
+      let lastType = 'u1';
+      for (let j = entries.length - 1; j >= 0; j--) {
+        if (!entries[j].typeText) entries[j].typeText = lastType;
+        else lastType = entries[j].typeText!;
+      }
+      for (const p of entries) {
         const bwMatch = /^([ui])(\d+)$/.exec(p.typeText ?? '');
         ports.push({
           dir,
           name: p.name,
           typeText: p.typeText ?? 'u1',
           bitWidth: bwMatch ? Number(bwMatch[2]) : undefined,
-          span: makeSpan(file, baseLine + i + 1, 3, 0, line.length),
+          span: p.span,
         });
       }
+      continue;
+    }
+
+    // comb { ... } with true balanced brace matching
+    if (tok.lexeme === 'comb') {
+      const startTok = advance()!;
+      if (peek()?.lexeme !== '{') {
+        diagnostics.push({
+          code: 'AXM-PAR-010',
+          severity: 'error',
+          span: startTok.span,
+          message: 'Expected "{" after "comb".',
+        });
+        continue;
+      }
+      const openTok = advance()!;
+      const body = extractBalancedBraceText(openTok);
+      combBlocks.push(body);
+      hwBlocks.push({ kind: 'comb', body, span: startTok.span });
+      continue;
+    }
+
+    // sync(clk.posedge) { ... } with true balanced brace matching
+    if (tok.lexeme === 'sync') {
+      const startTok = advance()!;
+      let clock: string | undefined;
+      let edge: 'posedge' | 'negedge' | undefined;
+      if (peek()?.lexeme === '(') {
+        advance();
+        const specToks: string[] = [];
+        while (pos < toks.length && peek()!.lexeme !== ')') specToks.push(advance()!.lexeme);
+        if (peek()?.lexeme === ')') advance();
+        const spec = specToks.join('');
+        const cm = /^(\w+)\.(posedge|negedge)$/.exec(spec);
+        if (cm) {
+          clock = cm[1];
+          edge = cm[2] as 'posedge' | 'negedge';
+        }
+      }
+      if (peek()?.lexeme !== '{') {
+        diagnostics.push({
+          code: 'AXM-PAR-010',
+          severity: 'error',
+          span: startTok.span,
+          message: 'Expected "{" after "sync(...)".',
+        });
+        continue;
+      }
+      const openTok = advance()!;
+      const body = extractBalancedBraceText(openTok);
+      syncBlocks.push(body);
+      hwBlocks.push({ kind: 'sync', clock, edge, body, span: startTok.span });
+      continue;
+    }
+
+    advance();
+  }
+
+  return { ports, combBlocks, syncBlocks, hwBlocks };
+}
+
+function parseViewBody(bodyTokens: Token[], source: string, file: string): ViewNode[] {
+  const toks = bodyTokens.filter((t) => t.kind !== 'DOC_COMMENT' && t.kind !== 'EOF');
+  const nodes: ViewNode[] = [];
+  let pos = 0;
+  while (pos < toks.length) {
+    const start = toks[pos];
+    const lineToks: Token[] = [];
+    while (pos < toks.length && toks[pos].span.line === start.span.line) {
+      lineToks.push(toks[pos++]);
+    }
+    const lineText = source.slice(lineToks[0].span.offset, lineToks[lineToks.length - 1].span.offset + lineToks[lineToks.length - 1].span.length).trim();
+    const attrs: Record<string, string> = {};
+    for (const m of lineText.matchAll(/(\w+)\s*=\s*(?:"([^"]*)"|(\S+))/g)) {
+      attrs[m[1]] = m[2] ?? m[3];
+    }
+    const head = lineToks[0].lexeme;
+    if (head === 'state' && lineToks[1]) {
+      const eqIdx = lineText.indexOf('=');
+      nodes.push({
+        kind: 'state',
+        name: lineToks[1].lexeme,
+        value: eqIdx >= 0 ? lineText.slice(eqIdx + 1).trim() : '0',
+        attrs,
+        span: makeSpan(file, start.span.line, start.span.column, start.span.offset, lineText.length),
+      });
+    } else if (head === 'heading' || head === 'text' || head === 'input' || head === 'button' || head === 'list' || head === 'layout' || head === 'gate') {
+      const rest = lineText.slice(head.length).trim().replace(/^"|"$/g, '');
+      nodes.push({
+        kind: head,
+        name: lineToks[1]?.lexeme?.replace(/^"|"$/g, ''),
+        value: rest,
+        attrs,
+        span: start.span,
+      });
+    } else {
+      nodes.push({ kind: 'raw', value: lineText, attrs, span: start.span });
     }
   }
+  return nodes;
+}
 
-  for (const m of body.matchAll(/\bcomb\s*\{([\s\S]*?)\}/g)) {
-    combBlocks.push(m[1].trim());
-  }
-  for (const m of body.matchAll(/\bsync\s*(?:\([^)]*\))?\s*\{([\s\S]*?)\}/g)) {
-    syncBlocks.push(m[1].trim());
-  }
+function parseServerBody(
+  bodyTokens: Token[],
+  source: string,
+  file: string,
+  diagnostics: Diagnostic[]
+): ApiRouteNode[] {
+  const toks = bodyTokens.filter((t) => t.kind !== 'DOC_COMMENT' && t.kind !== 'EOF');
+  const routes: ApiRouteNode[] = [];
+  let pos = 0;
 
-  return { ports, combBlocks, syncBlocks };
+  while (pos < toks.length) {
+    const t = toks[pos];
+    if (['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'WS'].includes(t.lexeme)) {
+      const methodTok = toks[pos++];
+      const pathTok = toks[pos];
+      if (!pathTok || pathTok.kind !== 'STRING') {
+        diagnostics.push({
+          code: 'AXM-PAR-013',
+          severity: 'error',
+          span: methodTok.span,
+          message: `Expected quoted route path after HTTP method '${methodTok.lexeme}'.`,
+        });
+        continue;
+      }
+      pos++;
+      if (toks[pos]?.lexeme === '=>') pos++;
+      let querySql: string | undefined;
+      let handler: string | undefined;
+      if (toks[pos]?.lexeme === 'query' && toks[pos + 1]?.lexeme === '{') {
+        pos += 2;
+        const innerStart = toks[pos]?.span.offset ?? 0;
+        let depth = 1;
+        let lastOffset = innerStart;
+        while (pos < toks.length && depth > 0) {
+          const ct = toks[pos++];
+          if (ct.lexeme === '{') depth++;
+          else if (ct.lexeme === '}') depth--;
+          if (depth > 0) lastOffset = ct.span.offset + ct.span.length;
+        }
+        querySql = source.slice(innerStart, Math.max(innerStart, lastOffset)).trim();
+      } else if (toks[pos]) {
+        handler = toks[pos++].lexeme;
+      }
+      routes.push({
+        method: methodTok.lexeme,
+        path: String(pathTok.value ?? pathTok.lexeme),
+        handler,
+        querySql,
+        span: makeSpan(file, methodTok.span.line, methodTok.span.column, methodTok.span.offset, pathTok.span.length),
+      });
+      continue;
+    }
+    pos++;
+  }
+  return routes;
 }
 
 function expandBlueprints(decls: AstDecl[]): { code: string; count: number } {
