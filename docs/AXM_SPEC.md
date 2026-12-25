@@ -118,3 +118,21 @@ Run via `npx tsx src/cli/axm.ts <command>` or `npm run axm -- <command>`:
 | `axm fmt <file.axm>` | `--write`, `--format=json\|human` | `0` ok |
 | `axm sim <file.axm\|rv32i\|alu8>` | `--cycles=<N>`, `--stim=<json>`, `--format=json\|human` | `0` ok, `1` missing chip |
 | `axm test` | `--format=json\|human` | `0` all pass, `1` failures |
+
+## v3.1.1 Verified Diagnostics & Language Additions
+
+### New Diagnostic Codes
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `AXM-SEC-203` | `error` | SQL injection risk inside `query { ... }` (string `+` concat or raw `{expr}` interpolation instead of `:param`). |
+| `AXM-TYPE-101` | `error` | Undefined identifier or assignment to undeclared variable inside a function scope. |
+| `AXM-ARITH-001` | `error` | Compile-time division or modulo by constant zero. |
+| `AXM-RES-002` | `error` | Missing imported `.axm` module file (checked in CLI/Node mode via `fileExists`). |
+| `AXM-GEN-001` | `error` | Unsupported construct for the selected target backend (e.g., `await` or dynamic `Tensor.matmul` in C11). |
+
+### Verified Syntax & Backend Coverage
+- **Parser:** `actor`, `chan`, `async fn`, `await`, `defer`, `break`, `continue`, `|>`, `??`, closures (`|x| expr`), `match` expressions, struct literals (`Point { x: 3, y: 4 }`), array literals/indexing (`nums[0]`), balanced `on_click={ ... }`.
+- **C11:** Real FIPS 180-4 SHA-256 (`axm_sha256_hex`), mutable stack buffers for `Secret<str>` literals and call-site arguments, hoisted closures, LIFO `defer`, and `"true"`/`"false"` boolean printing.
+- **Web:** Deduplicated `:root` CSS vars, typed unquoted signals, `<span data-axm-bind="..."></span>` live updates, and compiled `on_click` `.get()`/`.set()` handlers.
+- **WGSL & SystemVerilog:** Typed WGSL params/return types (`@builtin(global_invocation_id)` only on `@compute`/`@kernel`); inline `lhs = if cond { a } else { b }` SV ternary lowering.
+- **CLI & Ecosystem:** `axm repl`, `axm dev <file>`, `std/core.axm`, `std/math.axm`, `editors/vscode/axm.tmLanguage.json`, `.github/workflows/ci.yml`.

@@ -1,0 +1,33 @@
+name: AXM-LANG CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  typescript-toolchain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run axm -- test
+      - run: npm run build
+      - name: Smoke-check flagship example
+        run: npm run axm -- run examples/01_futuresafe_app.axm
+
+  rust-workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo test --manifest-path axm-lang/Cargo.toml --workspace
+      - run: cargo clippy --manifest-path axm-lang/Cargo.toml --all-targets -- -D warnings

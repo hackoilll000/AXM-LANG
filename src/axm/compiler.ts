@@ -11,12 +11,16 @@ import { IrResult, buildAndOptimizeIr } from './ir';
 import { Token } from './lexer';
 import {
   VmRunResult,
-  emitC11,
+  emitC11WithDiagnostics,
   emitSystemVerilog,
   emitWebBundleHtml,
   emitWgsl,
   runAxmVm,
 } from './codegen';
+
+export interface CompileOptions {
+  fileExists?: (path: string) => boolean;
+}
 
 export interface CompileOutput {
   manifest: AxmManifest;
@@ -35,23 +39,33 @@ export interface CompileOutput {
   success: boolean;
 }
 
-export function compileAxm(source: string, tomlSource: string, fileName = 'main.axm'): CompileOutput {
+export function compileAxm(
+  source: string,
+  tomlSource: string,
+  fileName = 'main.axm',
+  options: CompileOptions = {}
+): CompileOutput {
   const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   const manifestRes = parseAxmToml(tomlSource, 'axm.toml');
   const parseRes = parseAxm(source, fileName);
-  const sema = analyzeSemantics(parseRes.ast, manifestRes.manifest, source);
+  const sema = analyzeSemantics(parseRes.ast, manifestRes.manifest, source, {
+    fileExists: options.fileExists,
+  });
   const ir = buildAndOptimizeIr(parseRes.ast);
+
+  const c11Res = emitC11WithDiagnostics(parseRes.ast, ir);
 
   const allDiagnostics: Diagnostic[] = [
     ...manifestRes.diagnostics,
     ...parseRes.diagnostics,
     ...sema.diagnostics,
+    ...c11Res.diagnostics,
   ];
 
   const success = !allDiagnostics.some((d) => d.severity === 'error');
   const vm = runAxmVm(parseRes.ast);
-  const c11 = emitC11(parseRes.ast, ir);
+  const c11 = c11Res.code;
   const wgsl = emitWgsl(parseRes.ast);
   const sv = emitSystemVerilog(parseRes.ast);
   const webHtml = emitWebBundleHtml(parseRes.ast);

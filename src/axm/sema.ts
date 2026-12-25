@@ -47,14 +47,14 @@ const SINK_NAMES = [
 ];
 
 const SANITIZER_NAMES = new Set([
-  'encrypt', 'seal', 'hash', 'blake3', 'sha3', 'redact', 'zeroize', 'mask',
+  'encrypt', 'seal', 'hash', 'blake3', 'sha3', 'sha256', 'redact', 'zeroize', 'mask', 'ct_eq',
 ]);
 
 export function analyzeSemantics(
   ast: AstModule,
   manifest: AxmManifest,
   source: string,
-  options: { isExpandedAudit?: boolean } = {}
+  options: { isExpandedAudit?: boolean; fileExists?: (path: string) => boolean } = {}
 ): SemaReport {
   const diagnostics: Diagnostic[] = [];
   const capsUsed = new Set<string>();
@@ -130,6 +130,16 @@ export function analyzeSemantics(
         return collectExprHasTaint(expr.operand);
       case 'binary':
         return collectExprHasTaint(expr.left) || collectExprHasTaint(expr.right);
+      case 'index':
+        return collectExprHasTaint(expr.object) || collectExprHasTaint(expr.index);
+      case 'array':
+        return expr.elements.some(collectExprHasTaint);
+      case 'struct_lit':
+        return expr.fields.some((f) => collectExprHasTaint(f.value));
+      case 'closure':
+        return collectExprHasTaint(expr.body);
+      case 'match':
+        return collectExprHasTaint(expr.subject) || expr.arms.some((a) => collectExprHasTaint(a.value));
       case 'raw':
         return containsTaintedRef(expr.text, taintedBindings, taintReturningFns);
       default:
@@ -164,6 +174,8 @@ export function analyzeSemantics(
         if (propagateStmts(st.elseBody, fnName)) changed = true;
       } else if (st.kind === 'while' || st.kind === 'for') {
         if (propagateStmts(st.body, fnName)) changed = true;
+      } else if (st.kind === 'defer') {
+        if (propagateStmts([st.body], fnName)) changed = true;
       }
     }
     return changed;
@@ -245,33 +257,94 @@ export function analyzeSemantics(
       }
     }
 
-    // Constant-time comparison warning when Secret<T> uses `==` or `!=`
+    // Constant-time comparison warning when Secret<T> appears on EITHER LHS or RHS of `==` or `!=`
     for (const tb of taintedBindings) {
-      const cmpRegex = new RegExp(`\\b${escapeRegExp(tb)}\\s*(==|!=)\\s*`);
+      const esc = escapeRegExp(tb);
+      const cmpRegex = new RegExp(`(?:\\b${esc}\\s*(==|!=)\\s*\\S+|\\S+\\s*(==|!=)\\s*${esc}\\b)`);
       const cm = cmpRegex.exec(codeNoCommentsOrStrings);
       if (cm) {
+        const op = cm[1] ?? cm[2];
         const lc = offsetToLineCol(source, cm.index);
         diagnostics.push({
           code: 'AXM-SEC-202',
           severity: 'warning',
           span: makeSpan(ast.file, lc.line, lc.col, cm.index, cm[0].length),
-          message: `Timing side-channel risk: Secret '${tb}' compared using '${cm[1]}' instead of constant-time ct_eq().`,
+          message: `Timing side-channel risk: Secret '${tb}' compared using '${op}' instead of constant-time ct_eq().`,
           hint: `Replace with std.crypto.ct_eq(${tb}, other) for constant-time comparison.`,
         });
       }
     }
   }
 
-  // 3b. Self-import / cyclic module check
+  // 3a. SQL injection audit on every query { ... } block inside api/server/query declarations
+  for (const d of ast.decls) {
+    if (d.kind === 'api' || d.kind === 'server' || d.kind === 'query') {
+      const sqlBlocks: Array<{ sql: string; span: typeof d.span }> = [];
+      if (d.apiRoutes && d.apiRoutes.length > 0) {
+        for (const r of d.apiRoutes) {
+          if (r.querySql) sqlBlocks.push({ sql: r.querySql, span: r.span });
+        }
+      }
+      if (d.kind === 'query' && d.bodyText) {
+        sqlBlocks.push({ sql: d.bodyText, span: d.span });
+      }
+      // Also scan any nested `query { ... }` blocks inside api/server bodies not already matched as a route
+      if ((d.kind === 'api' || d.kind === 'server') && sqlBlocks.length === 0 && d.bodyText) {
+        for (const qm of d.bodyText.matchAll(/\bquery\s*\{([^}]*)\}/g)) {
+          sqlBlocks.push({ sql: qm[1].trim(), span: d.span });
+        }
+      }
+      for (const blk of sqlBlocks) {
+        const sqlNoComments = stripCommentsPreserveOffsets(blk.sql);
+        const hasConcat = /\+/.test(sqlNoComments);
+        const hasInterp = /\{[^{}]+\}/.test(sqlNoComments);
+        if (hasConcat || hasInterp) {
+          const reason = hasConcat
+            ? 'string concatenation (+) inside SQL query'
+            : 'unparameterized {expr} interpolation inside SQL query';
+          diagnostics.push({
+            code: 'AXM-SEC-203',
+            severity: 'error',
+            span: blk.span,
+            message: `SQL injection risk in '${d.name}': ${reason}. Use bound parameters (:param) instead.`,
+            securityTrace: [
+              `declaration: '${d.name}' at ${ast.file}:${blk.span.line}`,
+              `query: ${blk.sql.slice(0, 120)}`,
+            ],
+            hint: 'Replace concatenated/interpolated values with named bound parameters such as :user_id.',
+          });
+        }
+      }
+    }
+  }
+
+  // 3b. Self-import / cyclic module check & missing-import file check
   const modStem = ast.file.replace(/\.axm$/, '').split('/').pop() ?? '';
   for (const d of ast.decls) {
-    if (d.kind === 'import' && modStem && d.signature.includes(modStem)) {
-      diagnostics.push({
-        code: 'AXM-RES-001',
-        severity: 'error',
-        span: d.span,
-        message: `Circular module import detected: '${ast.file}' imports itself (${d.signature}).`,
-      });
+    if (d.kind === 'import') {
+      const quoted = /"([^"]+)"/.exec(d.signature)?.[1];
+      const bareMod = /^import\s+([A-Za-z_][\w./-]*)/.exec(d.signature)?.[1];
+      const target = quoted ?? bareMod ?? '';
+      const targetStem = target.replace(/\.axm$/, '').split(/[./]/).pop() ?? '';
+      if (modStem && targetStem && targetStem === modStem) {
+        diagnostics.push({
+          code: 'AXM-RES-001',
+          severity: 'error',
+          span: d.span,
+          message: `Circular module import detected: '${ast.file}' imports itself (${d.signature}).`,
+        });
+      } else if (options.fileExists && target && !target.startsWith('std') && !target.startsWith('core')) {
+        const candidate = target.endsWith('.axm') ? target : `${target.replace(/\./g, '/')}.axm`;
+        if (!options.fileExists(candidate) && !options.fileExists(target)) {
+          diagnostics.push({
+            code: 'AXM-RES-002',
+            severity: 'error',
+            span: d.span,
+            message: `Missing imported module '${target}' (expected file '${candidate}').`,
+            hint: 'Check the import path or create the target module file.',
+          });
+        }
+      }
     }
   }
 
@@ -515,6 +588,153 @@ export function analyzeSemantics(
     }
   }
 
+  // 6. Per-scope undefined identifier check (AXM-TYPE-101) & constant div/mod-by-zero check (AXM-ARITH-001)
+  if (!options.isExpandedAudit) {
+    const globalSymbols = new Set<string>(BUILTIN_GLOBAL_SYMBOLS);
+    for (const d of ast.decls) {
+      if (d.name) globalSymbols.add(d.name);
+      if (d.kind === 'import') {
+        const lastSeg = d.signature.replace(/^import\s+/, '').replace(/[";]/g, '').split(/[./]/).pop();
+        if (lastSeg) globalSymbols.add(lastSeg);
+      }
+      if (d.kind === 'extern' && d.bodyText) {
+        for (const em of d.bodyText.matchAll(/\bfn\s+(\w+)/g)) {
+          globalSymbols.add(em[1]);
+        }
+      }
+    }
+
+    const checkExprStatic = (expr: Expr, scope: Set<string>, fnName: string) => {
+      switch (expr.kind) {
+        case 'ident': {
+          const name = expr.name;
+          if (
+            name === '_' ||
+            scope.has(name) ||
+            globalSymbols.has(name) ||
+            /^\d/.test(name) ||
+            name.startsWith('#') ||
+            name.startsWith('oklch(')
+          ) {
+            return;
+          }
+          diagnostics.push({
+            code: 'AXM-TYPE-101',
+            severity: 'error',
+            span: expr.span,
+            message: `Undefined identifier '${name}' in function '${fnName}'.`,
+            hint: `Declare '${name}' with 'let ${name} = ...' or pass it as a parameter.`,
+          });
+          return;
+        }
+        case 'member':
+          checkExprStatic(expr.object, scope, fnName);
+          return;
+        case 'index':
+          checkExprStatic(expr.object, scope, fnName);
+          checkExprStatic(expr.index, scope, fnName);
+          return;
+        case 'array':
+          for (const el of expr.elements) checkExprStatic(el, scope, fnName);
+          return;
+        case 'struct_lit':
+          for (const f of expr.fields) checkExprStatic(f.value, scope, fnName);
+          return;
+        case 'closure': {
+          const child = new Set(scope);
+          for (const p of expr.params) child.add(p.name);
+          checkExprStatic(expr.body, child, fnName);
+          return;
+        }
+        case 'match':
+          checkExprStatic(expr.subject, scope, fnName);
+          for (const arm of expr.arms) {
+            if (arm.pattern) {
+              // Allow bare enum variants / literals in pattern positions without false positives
+              if (arm.pattern.kind !== 'ident') checkExprStatic(arm.pattern, scope, fnName);
+            }
+            checkExprStatic(arm.value, scope, fnName);
+          }
+          return;
+        case 'call':
+          checkExprStatic(expr.callee, scope, fnName);
+          for (const a of expr.args) checkExprStatic(a, scope, fnName);
+          return;
+        case 'unary':
+          checkExprStatic(expr.operand, scope, fnName);
+          return;
+        case 'binary': {
+          checkExprStatic(expr.left, scope, fnName);
+          checkExprStatic(expr.right, scope, fnName);
+          if (expr.op === '/' || expr.op === '%') {
+            const isZeroLit = expr.right.kind === 'number' && expr.right.value === 0;
+            const rhsStr = expr.right.kind === 'binary' ? exprToSimpleArith(expr.right) : null;
+            const isConstZero = isZeroLit || (rhsStr !== null && evalConstArith(rhsStr) === 0);
+            if (isConstZero) {
+              diagnostics.push({
+                code: 'AXM-ARITH-001',
+                severity: 'error',
+                span: expr.right.span,
+                message: `Compile-time ${expr.op === '/' ? 'division' : 'modulo'} by zero detected in '${fnName}'.`,
+                hint: 'Ensure the divisor is non-zero or guard it with `if divisor != 0`.',
+              });
+            }
+          }
+          return;
+        }
+        default:
+          return;
+      }
+    };
+
+    const checkStmtsStatic = (stmts: Stmt[], scope: Set<string>, fnName: string) => {
+      for (const st of stmts) {
+        if (st.kind === 'let') {
+          if (st.init) checkExprStatic(st.init, scope, fnName);
+          scope.add(st.name);
+        } else if (st.kind === 'assign') {
+          const root = st.target.split(/[.[]/)[0];
+          if (root && !scope.has(root) && !globalSymbols.has(root)) {
+            diagnostics.push({
+              code: 'AXM-TYPE-101',
+              severity: 'error',
+              span: st.span,
+              message: `Assignment to undefined identifier '${root}' in function '${fnName}'.`,
+              hint: `Declare '${root}' with 'let mut ${root} = ...' before assigning to it.`,
+            });
+          }
+          checkExprStatic(st.value, scope, fnName);
+        } else if (st.kind === 'if') {
+          checkExprStatic(st.cond, scope, fnName);
+          checkStmtsStatic(st.thenBody, new Set(scope), fnName);
+          checkStmtsStatic(st.elseBody, new Set(scope), fnName);
+        } else if (st.kind === 'while') {
+          checkExprStatic(st.cond, scope, fnName);
+          checkStmtsStatic(st.body, new Set(scope), fnName);
+        } else if (st.kind === 'for') {
+          checkExprStatic(st.iterable, scope, fnName);
+          const loopScope = new Set(scope);
+          loopScope.add(st.iterVar);
+          checkStmtsStatic(st.body, loopScope, fnName);
+        } else if (st.kind === 'defer') {
+          checkStmtsStatic([st.body], scope, fnName);
+        } else if (st.kind === 'return') {
+          if (st.value) checkExprStatic(st.value, scope, fnName);
+        } else if (st.kind === 'expr') {
+          checkExprStatic(st.value, scope, fnName);
+        }
+      }
+    };
+
+    for (const d of ast.decls) {
+      if (d.kind === 'fn' && d.bodyStmts) {
+        const fnScope = new Set<string>(globalSymbols);
+        for (const p of d.params ?? []) fnScope.add(p.name);
+        checkStmtsStatic(d.bodyStmts, fnScope, d.name);
+      }
+    }
+  }
+
   const hasError = diagnostics.some((d) => d.severity === 'error');
   return {
     diagnostics,
@@ -524,6 +744,31 @@ export function analyzeSemantics(
     hardwareChecks,
     passed: !hasError,
   };
+}
+
+const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
+  'io', 'net', 'fs', 'log', 'std', 'view', 'url', 'env', 'crypto', 'npu', 'gpu', 'http', 'console', 'Math',
+  'Tensor', 'Secret', 'Result', 'Option', 'Some', 'None', 'none', 'Ok', 'Err', 'true', 'false', 'self',
+  'print', 'println', 'len', 'abs', 'min', 'max', 'sin', 'cos', 'tan', 'sqrt', 'floor', 'ceil', 'clamp', 'lerp', 'pow', 'exp',
+  'encrypt', 'decrypt', 'seal', 'hash', 'blake3', 'sha3', 'sha256', 'redact', 'zeroize', 'mask', 'ct_eq', 'commit',
+  'vec2', 'vec3', 'vec4', 'mat4', 'ML_KEM_1024', 'ML_DSA_87', 'SLH_DSA', 'AES_256_GCM', 'ChaCha20', 'argon2',
+  'fetch', 'socket', 'read_file', 'write_file', 'spawn_process', 'mmio_read', 'mmio_write',
+  'mic_capture', 'camera', 'gps', 'bluetooth', 'usb', 'nfc', 'query', 'gid', 'entity', 'render_text',
+  'set_brightness', 'battery_level', 'assert', 'panic', 'format', 'parse_int', 'parse_float', 'str', 'i32', 'i64', 'u32', 'u64', 'f32', 'f64',
+]);
+
+function exprToSimpleArith(expr: Expr): string | null {
+  if (expr.kind === 'number') return String(expr.value);
+  if (expr.kind === 'unary' && expr.op === '-') {
+    const inner = exprToSimpleArith(expr.operand);
+    return inner ? `(-${inner})` : null;
+  }
+  if (expr.kind === 'binary' && ['+', '-', '*', '/', '%'].includes(expr.op)) {
+    const l = exprToSimpleArith(expr.left);
+    const r = exprToSimpleArith(expr.right);
+    return l && r ? `(${l} ${expr.op} ${r})` : null;
+  }
+  return null;
 }
 
 /**
@@ -671,7 +916,7 @@ function splitTopLevelArgs(raw: string): string[] {
  */
 function isFullySanitizedExpr(expr: string): boolean {
   const trimmed = expr.trim();
-  const m = /^(?:[a-zA-Z_]\w*\.)*(encrypt|seal|hash|blake3|sha3|redact|zeroize|mask)\s*\(/.exec(trimmed);
+  const m = /^(?:[a-zA-Z_]\w*\.)*(encrypt|seal|hash|blake3|sha3|sha256|redact|zeroize|mask|ct_eq)\s*\(/.exec(trimmed);
   if (!m) return false;
   let depth = 1;
   let inStr = false;

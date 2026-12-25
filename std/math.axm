@@ -1,0 +1,47 @@
+/// AXM Standard Library — math module (v3.1.0)
+/// Deterministic integer and floating-point math helpers.
+
+pub const PI: f64 = 3.141592653589793
+pub const TAU: f64 = 6.283185307179586
+
+pub fn square(x: i64) -> i64 {
+  return x * x
+}
+
+pub fn cube(x: i64) -> i64 {
+  return x * x * x
+}
+
+pub fn min_i64(a: i64, b: i64) -> i64 {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+pub fn max_i64(a: i64, b: i64) -> i64 {
+  if a > b {
+    return a
+  }
+  return b
+}
+
+pub fn gcd(a: i64, b: i64) -> i64 {
+  let mut x = abs(a)
+  let mut y = abs(b)
+  while y != 0 {
+    let t = y
+    y = x % y
+    x = t
+  }
+  return x
+}
+
+pub fn factorial(n: i64) -> i64 {
+  require n >= 0
+  let mut acc = 1
+  for i in 1..=n {
+    acc = acc * i
+  }
+  return acc
+}

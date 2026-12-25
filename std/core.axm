@@ -1,0 +1,31 @@
+/// AXM Standard Library — core module (v3.1.0)
+/// Zero-dependency core helpers for Option, Result, assertions, and safe clamping.
+
+pub fn identity_i64(x: i64) -> i64 {
+  return x
+}
+
+pub fn unwrap_or_i64(val: i64, fallback: i64) -> i64 {
+  return val ?? fallback
+}
+
+pub fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 {
+  if x < lo {
+    return lo
+  }
+  if x > hi {
+    return hi
+  }
+  return x
+}
+
+pub fn is_even(x: i64) -> bool {
+  return (x % 2) == 0
+}
+
+pub fn abs_i64(x: i64) -> i64 {
+  if x < 0 {
+    return 0 - x
+  }
+  return x
+}

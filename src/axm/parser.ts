@@ -49,9 +49,15 @@ export interface AppBlueprintItem {
 export type Expr =
   | { kind: 'number'; value: number; raw: string; span: Span }
   | { kind: 'bool'; value: boolean; span: Span }
+  | { kind: 'null'; span: Span }
   | { kind: 'string'; value: string; raw: string; interpolations: string[]; span: Span }
   | { kind: 'ident'; name: string; span: Span }
   | { kind: 'member'; object: Expr; property: string; span: Span }
+  | { kind: 'index'; object: Expr; index: Expr; span: Span }
+  | { kind: 'array'; elements: Expr[]; span: Span }
+  | { kind: 'struct_lit'; typeName: string; fields: Array<{ name: string; value: Expr }>; span: Span }
+  | { kind: 'closure'; params: Array<{ name: string; typeText?: string }>; body: Expr; span: Span }
+  | { kind: 'match'; subject: Expr; arms: Array<{ pattern: Expr | null; value: Expr; span: Span }>; span: Span }
   | { kind: 'call'; callee: Expr; args: Expr[]; span: Span }
   | { kind: 'unary'; op: string; operand: Expr; span: Span }
   | { kind: 'binary'; op: string; left: Expr; right: Expr; span: Span }
@@ -63,6 +69,9 @@ export type Stmt =
   | { kind: 'if'; cond: Expr; thenBody: Stmt[]; elseBody: Stmt[]; span: Span }
   | { kind: 'while'; cond: Expr; body: Stmt[]; span: Span }
   | { kind: 'for'; iterVar: string; iterable: Expr; body: Stmt[]; isParallel: boolean; span: Span }
+  | { kind: 'defer'; body: Stmt; span: Span }
+  | { kind: 'break'; span: Span }
+  | { kind: 'continue'; span: Span }
   | { kind: 'return'; value?: Expr; span: Span }
   | { kind: 'contract'; contractKind: 'require' | 'ensure' | 'invariant' | 'prove'; exprText: string; span: Span }
   | { kind: 'expr'; value: Expr; span: Span };
@@ -94,6 +103,8 @@ export type DeclKind =
   | 'const'
   | 'import'
   | 'extern'
+  | 'actor'
+  | 'chan'
   | 'view'
   | 'style'
   | 'theme'
@@ -114,6 +125,7 @@ export interface AstDecl {
   kind: DeclKind;
   name: string;
   isPub: boolean;
+  isAsync?: boolean;
   attrs: Attribute[];
   signature: string;
   bodyText: string;
@@ -296,6 +308,11 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       isPub = true;
       advance();
     }
+    let isAsync = false;
+    if (peek().lexeme === 'async' && peek(1).lexeme === 'fn') {
+      isAsync = true;
+      advance();
+    }
 
     const tok = peek();
     if (isEof()) break;
@@ -464,8 +481,9 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         kind: hasShader || hasKernel ? 'shader' : 'fn',
         name: nameTok.lexeme,
         isPub,
+        isAsync,
         attrs: allAttrs,
-        signature: `fn ${nameTok.lexeme}(${params.map((p) => `${p.name}: ${p.typeText}`).join(', ')}) -> ${returnType}`,
+        signature: `${isAsync ? 'async ' : ''}fn ${nameTok.lexeme}(${params.map((p) => `${p.name}: ${p.typeText}`).join(', ')}) -> ${returnType}`,
         bodyText,
         bodyTokens,
         span: makeSpan(file, tok.span.line, tok.span.column, tok.span.offset, endSpan.offset + endSpan.length - tok.span.offset),
@@ -483,7 +501,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       kw === 'struct' || kw === 'enum' || kw === 'trait' || kw === 'view' ||
       kw === 'style' || kw === 'theme' || kw === 'i18n' || kw === 'server' ||
       kw === 'api' || kw === 'game' || kw === 'component' || kw === 'system' ||
-      kw === 'query' || kw === 'route'
+      kw === 'query' || kw === 'route' || kw === 'actor'
     ) {
       advance();
       const nameTok = peek().kind === 'IDENT' || peek().kind === 'STRING' ? advance() : tok;
@@ -555,7 +573,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       continue;
     }
 
-    if (kw === 'const' || kw === 'import') {
+    if (kw === 'const' || kw === 'import' || kw === 'chan') {
       advance();
       const nameTok = peek();
       const { sig, endSpan } = parseHeaderUntilBraceOrNewline(tok.span);
@@ -639,7 +657,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
 }
 
 const TOP_LEVEL_STARTERS = new Set([
-  'app', 'site', 'fn', 'struct', 'enum', 'trait', 'type', 'const',
+  'app', 'site', 'fn', 'async', 'actor', 'chan', 'struct', 'enum', 'trait', 'type', 'const',
   'import', 'extern', 'view', 'style', 'theme', 'i18n', 'route',
   'server', 'api', 'query', 'game', 'component', 'system', 'chip', 'circuit', 'pub',
 ]);
@@ -721,24 +739,27 @@ function parseStmtList(
     let startLine = peek()?.span.line;
     let parenDepth = 0;
     let bracketDepth = 0;
+    let braceDepth = 0;
     while (pos < filtered.length) {
       const t = peek()!;
-      if (parenDepth === 0 && bracketDepth === 0) {
+      if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
         if (t.lexeme === ';') {
           advance();
           break;
         }
         if (stopBeforeBrace && t.lexeme === '{') break;
         if (out.length > 0 && t.span.line > startLine!) {
-          // Allow multiline continuation after trailing binary op or comma
+          // Allow multiline continuation after trailing binary op, comma, arrow, or match/struct opener
           const prev = out[out.length - 1];
-          if (prev.lexeme !== ',' && prev.kind !== 'OP') break;
+          if (prev.lexeme !== ',' && prev.kind !== 'OP' && prev.lexeme !== '=>') break;
         }
       }
       if (t.lexeme === '(') parenDepth++;
       else if (t.lexeme === ')') parenDepth = Math.max(0, parenDepth - 1);
       else if (t.lexeme === '[') bracketDepth++;
       else if (t.lexeme === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+      else if (!stopBeforeBrace && t.lexeme === '{') braceDepth++;
+      else if (!stopBeforeBrace && t.lexeme === '}') braceDepth = Math.max(0, braceDepth - 1);
 
       startLine = t.span.line;
       out.push(advance()!);
@@ -821,6 +842,39 @@ function parseStmtList(
         if (exprToks.length > 0) value = parseExprFromTokens(exprToks, source, file, diagnostics);
       }
       stmts.push({ kind: 'return', value, span: startTok.span });
+      continue;
+    }
+
+    // Handle `break` and `continue`
+    if (tok.lexeme === 'break') {
+      const startTok = advance()!;
+      if (peek()?.lexeme === ';') advance();
+      stmts.push({ kind: 'break', span: startTok.span });
+      continue;
+    }
+    if (tok.lexeme === 'continue') {
+      const startTok = advance()!;
+      if (peek()?.lexeme === ';') advance();
+      stmts.push({ kind: 'continue', span: startTok.span });
+      continue;
+    }
+
+    // Handle `defer stmt` / `defer { ... }`
+    if (tok.lexeme === 'defer') {
+      const startTok = advance()!;
+      if (peek()?.lexeme === '{') {
+        const blk = parseBraceSubTokens();
+        const inner = blk ? parseStmtList(blk.inner, source, file, diagnostics) : [];
+        for (const s of inner) {
+          stmts.push({ kind: 'defer', body: s, span: startTok.span });
+        }
+      } else {
+        const exprToks = collectLineTokens();
+        const value = exprToks.length > 0
+          ? parseExprFromTokens(exprToks, source, file, diagnostics)
+          : { kind: 'raw' as const, text: '', span: startTok.span };
+        stmts.push({ kind: 'defer', body: { kind: 'expr', value, span: startTok.span }, span: startTok.span });
+      }
       continue;
     }
 
@@ -1005,7 +1059,7 @@ function parseExprFromTokens(
       }
       return inner;
     }
-    if (tok.lexeme === '-' || tok.lexeme === '!' || tok.lexeme === '~' || tok.lexeme === '&') {
+    if (tok.lexeme === '-' || tok.lexeme === '!' || tok.lexeme === '~' || tok.lexeme === '&' || tok.lexeme === 'await') {
       advance();
       const operand = parsePostfix();
       return { kind: 'unary', op: tok.lexeme, operand, span: tok.span };
@@ -1018,6 +1072,10 @@ function parseExprFromTokens(
       advance();
       return { kind: 'bool', value: tok.lexeme === 'true', span: tok.span };
     }
+    if (tok.lexeme === 'None' || tok.lexeme === 'none') {
+      advance();
+      return { kind: 'null', span: tok.span };
+    }
     if (tok.kind === 'STRING' || tok.kind === 'RAW_STRING') {
       advance();
       const val = String(tok.value ?? '');
@@ -1026,8 +1084,144 @@ function parseExprFromTokens(
         : [];
       return { kind: 'string', value: val, raw: tok.lexeme, interpolations, span: tok.span };
     }
+    // Array literal: [a, b, c]
+    if (tok.lexeme === '[') {
+      const open = advance()!;
+      const elements: Expr[] = [];
+      while (pos < tokens.length && peek()!.lexeme !== ']') {
+        const elemStart = pos;
+        let depth = 0;
+        while (pos < tokens.length) {
+          const c = peek()!;
+          if (depth === 0 && (c.lexeme === ',' || c.lexeme === ']')) break;
+          if (c.lexeme === '(' || c.lexeme === '[' || c.lexeme === '{') depth++;
+          else if (c.lexeme === ')' || c.lexeme === ']' || c.lexeme === '}') depth = Math.max(0, depth - 1);
+          advance();
+        }
+        const slice = tokens.slice(elemStart, pos);
+        if (slice.length > 0) {
+          elements.push(parseExprFromTokens(slice, source, file, diagnostics));
+        }
+        if (peek()?.lexeme === ',') advance();
+      }
+      if (peek()?.lexeme === ']') advance();
+      return { kind: 'array', elements, span: open.span };
+    }
+    // Closure: || expr or |x, y: i64| expr
+    if (tok.lexeme === '||' || tok.lexeme === '|') {
+      const startTok = advance()!;
+      const params: Array<{ name: string; typeText?: string }> = [];
+      if (startTok.lexeme === '|') {
+        while (pos < tokens.length && peek()!.lexeme !== '|') {
+          const pNameTok = advance()!;
+          if (pNameTok.lexeme === ',') continue;
+          let typeText: string | undefined;
+          if (peek()?.lexeme === ':') {
+            advance();
+            const typeParts: string[] = [];
+            while (pos < tokens.length && peek()!.lexeme !== ',' && peek()!.lexeme !== '|') {
+              typeParts.push(advance()!.lexeme);
+            }
+            typeText = typeParts.join('');
+          }
+          params.push({ name: pNameTok.lexeme, typeText });
+          if (peek()?.lexeme === ',') advance();
+        }
+        if (peek()?.lexeme === '|') advance();
+      }
+      const bodyStart = pos;
+      let depth = 0;
+      while (pos < tokens.length) {
+        const c = peek()!;
+        if (depth === 0 && (c.lexeme === ',' || c.lexeme === ')' || c.lexeme === ']')) break;
+        if (c.lexeme === '(' || c.lexeme === '[' || c.lexeme === '{') depth++;
+        else if (c.lexeme === ')' || c.lexeme === ']' || c.lexeme === '}') depth = Math.max(0, depth - 1);
+        advance();
+      }
+      const bodySlice = tokens.slice(bodyStart, pos);
+      const body = bodySlice.length > 0
+        ? parseExprFromTokens(bodySlice, source, file, diagnostics)
+        : { kind: 'raw' as const, text: '', span: startTok.span };
+      return { kind: 'closure', params, body, span: startTok.span };
+    }
+    // Match expression: match expr { pat => val, _ => default }
+    if (tok.lexeme === 'match') {
+      const startTok = advance()!;
+      const subjStart = pos;
+      while (pos < tokens.length && peek()!.lexeme !== '{') advance();
+      const subjSlice = tokens.slice(subjStart, pos);
+      const subject = subjSlice.length > 0
+        ? parseExprFromTokens(subjSlice, source, file, diagnostics)
+        : { kind: 'raw' as const, text: '', span: startTok.span };
+      const arms: Array<{ pattern: Expr | null; value: Expr; span: Span }> = [];
+      if (peek()?.lexeme === '{') {
+        advance();
+        while (pos < tokens.length && peek()!.lexeme !== '}') {
+          if (peek()!.lexeme === ',') { advance(); continue; }
+          const armSpan = peek()!.span;
+          const patStart = pos;
+          let depth = 0;
+          while (pos < tokens.length) {
+            const c = peek()!;
+            if (depth === 0 && (c.lexeme === '=>' || c.lexeme === '}')) break;
+            if (c.lexeme === '(' || c.lexeme === '[' || c.lexeme === '{') depth++;
+            else if (c.lexeme === ')' || c.lexeme === ']' || c.lexeme === '}') depth = Math.max(0, depth - 1);
+            advance();
+          }
+          const patSlice = tokens.slice(patStart, pos);
+          if (peek()?.lexeme === '=>') advance();
+          const valStart = pos;
+          depth = 0;
+          while (pos < tokens.length) {
+            const c = peek()!;
+            if (depth === 0 && (c.lexeme === ',' || c.lexeme === '}')) break;
+            if (c.lexeme === '(' || c.lexeme === '[' || c.lexeme === '{') depth++;
+            else if (c.lexeme === ')' || c.lexeme === ']' || c.lexeme === '}') depth = Math.max(0, depth - 1);
+            advance();
+          }
+          const valSlice = tokens.slice(valStart, pos);
+          if (patSlice.length > 0 && valSlice.length > 0) {
+            const isWildcard = patSlice.length === 1 && patSlice[0].lexeme === '_';
+            const pattern = isWildcard ? null : parseExprFromTokens(patSlice, source, file, diagnostics);
+            const value = parseExprFromTokens(valSlice, source, file, diagnostics);
+            arms.push({ pattern, value, span: armSpan });
+          }
+          if (peek()?.lexeme === ',') advance();
+        }
+        if (peek()?.lexeme === '}') advance();
+      }
+      return { kind: 'match', subject, arms, span: startTok.span };
+    }
     if (tok.kind === 'IDENT' || tok.kind === 'KEYWORD' || tok.kind === 'COLOR_LIT' || tok.kind === 'UNIT_LIT') {
       advance();
+      // Struct literal: UpperCaseName { field: expr, ... }
+      if (tok.kind === 'IDENT' && /^[A-Z]/.test(tok.lexeme) && peek()?.lexeme === '{') {
+        advance(); // {
+        const fields: Array<{ name: string; value: Expr }> = [];
+        while (pos < tokens.length && peek()!.lexeme !== '}') {
+          if (peek()!.lexeme === ',') { advance(); continue; }
+          const fNameTok = advance()!;
+          let value: Expr = { kind: 'ident', name: fNameTok.lexeme, span: fNameTok.span };
+          if (peek()?.lexeme === ':') {
+            advance();
+            const vStart = pos;
+            let depth = 0;
+            while (pos < tokens.length) {
+              const c = peek()!;
+              if (depth === 0 && (c.lexeme === ',' || c.lexeme === '}')) break;
+              if (c.lexeme === '(' || c.lexeme === '[' || c.lexeme === '{') depth++;
+              else if (c.lexeme === ')' || c.lexeme === ']' || c.lexeme === '}') depth = Math.max(0, depth - 1);
+              advance();
+            }
+            const vSlice = tokens.slice(vStart, pos);
+            if (vSlice.length > 0) value = parseExprFromTokens(vSlice, source, file, diagnostics);
+          }
+          fields.push({ name: fNameTok.lexeme, value });
+          if (peek()?.lexeme === ',') advance();
+        }
+        if (peek()?.lexeme === '}') advance();
+        return { kind: 'struct_lit', typeName: tok.lexeme, fields, span: tok.span };
+      }
       return { kind: 'ident', name: tok.lexeme, span: tok.span };
     }
     advance();
@@ -1044,6 +1238,25 @@ function parseExprFromTokens(
         if (prop) {
           expr = { kind: 'member', object: expr, property: prop.lexeme, span: expr.span };
         }
+        continue;
+      }
+      if (tok.lexeme === '[') {
+        advance();
+        const idxStart = pos;
+        let depth = 0;
+        while (pos < tokens.length) {
+          const c = peek()!;
+          if (depth === 0 && c.lexeme === ']') break;
+          if (c.lexeme === '(' || c.lexeme === '[' || c.lexeme === '{') depth++;
+          else if (c.lexeme === ')' || c.lexeme === ']' || c.lexeme === '}') depth = Math.max(0, depth - 1);
+          advance();
+        }
+        const idxSlice = tokens.slice(idxStart, pos);
+        if (peek()?.lexeme === ']') advance();
+        const index = idxSlice.length > 0
+          ? parseExprFromTokens(idxSlice, source, file, diagnostics)
+          : { kind: 'number' as const, value: 0, raw: '0', span: tok.span };
+        expr = { kind: 'index', object: expr, index, span: expr.span };
         continue;
       }
       if (tok.lexeme === '(') {
@@ -1451,13 +1664,56 @@ function parseViewBody(bodyTokens: Token[], source: string, file: string): ViewN
   while (pos < toks.length) {
     const start = toks[pos];
     const lineToks: Token[] = [];
-    while (pos < toks.length && toks[pos].span.line === start.span.line) {
-      lineToks.push(toks[pos++]);
+    let braceDepth = 0;
+    while (pos < toks.length && (toks[pos].span.line === start.span.line || braceDepth > 0)) {
+      const t = toks[pos++];
+      if (t.lexeme === '{') braceDepth++;
+      else if (t.lexeme === '}') braceDepth = Math.max(0, braceDepth - 1);
+      lineToks.push(t);
     }
     const lineText = source.slice(lineToks[0].span.offset, lineToks[lineToks.length - 1].span.offset + lineToks[lineToks.length - 1].span.length).trim();
     const attrs: Record<string, string> = {};
-    for (const m of lineText.matchAll(/(\w+)\s*=\s*(?:"([^"]*)"|(\S+))/g)) {
-      attrs[m[1]] = m[2] ?? m[3];
+    // Balanced attribute extractor: supports attr="val", attr={ balanced expr }, and attr=bare
+    let ai = 0;
+    while (ai < lineText.length) {
+      const attrM = /\b(\w+)\s*=\s*/g;
+      attrM.lastIndex = ai;
+      const m = attrM.exec(lineText);
+      if (!m) break;
+      const key = m[1];
+      const valStart = m.index + m[0].length;
+      if (lineText[valStart] === '"') {
+        let j = valStart + 1;
+        while (j < lineText.length && lineText[j] !== '"') {
+          if (lineText[j] === '\\') j++;
+          j++;
+        }
+        attrs[key] = lineText.slice(valStart + 1, j);
+        ai = j + 1;
+      } else if (lineText[valStart] === '{') {
+        let depth = 1;
+        let j = valStart + 1;
+        let inStr = false;
+        while (j < lineText.length && depth > 0) {
+          const ch = lineText[j];
+          if (inStr) {
+            if (ch === '\\') j++;
+            else if (ch === '"') inStr = false;
+          } else {
+            if (ch === '"') inStr = true;
+            else if (ch === '{') depth++;
+            else if (ch === '}') depth--;
+          }
+          j++;
+        }
+        attrs[key] = lineText.slice(valStart + 1, Math.max(valStart + 1, j - 1)).trim();
+        ai = j;
+      } else {
+        let j = valStart;
+        while (j < lineText.length && !/\s/.test(lineText[j])) j++;
+        attrs[key] = lineText.slice(valStart, j);
+        ai = j;
+      }
     }
     const head = lineToks[0].lexeme;
     if (head === 'state' && lineToks[1]) {
@@ -1470,10 +1726,15 @@ function parseViewBody(bodyTokens: Token[], source: string, file: string): ViewN
         span: makeSpan(file, start.span.line, start.span.column, start.span.offset, lineText.length),
       });
     } else if (head === 'heading' || head === 'text' || head === 'input' || head === 'button' || head === 'list' || head === 'layout' || head === 'gate') {
-      const rest = lineText.slice(head.length).trim().replace(/^"|"$/g, '');
+      const afterHead = lineText.slice(head.length).trim();
+      const quotedLabel = /^"((?:\\.|[^"\\])*)"/.exec(afterHead);
+      const rest = quotedLabel ? quotedLabel[1] : afterHead.replace(/^"|"$/g, '');
+      const nameVal = lineToks[1]?.kind === 'STRING'
+        ? String(lineToks[1].value ?? '')
+        : lineToks[1]?.lexeme?.replace(/^"|"$/g, '');
       nodes.push({
         kind: head,
-        name: lineToks[1]?.lexeme?.replace(/^"|"$/g, ''),
+        name: nameVal,
         value: rest,
         attrs,
         span: start.span,

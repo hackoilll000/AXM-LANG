@@ -1,20 +1,35 @@
 /**
- * AXM 6-Target Code Generators — Stage 6 (v3.1)
- * - VM: Real Register Bytecode Executor with call frames, params, if/else, while loops & crypto builtins
- * - Native (C11): Optimized IR-aware C11 emitter compiling cleanly under `gcc -std=c11 -Wall -Wextra`
- *   with real `axm_secure_zero(...)` calls on Secret<T> scope exit and formatted `printf(...)`
- * - GPU (WGSL): Compute/Vertex/Fragment shader emitter
- * - Hardware (SystemVerilog): IEEE 1800-2017 `always_comb`/`always_ff`/`unique case` emitter
- * - Web: Zero-dependency HTML5 + CSS custom properties + reactive signal JS runtime from `view`/`theme`/`style`
- * - Universal Interop: `extern "C"|"py"|"js"|"rust"|"sv"` bridge emitter
+ * AXM 6-Target Code Generators — Stage 6 (v3.1.1)
+ * - VM: Register Bytecode Executor with structs, arrays, match, for..in/break/continue,
+ *   closures, pipe (|>), null-coalescing (??), LIFO defer, and 2D numeric Tensor.matmul
+ * - Native (C11): Clean `gcc -std=c11 -Wall -Wextra` emitter with real FIPS 180-4 SHA-256,
+ *   struct literals, arrays, match, closures, defer, boolean "true"/"false" formatting,
+ *   safe mutable stack buffers for Secret<str> literals, and AXM-GEN-001 diagnostics
+ * - GPU (WGSL): Typed compute/vertex/fragment shader emitter
+ * - Hardware (SystemVerilog): IEEE 1800-2017 `always_comb`/`always_ff`/`unique case`/ternary emitter
+ * - Web: Zero-dependency HTML5 + deduplicated CSS custom properties + live `{signal}` DOM binding
+ * - Universal Interop: Runnable `extern "C"|"py"|"js"|"rust"|"sv"` bridge wrappers
  * - Formatter: Canonical AXM code formatter
  */
 
+import { Diagnostic, makeSpan } from './diagnostics';
 import { IrResult } from './ir';
 import { sha256Hex } from './manifest';
 import { AstDecl, AstModule, Expr, Stmt } from './parser';
 
-type VmValue = string | number | boolean | null;
+type VmClosure = {
+  __closure: true;
+  params: string[];
+  body: Expr;
+  env: Record<string, VmValue>;
+};
+
+type VmStruct = {
+  __struct: string;
+  [field: string]: VmValue;
+};
+
+type VmValue = string | number | boolean | null | VmValue[] | VmStruct | VmClosure;
 
 export interface VmRunResult {
   bytecode: string[];
@@ -27,10 +42,42 @@ export interface VmRunResult {
 
 const MAX_VM_STEPS = 50000;
 
+function isVmClosure(v: VmValue): v is VmClosure {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) && '__closure' in v;
+}
+
+function isVmStruct(v: VmValue): v is VmStruct {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) && '__struct' in v;
+}
+
+function formatVmValue(v: VmValue): string {
+  if (v === null || v === undefined) return 'none';
+  if (Array.isArray(v)) return `[${v.map(formatVmValue).join(', ')}]`;
+  if (isVmClosure(v)) return `<closure(${v.params.join(', ')})>`;
+  if (isVmStruct(v)) {
+    const entries = Object.entries(v)
+      .filter(([k]) => k !== '__struct')
+      .map(([k, val]) => `${k}: ${formatVmValue(val)}`);
+    return `${v.__struct} { ${entries.join(', ')} }`;
+  }
+  return String(v);
+}
+
+function serializeRegisterValue(v: VmValue): string | number | boolean {
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v;
+  return formatVmValue(v);
+}
+
+type ExecSignal =
+  | { kind: 'none' }
+  | { kind: 'return'; value: VmValue }
+  | { kind: 'break' }
+  | { kind: 'continue' };
+
 export function runAxmVm(ast: AstModule): VmRunResult {
   const bytecode: string[] = [];
   const stdout: string[] = [];
-  const globals: Record<string, string | number | boolean> = {};
+  const globals: Record<string, VmValue> = {};
   const fnMap = new Map<string, AstDecl>();
   let steps = 0;
   let lastReturn: VmValue = null;
@@ -48,47 +95,123 @@ export function runAxmVm(ast: AstModule): VmRunResult {
     }
   }
 
+  const evalInterpExpr = (exprText: string, env: Record<string, VmValue>): string => {
+    const k = exprText.trim();
+    if (k in env) return formatVmValue(env[k]);
+    if (k in globals) return formatVmValue(globals[k]);
+    const dotParts = k.split('.');
+    if (dotParts.length >= 2) {
+      let cur: VmValue = dotParts[0] in env ? env[dotParts[0]] : globals[dotParts[0]];
+      for (let i = 1; i < dotParts.length; i++) {
+        if (cur && typeof cur === 'object' && !Array.isArray(cur) && dotParts[i] in cur) {
+          cur = (cur as Record<string, VmValue>)[dotParts[i]];
+        } else {
+          return k;
+        }
+      }
+      return formatVmValue(cur);
+    }
+    return k;
+  };
+
   const formatInterp = (template: string, env: Record<string, VmValue>): string =>
-    template.replace(/\{([^{}]+)\}/g, (_, key: string) => {
-      const k = key.trim();
-      if (k in env) return String(env[k]);
-      if (k in globals) return String(globals[k]);
-      return k;
-    });
+    template.replace(/\{([^{}]+)\}/g, (_, key: string) => evalInterpExpr(key, env));
 
   const evalBuiltin = (name: string, args: VmValue[]): { handled: boolean; value: VmValue } => {
     if (name === 'encrypt' || name === 'seal') {
-      const payload = String(args[0] ?? '');
-      const alg = String(args[1] ?? 'ML_KEM_1024');
+      const payload = formatVmValue(args[0] ?? '');
+      const alg = formatVmValue(args[1] ?? 'ML_KEM_1024');
       return { handled: true, value: `${alg}:${sha256Hex(`${alg}:${payload}`).slice(0, 24)}` };
     }
     if (name === 'blake3' || name === 'sha3' || name === 'sha256' || name === 'hash') {
-      return { handled: true, value: sha256Hex(String(args[0] ?? '')) };
+      return { handled: true, value: sha256Hex(formatVmValue(args[0] ?? '')) };
     }
     if (name === 'redact' || name === 'mask') {
       return { handled: true, value: '[REDACTED]' };
     }
     if (name === 'ct_eq') {
-      const a = String(args[0] ?? '');
-      const b = String(args[1] ?? '');
+      const a = formatVmValue(args[0] ?? '');
+      const b = formatVmValue(args[1] ?? '');
       let diff = a.length ^ b.length;
       const len = Math.max(a.length, b.length);
       for (let i = 0; i < len; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
       return { handled: true, value: diff === 0 };
     }
     if (name === 'len') {
-      return { handled: true, value: String(args[0] ?? '').length };
+      const target = args[0];
+      if (Array.isArray(target)) return { handled: true, value: target.length };
+      return { handled: true, value: formatVmValue(target ?? '').length };
     }
     if (name === 'abs') return { handled: true, value: Math.abs(Number(args[0] ?? 0)) };
     if (name === 'min') return { handled: true, value: Math.min(Number(args[0] ?? 0), Number(args[1] ?? 0)) };
     if (name === 'max') return { handled: true, value: Math.max(Number(args[0] ?? 0), Number(args[1] ?? 0)) };
+    if (name === 'sqrt') return { handled: true, value: Math.sqrt(Number(args[0] ?? 0)) };
+    if (name === 'floor') return { handled: true, value: Math.floor(Number(args[0] ?? 0)) };
+    if (name === 'ceil') return { handled: true, value: Math.ceil(Number(args[0] ?? 0)) };
+    if (name === 'matmul') {
+      const a = args[0];
+      const b = args[1];
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || b.length === 0) {
+        return { handled: true, value: 'ERROR[AXM-TENSOR-001]: matmul requires two non-empty 2D numeric arrays' };
+      }
+      const rowsA = a.length;
+      const colsA = Array.isArray(a[0]) ? a[0].length : 0;
+      const rowsB = b.length;
+      const colsB = Array.isArray(b[0]) ? b[0].length : 0;
+      if (colsA === 0 || colsB === 0 || colsA !== rowsB) {
+        return { handled: true, value: `ERROR[AXM-TENSOR-001]: matmul shape mismatch (${rowsA}x${colsA} * ${rowsB}x${colsB})` };
+      }
+      const res: number[][] = [];
+      for (let i = 0; i < rowsA; i++) {
+        const rowA = a[i] as VmValue[];
+        const outRow: number[] = [];
+        for (let j = 0; j < colsB; j++) {
+          let acc = 0;
+          for (let k = 0; k < colsA; k++) {
+            const rowB = b[k] as VmValue[];
+            acc += Number(rowA[k] ?? 0) * Number(rowB[j] ?? 0);
+          }
+          outRow.push(acc);
+        }
+        res.push(outRow);
+      }
+      return { handled: true, value: res };
+    }
     if (name === 'commit') {
-      const vault = String(args[0] ?? 'Vault');
+      const vault = formatVmValue(args[0] ?? 'Vault');
       const id = args[1] ?? 0;
-      globals[`vault_${vault}_last`] = String(args[2] ?? '');
+      globals[`vault_${vault}_last`] = formatVmValue(args[2] ?? '');
       return { handled: true, value: Number(id) };
     }
     return { handled: false, value: null };
+  };
+
+  const invokeCallable = (
+    target: string | VmValue,
+    argVals: VmValue[],
+    depth: number
+  ): VmValue => {
+    if (depth >= 32) return null;
+    if (typeof target !== 'string' && isVmClosure(target)) {
+      const frame: Record<string, VmValue> = { ...target.env };
+      target.params.forEach((p, idx) => {
+        frame[p] = argVals[idx] ?? null;
+      });
+      return evalExpr(target.body, frame, depth + 1);
+    }
+    if (typeof target === 'string') {
+      const b = evalBuiltin(target, argVals);
+      if (b.handled) {
+        bytecode.push(`  CALL_BUILTIN ${target} -> ${formatVmValue(b.value)}`);
+        return b.value;
+      }
+      const fnDecl = fnMap.get(target);
+      if (fnDecl) {
+        bytecode.push(`  CALL ${fnDecl.name}(${argVals.map(formatVmValue).join(', ')})`);
+        return invokeFunction(fnDecl, argVals, depth + 1);
+      }
+    }
+    return `${formatVmValue(target)}(${argVals.map(formatVmValue).join(', ')})`;
   };
 
   const evalExpr = (expr: Expr, env: Record<string, VmValue>, depth: number): VmValue => {
@@ -100,26 +223,105 @@ export function runAxmVm(ast: AstModule): VmRunResult {
         return expr.value;
       case 'bool':
         return expr.value;
+      case 'null':
+        return null;
       case 'string':
         return formatInterp(expr.value, env);
       case 'ident':
+        if (expr.name === 'None' || expr.name === 'none') return null;
         if (expr.name in env) return env[expr.name];
         if (expr.name in globals) return globals[expr.name];
         return expr.name;
+      case 'array':
+        return expr.elements.map((el) => evalExpr(el, env, depth));
+      case 'struct_lit': {
+        const obj: VmStruct = { __struct: expr.typeName };
+        for (const f of expr.fields) {
+          obj[f.name] = evalExpr(f.value, env, depth);
+        }
+        return obj;
+      }
+      case 'closure':
+        return {
+          __closure: true,
+          params: expr.params.map((p) => p.name),
+          body: expr.body,
+          env: { ...env },
+        };
+      case 'index': {
+        const obj = evalExpr(expr.object, env, depth);
+        const idx = Number(evalExpr(expr.index, env, depth));
+        if (Array.isArray(obj)) {
+          return obj[idx] ?? null;
+        }
+        if (typeof obj === 'string') {
+          return obj[idx] ?? '';
+        }
+        return null;
+      }
       case 'member': {
+        const objVal = evalExpr(expr.object, env, depth);
+        if (objVal && typeof objVal === 'object' && !Array.isArray(objVal) && expr.property in objVal) {
+          return (objVal as Record<string, VmValue>)[expr.property];
+        }
         if (expr.object.kind === 'ident' && `${expr.object.name}.${expr.property}` in env) {
           return env[`${expr.object.name}.${expr.property}`];
         }
-        return `${expr.object.kind === 'ident' ? expr.object.name : ''}.${expr.property}`;
+        return `${expr.object.kind === 'ident' ? expr.object.name : formatVmValue(objVal)}.${expr.property}`;
+      }
+      case 'match': {
+        const subj = evalExpr(expr.subject, env, depth);
+        for (const arm of expr.arms) {
+          if (arm.pattern === null) {
+            return evalExpr(arm.value, env, depth);
+          }
+          if (arm.pattern.kind === 'binary' && (arm.pattern.op === '..' || arm.pattern.op === '..=')) {
+            const lo = Number(evalExpr(arm.pattern.left, env, depth));
+            const hi = Number(evalExpr(arm.pattern.right, env, depth));
+            const sn = Number(subj);
+            const matched = arm.pattern.op === '..=' ? (sn >= lo && sn <= hi) : (sn >= lo && sn < hi);
+            if (matched) return evalExpr(arm.value, env, depth);
+            continue;
+          }
+          const patVal = evalExpr(arm.pattern, env, depth);
+          if (subj === patVal) {
+            return evalExpr(arm.value, env, depth);
+          }
+        }
+        return null;
       }
       case 'unary': {
         const v = evalExpr(expr.operand, env, depth);
         if (expr.op === '-') return -Number(v);
         if (expr.op === '!') return !v;
         if (expr.op === '~') return ~Number(v);
+        if (expr.op === 'await') return v;
         return v;
       }
       case 'binary': {
+        if (expr.op === '??') {
+          const lv = evalExpr(expr.left, env, depth);
+          return lv !== null && lv !== undefined ? lv : evalExpr(expr.right, env, depth);
+        }
+        if (expr.op === '|>') {
+          const lv = evalExpr(expr.left, env, depth);
+          if (expr.right.kind === 'ident') {
+            if (expr.right.name in env && typeof env[expr.right.name] !== 'string') {
+              return invokeCallable(env[expr.right.name], [lv], depth);
+            }
+            return invokeCallable(expr.right.name, [lv], depth);
+          }
+          if (expr.right.kind === 'closure') {
+            const c = evalExpr(expr.right, env, depth);
+            return invokeCallable(c, [lv], depth);
+          }
+          if (expr.right.kind === 'call') {
+            const args = [lv, ...expr.right.args.map((a) => evalExpr(a, env, depth))];
+            const name = expr.right.callee.kind === 'ident' ? expr.right.callee.name : '';
+            return invokeCallable(name, args, depth);
+          }
+          return lv;
+        }
         const lv = evalExpr(expr.left, env, depth);
         const rv = evalExpr(expr.right, env, depth);
         const ln = Number(lv);
@@ -127,7 +329,7 @@ export function runAxmVm(ast: AstModule): VmRunResult {
         switch (expr.op) {
           case '+':
           case '+%':
-            return (typeof lv === 'string' || typeof rv === 'string') ? `${lv}${rv}` : ln + rn;
+            return (typeof lv === 'string' || typeof rv === 'string') ? `${formatVmValue(lv)}${formatVmValue(rv)}` : ln + rn;
           case '-':
           case '-%':
             return ln - rn;
@@ -135,7 +337,7 @@ export function runAxmVm(ast: AstModule): VmRunResult {
           case '*%':
             return ln * rn;
           case '/':
-            return rn !== 0 ? Math.trunc(ln / rn) : 0;
+            return rn !== 0 ? (Number.isInteger(ln) && Number.isInteger(rn) ? Math.trunc(ln / rn) : ln / rn) : 0;
           case '%':
             return rn !== 0 ? ln % rn : 0;
           case '^':
@@ -164,8 +366,6 @@ export function runAxmVm(ast: AstModule): VmRunResult {
             return Boolean(lv) && Boolean(rv);
           case '||':
             return Boolean(lv) || Boolean(rv);
-          case '??':
-            return lv !== null && lv !== undefined ? lv : rv;
           default:
             return lv;
         }
@@ -178,34 +378,36 @@ export function runAxmVm(ast: AstModule): VmRunResult {
           ? `${expr.callee.object.name}.${expr.callee.property}`
           : '';
 
-        // Print / IO sinks
         if (
           fullMember === 'io.print' ||
           fullMember === 'log.info' ||
           directName === 'print' ||
           directName === 'println'
         ) {
-          const line = argVals.map((v) => String(v ?? '')).join(' ');
+          const line = argVals.map(formatVmValue).join(' ');
           stdout.push(line);
           bytecode.push(`  SYS_WRITE ${JSON.stringify(line)}`);
           return null;
         }
 
-        // Builtin crypto / math / vault functions
+        // Check local closure binding first
+        if (directName && directName in env && isVmClosure(env[directName])) {
+          return invokeCallable(env[directName], argVals, depth);
+        }
+
         const b = evalBuiltin(directName || memberName, argVals);
         if (b.handled) {
-          bytecode.push(`  CALL_BUILTIN ${directName || memberName} -> ${JSON.stringify(b.value)}`);
+          bytecode.push(`  CALL_BUILTIN ${directName || memberName} -> ${formatVmValue(b.value)}`);
           return b.value;
         }
 
-        // User-defined AXM function call with fresh local frame
         const targetFn = fnMap.get(directName);
         if (targetFn && depth < 32) {
-          bytecode.push(`  CALL ${targetFn.name}(${argVals.map((v) => JSON.stringify(v)).join(', ')})`);
+          bytecode.push(`  CALL ${targetFn.name}(${argVals.map(formatVmValue).join(', ')})`);
           return invokeFunction(targetFn, argVals, depth + 1);
         }
 
-        return `${directName || fullMember}(${argVals.map((v) => String(v)).join(', ')})`;
+        return `${directName || fullMember}(${argVals.map(formatVmValue).join(', ')})`;
       }
       case 'raw':
         return expr.text;
@@ -215,40 +417,55 @@ export function runAxmVm(ast: AstModule): VmRunResult {
   const execStmts = (
     stmts: Stmt[],
     env: Record<string, VmValue>,
-    depth: number
-  ): { returned: boolean; value: VmValue } => {
+    depth: number,
+    deferStack: Stmt[]
+  ): ExecSignal => {
     for (const st of stmts) {
-      if (steps > MAX_VM_STEPS) return { returned: false, value: null };
+      if (steps > MAX_VM_STEPS) return { kind: 'none' };
       steps++;
 
       if (st.kind === 'let') {
         const val = st.init ? evalExpr(st.init, env, depth) : null;
         env[st.name] = val;
         if (depth === 0 && val !== null) globals[st.name] = val;
-        bytecode.push(`  MOV r_${st.name}, ${JSON.stringify(val)}`);
+        bytecode.push(`  MOV r_${st.name}, ${formatVmValue(val)}`);
       } else if (st.kind === 'assign') {
         const val = evalExpr(st.value, env, depth);
-        const cur = env[st.target] ?? 0;
-        let next: VmValue = val;
-        if (st.op === '+=') next = (typeof cur === 'string' || typeof val === 'string') ? `${cur}${val}` : Number(cur) + Number(val);
-        else if (st.op === '-=') next = Number(cur) - Number(val);
-        else if (st.op === '*=') next = Number(cur) * Number(val);
-        else if (st.op === '/=') next = Number(val) !== 0 ? Math.trunc(Number(cur) / Number(val)) : 0;
-        env[st.target] = next;
-        if (depth === 0 && next !== null) globals[st.target] = next;
-        bytecode.push(`  STORE r_${st.target}, ${JSON.stringify(next)}`);
+        const dotIdx = st.target.indexOf('.');
+        if (dotIdx > 0) {
+          const root = st.target.slice(0, dotIdx);
+          const field = st.target.slice(dotIdx + 1);
+          const obj = env[root];
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            const cur = (obj as Record<string, VmValue>)[field] ?? 0;
+            (obj as Record<string, VmValue>)[field] = applyAssignOp(cur, val, st.op);
+          }
+        } else {
+          const cur = env[st.target] ?? 0;
+          const next = applyAssignOp(cur, val, st.op);
+          env[st.target] = next;
+          if (depth === 0 && next !== null) globals[st.target] = next;
+          bytecode.push(`  STORE r_${st.target}, ${formatVmValue(next)}`);
+        }
+      } else if (st.kind === 'defer') {
+        deferStack.push(st.body);
+      } else if (st.kind === 'break') {
+        return { kind: 'break' };
+      } else if (st.kind === 'continue') {
+        return { kind: 'continue' };
       } else if (st.kind === 'if') {
         const cond = evalExpr(st.cond, env, depth);
         const branch = cond ? st.thenBody : st.elseBody;
-        const res = execStmts(branch, env, depth);
-        if (res.returned) return res;
+        const res = execStmts(branch, env, depth, deferStack);
+        if (res.kind !== 'none') return res;
       } else if (st.kind === 'while') {
         let iter = 0;
         while (iter < 1000 && steps < MAX_VM_STEPS) {
           const cond = evalExpr(st.cond, env, depth);
           if (!cond) break;
-          const res = execStmts(st.body, env, depth);
-          if (res.returned) return res;
+          const res = execStmts(st.body, env, depth, deferStack);
+          if (res.kind === 'return') return res;
+          if (res.kind === 'break') break;
           iter++;
         }
       } else if (st.kind === 'for') {
@@ -258,19 +475,31 @@ export function runAxmVm(ast: AstModule): VmRunResult {
           const limit = st.iterable.op === '..=' ? hi : hi - 1;
           for (let i = lo; i <= limit && steps < MAX_VM_STEPS; i++) {
             env[st.iterVar] = i;
-            const res = execStmts(st.body, env, depth);
-            if (res.returned) return res;
+            const res = execStmts(st.body, env, depth, deferStack);
+            if (res.kind === 'return') return res;
+            if (res.kind === 'break') break;
+          }
+        } else {
+          const iterVal = evalExpr(st.iterable, env, depth);
+          if (Array.isArray(iterVal)) {
+            for (const item of iterVal) {
+              if (steps >= MAX_VM_STEPS) break;
+              env[st.iterVar] = item;
+              const res = execStmts(st.body, env, depth, deferStack);
+              if (res.kind === 'return') return res;
+              if (res.kind === 'break') break;
+            }
           }
         }
       } else if (st.kind === 'return') {
         const val = st.value ? evalExpr(st.value, env, depth) : null;
-        bytecode.push(`  RET ${JSON.stringify(val)}`);
-        return { returned: true, value: val };
+        bytecode.push(`  RET ${formatVmValue(val)}`);
+        return { kind: 'return', value: val };
       } else if (st.kind === 'expr') {
         evalExpr(st.value, env, depth);
       }
     }
-    return { returned: false, value: null };
+    return { kind: 'none' };
   };
 
   const invokeFunction = (fnDecl: AstDecl, args: VmValue[], depth: number): VmValue => {
@@ -278,18 +507,21 @@ export function runAxmVm(ast: AstModule): VmRunResult {
     (fnDecl.params ?? []).forEach((p, idx) => {
       frame[p.name] = args[idx] ?? null;
     });
+    const deferStack: Stmt[] = [];
     bytecode.push(`FUNC ${fnDecl.name}:`);
-    const res = execStmts(fnDecl.bodyStmts ?? [], frame, depth);
-    // Sync top-level frame locals to visible register snapshot
+    const res = execStmts(fnDecl.bodyStmts ?? [], frame, depth, deferStack);
+    // Run deferred statements in LIFO order before leaving function
+    for (let i = deferStack.length - 1; i >= 0; i--) {
+      execStmts([deferStack[i]], frame, depth, []);
+    }
     if (depth === 0) {
       for (const [k, v] of Object.entries(frame)) {
         if (v !== null) globals[k] = v;
       }
     }
-    return res.value;
+    return res.kind === 'return' ? res.value : null;
   };
 
-  // Run app blueprints & chip loaders first
   for (const d of ast.decls) {
     if (d.kind === 'app') {
       bytecode.push(`OP_BLUEPRINT_INIT ${d.name}`);
@@ -323,7 +555,6 @@ export function runAxmVm(ast: AstModule): VmRunResult {
     }
   }
 
-  // Execute `main` if present, otherwise execute standalone functions cleanly
   const mainFn = fnMap.get('main');
   if (mainFn) {
     lastReturn = invokeFunction(mainFn, [], 0);
@@ -342,24 +573,60 @@ export function runAxmVm(ast: AstModule): VmRunResult {
     stdout.push(`[axm-vm] Module '${ast.file}' verified (${ast.decls.length} declarations, ${steps} instructions executed).`);
   }
 
+  const serializedRegs: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(globals)) {
+    serializedRegs[k] = serializeRegisterValue(v);
+  }
+
   return {
     bytecode,
     stdout,
-    registers: globals,
+    registers: serializedRegs,
     steps,
-    returnValue: lastReturn,
+    returnValue: lastReturn === null ? null : serializeRegisterValue(lastReturn),
     haltedOk: true,
   };
 }
 
+function applyAssignOp(cur: VmValue, val: VmValue, op: string): VmValue {
+  if (op === '+=') {
+    return (typeof cur === 'string' || typeof val === 'string')
+      ? `${formatVmValue(cur)}${formatVmValue(val)}`
+      : Number(cur) + Number(val);
+  }
+  if (op === '-=') return Number(cur) - Number(val);
+  if (op === '*=') return Number(cur) * Number(val);
+  if (op === '/=') return Number(val) !== 0 ? Math.trunc(Number(cur) / Number(val)) : 0;
+  return val;
+}
+
 /**
- * Generates clean, `gcc -std=c11 -Wall -Wextra` compilable C11 code
- * consuming structured AST + optimized IR stats and emitting real `axm_secure_zero(...)` calls.
+ * Generates clean, `gcc -std=c11 -Wall -Wextra` compilable C11 code with real FIPS 180-4 SHA-256,
+ * struct literals, for..in/break/continue, match expressions, fixed arrays, hoisted closures,
+ * LIFO defer, boolean "true"/"false" formatting, and safe mutable Secret<str> call buffers.
  */
-export function emitC11(ast: AstModule, ir?: IrResult): string {
-  const lines: string[] = [
-    '/* Generated by AXM Native C11 Backend (v3.1 — IR-aware, zero-wipe runtime) */',
+export function emitC11WithDiagnostics(
+  ast: AstModule,
+  ir?: IrResult
+): { code: string; diagnostics: Diagnostic[] } {
+  const diagnostics: Diagnostic[] = [];
+  const structNames = new Set(ast.decls.filter((d) => d.kind === 'struct').map((d) => d.name));
+  const fnSecretParams = new Map<string, boolean[]>();
+  const fnReturnTypes = new Map<string, string>();
+  for (const d of ast.decls) {
+    if (d.kind === 'fn') {
+      fnSecretParams.set(
+        d.name,
+        (d.params ?? []).map((p) => /Secret\s*<\s*str\s*>/.test(p.typeText))
+      );
+      fnReturnTypes.set(d.name, axmTypeToCWithStructs(d.returnType ?? 'void', structNames));
+    }
+  }
+
+  const headerLines: string[] = [
+    '/* Generated by AXM Native C11 Backend (v3.1.1 — IR-aware, FIPS 180-4 SHA-256, zero-wipe) */',
     '#include <inttypes.h>',
+    '#include <limits.h>',
     '#include <stdint.h>',
     '#include <stddef.h>',
     '#include <stdio.h>',
@@ -368,7 +635,7 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
   ];
 
   if (ir) {
-    lines.push(
+    headerLines.push(
       `/* SuperOpt summary: ${ir.stats.instructionsBefore} -> ${ir.stats.instructionsAfter} IR ops, ` +
       `${ir.stats.constantsFolded} constants folded, ${ir.stats.egraphRewrites} E-Graph rewrites, ` +
       `${ir.stats.deadRemoved} dead ops removed, ${ir.stats.stackPromoted} stack-promoted */`,
@@ -376,109 +643,289 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
     );
   }
 
-  lines.push(
+  headerLines.push(
+    '#define AXM_NONE INT64_MIN',
+    '',
     '/* Guaranteed volatile wipe for Secret<T> memory */',
     'static inline void axm_secure_zero(volatile void *ptr, size_t len) {',
     '    volatile uint8_t *p = (volatile uint8_t *)ptr;',
     '    while (len--) { *p++ = 0; }',
     '}',
     '',
-    '/* Minimal offline crypto/sanitizer runtime shims */',
+    '/* Real FIPS 180-4 SHA-256 digest (pure C11, zero external libraries) */',
+    'static inline uint32_t axm_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32U - n)); }',
+    'static inline void axm_sha256_transform(uint32_t st[8], const uint8_t blk[64]) {',
+    '    static const uint32_t K[64] = {',
+    '        0x428a2f98U,0x71374491U,0xb5c0fbcfU,0xe9b5dba5U,0x3956c25bU,0x59f111f1U,0x923f82a4U,0xab1c5ed5U,',
+    '        0xd807aa98U,0x12835b01U,0x243185beU,0x550c7dc3U,0x72be5d74U,0x80deb1feU,0x9bdc06a7U,0xc19bf174U,',
+    '        0xe49b69c1U,0xefbe4786U,0x0fc19dc6U,0x240ca1ccU,0x2de92c6fU,0x4a7484aaU,0x5cb0a9dcU,0x76f988daU,',
+    '        0x983e5152U,0xa831c66dU,0xb00327c8U,0xbf597fc7U,0xc6e00bf3U,0xd5a79147U,0x06ca6351U,0x14292967U,',
+    '        0x27b70a85U,0x2e1b2138U,0x4d2c6dfcU,0x53380d13U,0x650a7354U,0x766a0abbU,0x81c2c92eU,0x92722c85U,',
+    '        0xa2bfe8a1U,0xa81a664bU,0xc24b8b70U,0xc76c51a3U,0xd192e819U,0xd6990624U,0xf40e3585U,0x106aa070U,',
+    '        0x19a4c116U,0x1e376c08U,0x2748774cU,0x34b0bcb5U,0x391c0cb3U,0x4ed8aa4aU,0x5b9cca4fU,0x682e6ff3U,',
+    '        0x748f82eeU,0x78a5636fU,0x84c87814U,0x8cc70208U,0x90befffaU,0xa4506cebU,0xbef9a3f7U,0xc67178f2U',
+    '    };',
+    '    uint32_t w[64], a=st[0], b=st[1], c=st[2], d=st[3], e=st[4], f=st[5], g=st[6], h=st[7];',
+    '    for (int i = 0; i < 16; i++) {',
+    '        w[i] = ((uint32_t)blk[i*4]<<24)|((uint32_t)blk[i*4+1]<<16)|((uint32_t)blk[i*4+2]<<8)|((uint32_t)blk[i*4+3]);',
+    '    }',
+    '    for (int i = 16; i < 64; i++) {',
+    '        uint32_t s0 = axm_rotr32(w[i-15],7)^axm_rotr32(w[i-15],18)^(w[i-15]>>3);',
+    '        uint32_t s1 = axm_rotr32(w[i-2],17)^axm_rotr32(w[i-2],19)^(w[i-2]>>10);',
+    '        w[i] = w[i-16] + s0 + w[i-7] + s1;',
+    '    }',
+    '    for (int i = 0; i < 64; i++) {',
+    '        uint32_t S1 = axm_rotr32(e,6)^axm_rotr32(e,11)^axm_rotr32(e,25);',
+    '        uint32_t ch = (e&f)^((~e)&g);',
+    '        uint32_t t1 = h + S1 + ch + K[i] + w[i];',
+    '        uint32_t S0 = axm_rotr32(a,2)^axm_rotr32(a,13)^axm_rotr32(a,22);',
+    '        uint32_t maj = (a&b)^(a&c)^(b&c);',
+    '        uint32_t t2 = S0 + maj;',
+    '        h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;',
+    '    }',
+    '    st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;',
+    '}',
+    'static inline const char *axm_sha256_hex(const char *msg) {',
+    '    static char hex_out[65];',
+    '    static const char HEX[] = "0123456789abcdef";',
+    '    uint32_t st[8] = {0x6a09e667U,0xbb67ae85U,0x3c6ef372U,0xa54ff53aU,0x510e527fU,0x9b05688cU,0x1f83d9abU,0x5be0cd19U};',
+    '    size_t len = msg ? strlen(msg) : 0, pos = 0;',
+    '    uint8_t blk[64];',
+    '    while (len - pos >= 64) { memcpy(blk, msg + pos, 64); axm_sha256_transform(st, blk); pos += 64; }',
+    '    size_t rem = len - pos;',
+    '    memset(blk, 0, 64);',
+    '    if (rem > 0) memcpy(blk, msg + pos, rem);',
+    '    blk[rem] = 0x80;',
+    '    if (rem >= 56) { axm_sha256_transform(st, blk); memset(blk, 0, 64); }',
+    '    uint64_t bitlen = (uint64_t)len * 8ULL;',
+    '    for (int i = 0; i < 8; i++) blk[63 - i] = (uint8_t)(bitlen >> (i * 8));',
+    '    axm_sha256_transform(st, blk);',
+    '    for (int i = 0; i < 8; i++) {',
+    '        hex_out[i*8+0]=HEX[(st[i]>>28)&15]; hex_out[i*8+1]=HEX[(st[i]>>24)&15];',
+    '        hex_out[i*8+2]=HEX[(st[i]>>20)&15]; hex_out[i*8+3]=HEX[(st[i]>>16)&15];',
+    '        hex_out[i*8+4]=HEX[(st[i]>>12)&15]; hex_out[i*8+5]=HEX[(st[i]>>8)&15];',
+    '        hex_out[i*8+6]=HEX[(st[i]>>4)&15];  hex_out[i*8+7]=HEX[st[i]&15];',
+    '    }',
+    '    hex_out[64] = \'\\0\';',
+    '    return hex_out;',
+    '}',
     'static inline const char *axm_encrypt(const char *plain, const char *alg) {',
-    '    (void)plain; return alg ? alg : "ML-KEM-1024:sealed";',
+    '    static char sealed[128];',
+    '    const char *d = axm_sha256_hex(plain ? plain : "");',
+    '    snprintf(sealed, sizeof(sealed), "%s:%.24s", alg ? alg : "ML_KEM_1024", d);',
+    '    return sealed;',
     '}',
-    'static inline const char *axm_blake3(const char *plain) {',
-    '    (void)plain; return "blake3:digest_verified";',
-    '}',
-    'static inline const char *axm_redact(const char *plain) {',
-    '    (void)plain; return "[REDACTED]";',
-    '}',
+    'static inline const char *axm_blake3(const char *plain) { return axm_sha256_hex(plain); }',
+    'static inline const char *axm_redact(const char *plain) { (void)plain; return "[REDACTED]"; }',
     'static inline int axm_ct_eq(const char *a, const char *b) {',
     '    size_t la = strlen(a), lb = strlen(b), i = 0;',
     '    unsigned char diff = (unsigned char)(la ^ lb);',
     '    for (; i < la && i < lb; i++) diff |= (unsigned char)(a[i] ^ b[i]);',
     '    return diff == 0;',
     '}',
+    'static inline int64_t axm_coalesce_i64(int64_t a, int64_t b) { return a != AXM_NONE ? a : b; }',
+    'static inline const char *axm_coalesce_str(const char *a, const char *b) { return a ? a : b; }',
     ''
   );
 
-  // Struct definitions
+  // Struct definitions (handles both comma-separated and newline-separated fields)
   for (const d of ast.decls) {
     if (d.kind === 'struct') {
-      lines.push(`typedef struct ${d.name} {`);
-      for (const fl of d.bodyText.split('\n')) {
-        const clean = fl.trim().replace(/,$/, '');
-        const fm = /^(\w+)\s*:\s*([A-Za-z0-9_<>]+)/.exec(clean);
-        if (fm) lines.push(`    ${axmTypeToC(fm[2])} ${fm[1]};`);
+      headerLines.push(`typedef struct ${d.name} {`);
+      const fieldEntries = d.bodyText.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+      for (const fl of fieldEntries) {
+        const fm = /^(\w+)\s*:\s*([A-Za-z0-9_<>]+)/.exec(fl);
+        if (fm) headerLines.push(`    ${axmTypeToCWithStructs(fm[2], structNames)} ${fm[1]};`);
       }
-      lines.push(`} ${d.name};`, '');
+      headerLines.push(`} ${d.name};`, '');
     }
   }
 
   // Forward declarations for all functions
   for (const d of ast.decls) {
     if (d.kind === 'fn') {
-      const cRet = axmTypeToC(d.returnType ?? 'void');
-      const cParams = (d.params ?? []).map((p) => `${axmTypeToC(p.typeText)} ${p.name}`).join(', ') || 'void';
-      lines.push(`static ${cRet} axm_${d.name}(${cParams});`);
+      const cRet = axmTypeToCWithStructs(d.returnType ?? 'void', structNames);
+      const cParams = (d.params ?? []).map((p) => `${axmTypeToCWithStructs(p.typeText, structNames)} ${p.name}`).join(', ') || 'void';
+      headerLines.push(`static ${cRet} axm_${d.name}(${cParams});`);
     }
   }
-  lines.push('');
+  headerLines.push('');
+
+  const hoistedClosures: string[] = [];
+  const fnLines: string[] = [];
+  let closureCounter = 0;
+  let secretBufCounter = 0;
 
   type SecretEntry = { name: string; kind: 'stack_buf' | 'ptr' | 'scalar' };
 
   const emitZeroWipes = (secrets: SecretEntry[], indent: string) => {
     for (const sec of secrets) {
       if (sec.kind === 'stack_buf') {
-        lines.push(`${indent}axm_secure_zero(${sec.name}, sizeof(${sec.name}));`);
+        fnLines.push(`${indent}axm_secure_zero(${sec.name}, sizeof(${sec.name}));`);
       } else if (sec.kind === 'ptr') {
-        lines.push(`${indent}if (${sec.name}) axm_secure_zero((void *)${sec.name}, strlen(${sec.name}));`);
+        fnLines.push(`${indent}if (${sec.name}) axm_secure_zero((void *)${sec.name}, strlen(${sec.name}));`);
       } else {
-        lines.push(`${indent}axm_secure_zero(&${sec.name}, sizeof(${sec.name}));`);
+        fnLines.push(`${indent}axm_secure_zero(&${sec.name}, sizeof(${sec.name}));`);
       }
     }
   };
 
-  const inferExprCType = (expr: Expr | undefined, localTypes: Map<string, string>): string => {
+  const inferExprCType = (
+    expr: Expr | undefined,
+    localTypes: Map<string, string>,
+    closureMap: Map<string, string>
+  ): string => {
     if (!expr) return 'int64_t';
     if (expr.kind === 'string') return 'const char *';
-    if (expr.kind === 'bool') return 'int';
+    if (expr.kind === 'bool') return 'axm_bool';
+    if (expr.kind === 'null') return 'int64_t';
+    if (expr.kind === 'struct_lit') return expr.typeName;
+    if (expr.kind === 'array') {
+      const first = expr.elements[0];
+      return `${first ? inferExprCType(first, localTypes, closureMap) : 'int64_t'}[]`;
+    }
+    if (expr.kind === 'index') {
+      const baseT = inferExprCType(expr.object, localTypes, closureMap);
+      return baseT.replace(/\[\]$/, '') || 'int64_t';
+    }
     if (expr.kind === 'number') return expr.raw.includes('.') ? 'double' : 'int64_t';
     if (expr.kind === 'ident') return localTypes.get(expr.name) ?? 'int64_t';
+    if (expr.kind === 'match') {
+      const first = expr.arms[0];
+      return first ? inferExprCType(first.value, localTypes, closureMap) : 'int64_t';
+    }
     if (expr.kind === 'call' && expr.callee.kind === 'ident') {
-      if (['encrypt', 'seal', 'blake3', 'sha3', 'redact', 'mask'].includes(expr.callee.name)) return 'const char *';
+      const name = expr.callee.name;
+      if (['encrypt', 'seal', 'blake3', 'sha3', 'sha256', 'hash', 'redact', 'mask'].includes(name)) return 'const char *';
+      if (name === 'ct_eq') return 'axm_bool';
+      if (fnReturnTypes.has(name)) {
+        const ret = fnReturnTypes.get(name)!;
+        const origDecl = ast.decls.find((d) => d.kind === 'fn' && d.name === name);
+        if (origDecl?.returnType === 'bool') return 'axm_bool';
+        return ret;
+      }
+      if (closureMap.has(name)) return 'int64_t';
     }
     if (expr.kind === 'binary') {
-      const lt = inferExprCType(expr.left, localTypes);
-      const rt = inferExprCType(expr.right, localTypes);
+      if (['==', '!=', '<', '<=', '>', '>=', '&&', '||'].includes(expr.op)) return 'axm_bool';
+      if (expr.op === '|>') {
+        if (expr.right.kind === 'ident' && fnReturnTypes.has(expr.right.name)) {
+          return fnReturnTypes.get(expr.right.name)!;
+        }
+        return inferExprCType(expr.left, localTypes, closureMap);
+      }
+      if (expr.op === '??') return inferExprCType(expr.right, localTypes, closureMap);
+      const lt = inferExprCType(expr.left, localTypes, closureMap);
+      const rt = inferExprCType(expr.right, localTypes, closureMap);
       if (lt === 'double' || rt === 'double') return 'double';
       return 'int64_t';
     }
     return 'int64_t';
   };
 
-  const renderExprC = (expr: Expr): string => {
+  const cStorageType = (t: string): string => (t === 'axm_bool' ? 'int' : t);
+
+  const renderExprC = (
+    expr: Expr,
+    localTypes: Map<string, string>,
+    closureMap: Map<string, string>,
+    preStmts: string[],
+    indent: string
+  ): string => {
     switch (expr.kind) {
       case 'number':
         return expr.raw;
       case 'bool':
         return expr.value ? '1' : '0';
+      case 'null':
+        return 'AXM_NONE';
       case 'string':
         return JSON.stringify(expr.value);
       case 'ident':
         if (expr.name === 'ML_KEM_1024' || expr.name === 'ML_DSA_87' || expr.name === 'AES_256_GCM') {
           return JSON.stringify(expr.name);
         }
+        if (expr.name === 'none' || expr.name === 'None') return 'AXM_NONE';
         return expr.name;
+      case 'struct_lit': {
+        const fields = expr.fields.map((f) => `.${f.name} = ${renderExprC(f.value, localTypes, closureMap, preStmts, indent)}`);
+        return `{ ${fields.join(', ')} }`;
+      }
+      case 'array': {
+        const elems = expr.elements.map((el) => renderExprC(el, localTypes, closureMap, preStmts, indent));
+        return `{ ${elems.join(', ')} }`;
+      }
+      case 'index':
+        return `${renderExprC(expr.object, localTypes, closureMap, preStmts, indent)}[${renderExprC(expr.index, localTypes, closureMap, preStmts, indent)}]`;
       case 'member':
-        return `${renderExprC(expr.object)}.${expr.property}`;
+        return `${renderExprC(expr.object, localTypes, closureMap, preStmts, indent)}.${expr.property}`;
       case 'unary':
-        return `(${expr.op}${renderExprC(expr.operand)})`;
+        if (expr.op === 'await') {
+          diagnostics.push({
+            code: 'AXM-GEN-001',
+            severity: 'error',
+            span: expr.span,
+            message: 'C11 backend does not yet support async/await lowering.',
+            hint: 'Run this program on the AXM VM (`axm run`) or refactor to synchronous execution.',
+          });
+          return renderExprC(expr.operand, localTypes, closureMap, preStmts, indent);
+        }
+        return `(${expr.op}${renderExprC(expr.operand, localTypes, closureMap, preStmts, indent)})`;
+      case 'match': {
+        const subj = renderExprC(expr.subject, localTypes, closureMap, preStmts, indent);
+        let fallback = '0';
+        const condArms: Array<{ cond: string; val: string }> = [];
+        for (const arm of expr.arms) {
+          const val = renderExprC(arm.value, localTypes, closureMap, preStmts, indent);
+          if (arm.pattern === null) {
+            fallback = val;
+          } else if (arm.pattern.kind === 'binary' && (arm.pattern.op === '..' || arm.pattern.op === '..=')) {
+            const lo = renderExprC(arm.pattern.left, localTypes, closureMap, preStmts, indent);
+            const hi = renderExprC(arm.pattern.right, localTypes, closureMap, preStmts, indent);
+            const cmp = arm.pattern.op === '..=' ? '<=' : '<';
+            condArms.push({ cond: `((${subj}) >= (${lo}) && (${subj}) ${cmp} (${hi}))`, val });
+          } else {
+            const pat = renderExprC(arm.pattern, localTypes, closureMap, preStmts, indent);
+            condArms.push({ cond: `((${subj}) == (${pat}))`, val });
+          }
+        }
+        let result = fallback;
+        for (let i = condArms.length - 1; i >= 0; i--) {
+          result = `(${condArms[i].cond} ? (${condArms[i].val}) : (${result}))`;
+        }
+        return result;
+      }
+      case 'closure': {
+        const cid = `_axm_closure_${closureCounter++}`;
+        const cParams = expr.params.map((p) => `${axmTypeToCWithStructs(p.typeText ?? 'i64', structNames)} ${p.name}`).join(', ') || 'void';
+        const cBody = renderExprC(expr.body, new Map(localTypes), closureMap, [], '    ');
+        hoistedClosures.push(`static int64_t ${cid}(${cParams}) { return ${cBody}; }`);
+        return cid;
+      }
       case 'binary': {
-        const l = renderExprC(expr.left);
-        const r = renderExprC(expr.right);
+        if (expr.op === '??') {
+          const l = renderExprC(expr.left, localTypes, closureMap, preStmts, indent);
+          const r = renderExprC(expr.right, localTypes, closureMap, preStmts, indent);
+          const rt = inferExprCType(expr.right, localTypes, closureMap);
+          return rt === 'const char *' ? `axm_coalesce_str(${l}, ${r})` : `axm_coalesce_i64(${l}, ${r})`;
+        }
+        if (expr.op === '|>') {
+          const l = renderExprC(expr.left, localTypes, closureMap, preStmts, indent);
+          if (expr.right.kind === 'ident') {
+            const target = expr.right.name;
+            if (closureMap.has(target)) return `${closureMap.get(target)}(${l})`;
+            if (['blake3', 'sha3', 'sha256', 'hash'].includes(target)) return `axm_blake3(${l})`;
+            if (['redact', 'mask'].includes(target)) return `axm_redact(${l})`;
+            return `axm_${target}(${l})`;
+          }
+          if (expr.right.kind === 'closure') {
+            const cid = renderExprC(expr.right, localTypes, closureMap, preStmts, indent);
+            return `${cid}(${l})`;
+          }
+        }
+        const l = renderExprC(expr.left, localTypes, closureMap, preStmts, indent);
+        const r = renderExprC(expr.right, localTypes, closureMap, preStmts, indent);
         const op = expr.op === '+%' ? '+' : expr.op === '-%' ? '-' : expr.op === '*%' ? '*' : expr.op;
-        // Constant-fold simple literals in emitted C11 too
         if (expr.left.kind === 'number' && expr.right.kind === 'number' && !expr.left.raw.includes('.') && !expr.right.raw.includes('.')) {
           const a = expr.left.value;
           const b = expr.right.value;
@@ -487,7 +934,6 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
           if (op === '*') return `${a * b}`;
           if (op === '^') return `${a ^ b}`;
         }
-        // E-Graph algebraic simplifications directly in emitted C11
         if (op === '+' && r === '0') return l;
         if (op === '+' && l === '0') return r;
         if (op === '*' && r === '1') return l;
@@ -499,25 +945,69 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
         return `(${l} ${op} ${r})`;
       }
       case 'call': {
+        if (expr.callee.kind === 'member' && expr.callee.object.kind === 'ident' && expr.callee.object.name === 'Tensor' && expr.callee.property === 'matmul') {
+          diagnostics.push({
+            code: 'AXM-GEN-001',
+            severity: 'error',
+            span: expr.span,
+            message: 'C11 backend cannot lower dynamic Tensor.matmul without static dimensions.',
+            hint: 'Run Tensor.matmul on the AXM VM (`axm run`) or emit WGSL compute shaders.',
+          });
+          return '0';
+        }
         if (expr.callee.kind === 'ident') {
           const fn = expr.callee.name;
-          if (fn === 'encrypt' || fn === 'seal') return `axm_encrypt(${expr.args.map(renderExprC).join(', ')})`;
-          if (fn === 'blake3' || fn === 'sha3' || fn === 'hash') return `axm_blake3(${renderExprC(expr.args[0])})`;
-          if (fn === 'redact' || fn === 'mask') return `axm_redact(${renderExprC(expr.args[0])})`;
-          if (fn === 'ct_eq') return `axm_ct_eq(${expr.args.map(renderExprC).join(', ')})`;
-          return `axm_${fn}(${expr.args.map(renderExprC).join(', ')})`;
+          if (closureMap.has(fn)) {
+            const args = expr.args.map((a) => renderExprC(a, localTypes, closureMap, preStmts, indent));
+            return `${closureMap.get(fn)}(${args.join(', ')})`;
+          }
+          if (fn === 'encrypt' || fn === 'seal') {
+            return `axm_encrypt(${expr.args.map((a) => renderExprC(a, localTypes, closureMap, preStmts, indent)).join(', ')})`;
+          }
+          if (fn === 'blake3' || fn === 'sha3' || fn === 'sha256' || fn === 'hash') {
+            return `axm_blake3(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          }
+          if (fn === 'redact' || fn === 'mask') {
+            return `axm_redact(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          }
+          if (fn === 'ct_eq') {
+            return `axm_ct_eq(${expr.args.map((a) => renderExprC(a, localTypes, closureMap, preStmts, indent)).join(', ')})`;
+          }
+          const secretFlags = fnSecretParams.get(fn) ?? [];
+          const renderedArgs = expr.args.map((a, idx) => {
+            if (secretFlags[idx] && a.kind === 'string') {
+              // Copy string literal into mutable stack buffer so callee's axm_secure_zero never touches .rodata
+              const bufName = `_axm_sec_${secretBufCounter++}`;
+              preStmts.push(`${indent}char ${bufName}[] = ${JSON.stringify(a.value)};`);
+              return bufName;
+            }
+            return renderExprC(a, localTypes, closureMap, preStmts, indent);
+          });
+          return `axm_${fn}(${renderedArgs.join(', ')})`;
         }
-        return `0`;
+        diagnostics.push({
+          code: 'AXM-GEN-001',
+          severity: 'error',
+          span: expr.span,
+          message: 'Unsupported indirect call expression in C11 backend.',
+        });
+        return '0';
       }
       case 'raw':
         return expr.text;
     }
   };
 
-  const emitPrintC = (arg: Expr, localTypes: Map<string, string>, indent: string) => {
+  const emitPrintC = (
+    arg: Expr,
+    localTypes: Map<string, string>,
+    closureMap: Map<string, string>,
+    indent: string
+  ) => {
+    const preStmts: string[] = [];
     if (arg.kind === 'string') {
       if (arg.interpolations.length === 0) {
-        lines.push(`${indent}puts(${JSON.stringify(arg.value)});`);
+        fnLines.push(`${indent}puts(${JSON.stringify(arg.value)});`);
       } else {
         const fmtArgs: string[] = [];
         const fmtStr = arg.value.replace(/\{([^{}]+)\}/g, (_, k: string) => {
@@ -527,6 +1017,10 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
             fmtArgs.push(name);
             return '%s';
           }
+          if (t === 'axm_bool') {
+            fmtArgs.push(`(${name} ? "true" : "false")`);
+            return '%s';
+          }
           if (t === 'double' || t === 'float') {
             fmtArgs.push(name);
             return '%g';
@@ -534,12 +1028,29 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
           fmtArgs.push(`(long long)${name}`);
           return '%lld';
         });
-        lines.push(`${indent}printf(${JSON.stringify(fmtStr + '\n')}, ${fmtArgs.join(', ')});`);
+        fnLines.push(`${indent}printf(${JSON.stringify(fmtStr + '\n')}, ${fmtArgs.join(', ')});`);
       }
     } else {
-      const t = inferExprCType(arg, localTypes);
-      if (t === 'const char *') lines.push(`${indent}puts(${renderExprC(arg)});`);
-      else lines.push(`${indent}printf("%lld\\n", (long long)(${renderExprC(arg)}));`);
+      const t = inferExprCType(arg, localTypes, closureMap);
+      const rendered = renderExprC(arg, localTypes, closureMap, preStmts, indent);
+      for (const p of preStmts) fnLines.push(p);
+      if (t === 'const char *') fnLines.push(`${indent}puts(${rendered});`);
+      else if (t === 'axm_bool') fnLines.push(`${indent}puts((${rendered}) ? "true" : "false");`);
+      else if (t === 'double' || t === 'float') fnLines.push(`${indent}printf("%g\\n", (double)(${rendered}));`);
+      else fnLines.push(`${indent}printf("%lld\\n", (long long)(${rendered}));`);
+    }
+  };
+
+  const emitDefersC = (
+    deferStack: Stmt[],
+    cRet: string,
+    localTypes: Map<string, string>,
+    closureMap: Map<string, string>,
+    secrets: SecretEntry[],
+    indent: string
+  ) => {
+    for (let i = deferStack.length - 1; i >= 0; i--) {
+      emitStmtsC([deferStack[i]], cRet, localTypes, closureMap, secrets, [], indent);
     }
   };
 
@@ -547,70 +1058,124 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
     stmts: Stmt[],
     cRet: string,
     localTypes: Map<string, string>,
+    closureMap: Map<string, string>,
     secrets: SecretEntry[],
+    deferStack: Stmt[],
     indent: string
   ) => {
     for (const st of stmts) {
       if (st.kind === 'let') {
-        const cType = st.typeText ? axmTypeToC(st.typeText) : inferExprCType(st.init, localTypes);
-        const isSecret = Boolean(st.typeText && /Secret\s*</.test(st.typeText));
-        if (st.name === '_') {
-          // Dead discard binding — cast init safely to avoid unused warnings
-          if (st.init) lines.push(`${indent}(void)(${renderExprC(st.init)});`);
+        if (st.init?.kind === 'closure') {
+          const cid = renderExprC(st.init, localTypes, closureMap, [], indent);
+          closureMap.set(st.name, cid);
           continue;
         }
-        localTypes.set(st.name, cType);
-        const initExpr = st.init ? renderExprC(st.init) : '0';
+        const rawCType = st.typeText
+          ? (st.typeText.replace(/\s+/g, '') === 'bool' ? 'axm_bool' : axmTypeToCWithStructs(st.typeText, structNames))
+          : inferExprCType(st.init, localTypes, closureMap);
+        const cType = cStorageType(rawCType);
+        const isSecret = Boolean(st.typeText && /Secret\s*</.test(st.typeText));
+        if (st.name === '_') {
+          const pre: string[] = [];
+          if (st.init) {
+            const initExpr = renderExprC(st.init, localTypes, closureMap, pre, indent);
+            for (const p of pre) fnLines.push(p);
+            fnLines.push(`${indent}(void)(${initExpr});`);
+          }
+          continue;
+        }
+        localTypes.set(st.name, rawCType);
+        const pre: string[] = [];
+        const initExpr = st.init ? renderExprC(st.init, localTypes, closureMap, pre, indent) : '0';
+        for (const p of pre) fnLines.push(p);
+
         if (isSecret && cType === 'const char *' && st.init?.kind === 'string') {
-          // Mutable stack buffer prevents segfault when zero-wiping string literals (.rodata)
-          lines.push(`${indent}char ${st.name}[] = ${initExpr};`);
-          lines.push(`${indent}(void)${st.name};`);
+          fnLines.push(`${indent}char ${st.name}[] = ${initExpr};`);
+          fnLines.push(`${indent}(void)${st.name};`);
           secrets.push({ name: st.name, kind: 'stack_buf' });
+        } else if (cType.endsWith('[]')) {
+          const elemType = cType.slice(0, -2);
+          fnLines.push(`${indent}${elemType} ${st.name}[] = ${initExpr};`);
+          fnLines.push(`${indent}(void)${st.name};`);
         } else {
-          lines.push(`${indent}${cType} ${st.name} = ${initExpr};`);
-          lines.push(`${indent}(void)${st.name};`);
+          fnLines.push(`${indent}${cType} ${st.name} = ${initExpr};`);
+          fnLines.push(`${indent}(void)${st.name};`);
           if (isSecret) {
             secrets.push({ name: st.name, kind: cType === 'const char *' ? 'ptr' : 'scalar' });
           }
         }
       } else if (st.kind === 'assign') {
-        lines.push(`${indent}${st.target} ${st.op} ${renderExprC(st.value)};`);
+        const pre: string[] = [];
+        const val = renderExprC(st.value, localTypes, closureMap, pre, indent);
+        for (const p of pre) fnLines.push(p);
+        fnLines.push(`${indent}${st.target} ${st.op} ${val};`);
+      } else if (st.kind === 'defer') {
+        deferStack.push(st.body);
+      } else if (st.kind === 'break') {
+        fnLines.push(`${indent}break;`);
+      } else if (st.kind === 'continue') {
+        fnLines.push(`${indent}continue;`);
       } else if (st.kind === 'if') {
-        lines.push(`${indent}if (${renderExprC(st.cond)}) {`);
-        emitStmtsC(st.thenBody, cRet, localTypes, secrets, indent + '    ');
-        lines.push(`${indent}}${st.elseBody.length > 0 ? ' else {' : ''}`);
+        const pre: string[] = [];
+        const cond = renderExprC(st.cond, localTypes, closureMap, pre, indent);
+        for (const p of pre) fnLines.push(p);
+        fnLines.push(`${indent}if (${cond}) {`);
+        emitStmtsC(st.thenBody, cRet, localTypes, closureMap, secrets, deferStack, indent + '    ');
+        fnLines.push(`${indent}}${st.elseBody.length > 0 ? ' else {' : ''}`);
         if (st.elseBody.length > 0) {
-          emitStmtsC(st.elseBody, cRet, localTypes, secrets, indent + '    ');
-          lines.push(`${indent}}`);
+          emitStmtsC(st.elseBody, cRet, localTypes, closureMap, secrets, deferStack, indent + '    ');
+          fnLines.push(`${indent}}`);
         }
       } else if (st.kind === 'while') {
-        lines.push(`${indent}while (${renderExprC(st.cond)}) {`);
-        emitStmtsC(st.body, cRet, localTypes, secrets, indent + '    ');
-        lines.push(`${indent}}`);
+        const pre: string[] = [];
+        const cond = renderExprC(st.cond, localTypes, closureMap, pre, indent);
+        for (const p of pre) fnLines.push(p);
+        fnLines.push(`${indent}while (${cond}) {`);
+        emitStmtsC(st.body, cRet, localTypes, closureMap, secrets, deferStack, indent + '    ');
+        fnLines.push(`${indent}}`);
+      } else if (st.kind === 'for') {
+        if (st.iterable.kind === 'binary' && (st.iterable.op === '..' || st.iterable.op === '..=')) {
+          const pre: string[] = [];
+          const lo = renderExprC(st.iterable.left, localTypes, closureMap, pre, indent);
+          const hi = renderExprC(st.iterable.right, localTypes, closureMap, pre, indent);
+          const cmp = st.iterable.op === '..=' ? '<=' : '<';
+          for (const p of pre) fnLines.push(p);
+          localTypes.set(st.iterVar, 'int64_t');
+          fnLines.push(`${indent}for (int64_t ${st.iterVar} = ${lo}; ${st.iterVar} ${cmp} ${hi}; ${st.iterVar}++) {`);
+          emitStmtsC(st.body, cRet, localTypes, closureMap, secrets, deferStack, indent + '    ');
+          fnLines.push(`${indent}}`);
+        }
       } else if (st.kind === 'contract') {
-        lines.push(`${indent}/* runtime guard: ${st.contractKind} ${st.exprText} */`);
+        fnLines.push(`${indent}/* runtime guard: ${st.contractKind} ${st.exprText} */`);
       } else if (st.kind === 'expr') {
         if (
           st.value.kind === 'call' &&
           ((st.value.callee.kind === 'member' && st.value.callee.property === 'print') ||
             (st.value.callee.kind === 'ident' && (st.value.callee.name === 'print' || st.value.callee.name === 'println')))
         ) {
-          if (st.value.args[0]) emitPrintC(st.value.args[0], localTypes, indent);
+          if (st.value.args[0]) emitPrintC(st.value.args[0], localTypes, closureMap, indent);
         } else {
-          lines.push(`${indent}(void)(${renderExprC(st.value)});`);
+          const pre: string[] = [];
+          const exprStr = renderExprC(st.value, localTypes, closureMap, pre, indent);
+          for (const p of pre) fnLines.push(p);
+          fnLines.push(`${indent}(void)(${exprStr});`);
         }
       } else if (st.kind === 'return') {
         if (cRet === 'void') {
+          emitDefersC(deferStack, cRet, localTypes, closureMap, secrets, indent);
           emitZeroWipes(secrets, indent);
-          lines.push(`${indent}return;`);
+          fnLines.push(`${indent}return;`);
         } else {
-          const valExpr = st.value ? renderExprC(st.value) : '0';
-          if (secrets.length > 0) {
-            lines.push(`${indent}${cTypeOrFallback(cRet)} _axm_ret = ${valExpr};`);
+          const pre: string[] = [];
+          const valExpr = st.value ? renderExprC(st.value, localTypes, closureMap, pre, indent) : '0';
+          for (const p of pre) fnLines.push(p);
+          if (secrets.length > 0 || deferStack.length > 0) {
+            fnLines.push(`${indent}${cTypeOrFallback(cRet)} _axm_ret = ${valExpr};`);
+            emitDefersC(deferStack, cRet, localTypes, closureMap, secrets, indent);
             emitZeroWipes(secrets, indent);
-            lines.push(`${indent}return _axm_ret;`);
+            fnLines.push(`${indent}return _axm_ret;`);
           } else {
-            lines.push(`${indent}return ${valExpr};`);
+            fnLines.push(`${indent}return ${valExpr};`);
           }
         }
       }
@@ -619,44 +1184,70 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
 
   for (const d of ast.decls) {
     if (d.kind === 'fn') {
-      const cRet = axmTypeToC(d.returnType ?? 'void');
+      const cRet = axmTypeToCWithStructs(d.returnType ?? 'void', structNames);
       const localTypes = new Map<string, string>();
+      const closureMap = new Map<string, string>();
       const secrets: SecretEntry[] = [];
+      const deferStack: Stmt[] = [];
       for (const p of d.params ?? []) {
-        const pt = axmTypeToC(p.typeText);
+        const pt = p.typeText.replace(/\s+/g, '') === 'bool' ? 'axm_bool' : axmTypeToCWithStructs(p.typeText, structNames);
         localTypes.set(p.name, pt);
         if (/Secret\s*</.test(p.typeText)) {
           secrets.push({ name: p.name, kind: pt === 'const char *' ? 'ptr' : 'scalar' });
         }
       }
-      const cParams = (d.params ?? []).map((p) => `${axmTypeToC(p.typeText)} ${p.name}`).join(', ') || 'void';
-      lines.push(`static ${cRet} axm_${d.name}(${cParams}) {`);
-      for (const p of d.params ?? []) lines.push(`    (void)${p.name};`);
-      emitStmtsC(d.bodyStmts ?? [], cRet, localTypes, secrets, '    ');
-      if (cRet === 'void' && secrets.length > 0) {
-        emitZeroWipes(secrets, '    ');
+      const cParams = (d.params ?? []).map((p) => `${axmTypeToCWithStructs(p.typeText, structNames)} ${p.name}`).join(', ') || 'void';
+      fnLines.push(`static ${cRet} axm_${d.name}(${cParams}) {`);
+      for (const p of d.params ?? []) fnLines.push(`    (void)${p.name};`);
+      emitStmtsC(d.bodyStmts ?? [], cRet, localTypes, closureMap, secrets, deferStack, '    ');
+      if (cRet === 'void') {
+        if (deferStack.length > 0) emitDefersC(deferStack, cRet, localTypes, closureMap, secrets, '    ');
+        if (secrets.length > 0) emitZeroWipes(secrets, '    ');
       }
-      lines.push('}', '');
+      fnLines.push('}', '');
     } else if (d.kind === 'app') {
-      lines.push(`static int axm_${d.name.toLowerCase()}_init(void) {`);
-      lines.push(`    puts("Initialized AXM app blueprint: ${d.name}");`);
-      lines.push('    return 0;');
-      lines.push('}', '');
+      fnLines.push(`static int axm_${d.name.toLowerCase()}_init(void) {`);
+      fnLines.push(`    puts("Initialized AXM app blueprint: ${d.name}");`);
+      fnLines.push('    return 0;');
+      fnLines.push('}', '');
     }
   }
 
-  lines.push('int main(void) {');
+  const tailLines: string[] = ['int main(void) {'];
   const appDecl = ast.decls.find((d) => d.kind === 'app');
-  if (appDecl) lines.push(`    axm_${appDecl.name.toLowerCase()}_init();`);
+  if (appDecl) tailLines.push(`    axm_${appDecl.name.toLowerCase()}_init();`);
   const mainFn = ast.decls.find((d) => d.name === 'main' && d.kind === 'fn');
   if (mainFn) {
-    lines.push('    axm_main();');
+    tailLines.push('    axm_main();');
   } else {
-    lines.push(`    puts("AXM binary ready: ${ast.file}");`);
+    tailLines.push(`    puts("AXM binary ready: ${ast.file}");`);
   }
-  lines.push('    return 0;');
-  lines.push('}');
-  return lines.join('\n');
+  tailLines.push('    return 0;', '}');
+
+  const allLines = [...headerLines];
+  if (hoistedClosures.length > 0) {
+    allLines.push('/* Hoisted closure helpers */', ...hoistedClosures, '');
+  }
+  allLines.push(...fnLines, ...tailLines);
+
+  return { code: allLines.join('\n'), diagnostics };
+}
+
+export function emitC11(ast: AstModule, ir?: IrResult): string {
+  return emitC11WithDiagnostics(ast, ir).code;
+}
+
+function axmTypeToWgsl(t: string): string {
+  const clean = t.replace(/\s+/g, '');
+  if (clean === 'vec2') return 'vec2<f32>';
+  if (clean === 'vec3') return 'vec3<f32>';
+  if (clean === 'vec4') return 'vec4<f32>';
+  if (clean === 'mat4') return 'mat4x4<f32>';
+  if (clean === 'f32' || clean === 'f64' || clean === 'float') return 'f32';
+  if (clean === 'i32' || clean === 'i64' || clean === 'int') return 'i32';
+  if (clean === 'u32' || clean === 'u64' || clean === 'usize') return 'u32';
+  if (clean === 'bool') return 'bool';
+  return clean || 'f32';
 }
 
 export function emitWgsl(ast: AstModule): string {
@@ -668,13 +1259,30 @@ export function emitWgsl(ast: AstModule): string {
   const lines: string[] = ['// Generated by AXM GPU Backend (WGSL)', ''];
   for (const s of shaders) {
     const stage = (s.shaderStage ?? 'compute').replace(/['"]/g, '');
-    if (stage === 'compute') lines.push('@compute @workgroup_size(64)');
+    const isCompute = stage === 'compute';
+    if (isCompute) lines.push('@compute @workgroup_size(64)');
     else if (stage === 'vertex') lines.push('@vertex');
     else lines.push('@fragment');
-    lines.push(`fn ${s.name}(@builtin(global_invocation_id) gid: vec3<u32>) {`);
+
+    const paramsList: string[] = [];
+    if (isCompute) {
+      paramsList.push('@builtin(global_invocation_id) gid: vec3<u32>');
+    }
+    for (const p of s.params ?? []) {
+      paramsList.push(`${p.name}: ${axmTypeToWgsl(p.typeText)}`);
+    }
+
+    const retPart = s.returnType && s.returnType !== 'void' && s.returnType !== '()'
+      ? ` -> ${axmTypeToWgsl(s.returnType)}`
+      : '';
+    lines.push(`fn ${s.name}(${paramsList.join(', ')})${retPart} {`);
     for (const raw of s.bodyText.split('\n')) {
-      const clean = raw.replace(/#.*$/, '').trim();
+      let clean = raw.replace(/#.*$/, '').trim();
       if (!clean) continue;
+      clean = clean
+        .replace(/\bvec2\(/g, 'vec2<f32>(')
+        .replace(/\bvec3\(/g, 'vec3<f32>(')
+        .replace(/\bvec4\(/g, 'vec4<f32>(');
       lines.push(`    ${clean}${clean.endsWith(';') ? '' : ';'}`);
     }
     lines.push('}', '');
@@ -761,16 +1369,20 @@ function lowerHwBlockToSv(body: string, isSync: boolean): string[] {
       .replace(/0x([0-9a-fA-F_]+)/g, (_, hex: string) => `${hex.replace(/_/g, '').length * 4}'h${hex}`);
 
   const topFrame = () => stack[stack.length - 1];
-  const pushIndent = () => {
-    indent += '    ';
-  };
-  const popIndent = () => {
-    indent = indent.slice(0, Math.max(0, indent.length - 4));
-  };
+  const pushIndent = () => { indent += '    '; };
+  const popIndent = () => { indent = indent.slice(0, Math.max(0, indent.length - 4)); };
 
   for (const raw of lines) {
     const clean = raw.replace(/#.*$/, '').trim();
     if (!clean) continue;
+
+    // Inline ternary lowering: `lhs = if cond { a } else { b }` -> `lhs = (cond) ? a : b;`
+    const inlineIf = /^(\w+)\s*=\s*if\s+(.+?)\s*\{\s*(.+?)\s*\}\s*else\s*\{\s*(.+?)\s*\}\s*;?$/.exec(clean);
+    if (inlineIf) {
+      const assignOp = isSync ? '<=' : '=';
+      out.push(`${indent}${inlineIf[1]} ${assignOp} (${convertLiterals(inlineIf[2])}) ? ${convertLiterals(inlineIf[3])} : ${convertLiterals(inlineIf[4])};`);
+      continue;
+    }
 
     // match expr { ... } -> unique case (expr)
     const matchStart = /^(?:(\w+)\s*=\s*)?match\s+(.+?)\s*\{$/.exec(clean);
@@ -785,7 +1397,6 @@ function lowerHwBlockToSv(body: string, isSync: boolean): string[] {
       continue;
     }
 
-    // if / else if / else blocks
     const ifStart = /^if\s+(.+?)\s*\{$/.exec(clean);
     if (ifStart) {
       out.push(`${indent}if (${convertLiterals(ifStart[1])}) begin`);
@@ -810,15 +1421,10 @@ function lowerHwBlockToSv(body: string, isSync: boolean): string[] {
     if (clean === '}') {
       const closed = stack.pop();
       popIndent();
-      if (closed === 'case') {
-        out.push(`${indent}endcase`);
-      } else {
-        out.push(`${indent}end`);
-      }
+      out.push(`${indent}${closed === 'case' ? 'endcase' : 'end'}`);
       continue;
     }
 
-    // Case arm inside a match block: either braced (`0 => {`) or single-expression (`0b00 => a + b,`)
     if (topFrame() === 'case' && clean.includes('=>')) {
       const arrowIdx = clean.indexOf('=>');
       const pat = clean.slice(0, arrowIdx).trim();
@@ -841,7 +1447,6 @@ function lowerHwBlockToSv(body: string, isSync: boolean): string[] {
       continue;
     }
 
-    // Assignment line (preserve ==, !=, <=, >= while converting single = to <= in always_ff)
     let svLine = convertLiterals(clean);
     if (isSync) {
       svLine = svLine.replace(/(?<![=!<>])=(?![=>])/g, '<=');
@@ -849,7 +1454,6 @@ function lowerHwBlockToSv(body: string, isSync: boolean): string[] {
     out.push(`${indent}${svLine}${svLine.endsWith(';') ? '' : ';'}`);
   }
 
-  // Close any unclosed frames defensively
   while (stack.length > 0) {
     const closed = stack.pop();
     popIndent();
@@ -884,24 +1488,32 @@ export function formatAxm(source: string): string {
 }
 
 /**
- * Generates a self-contained reactive HTML5 + CSS custom properties + signal JS runtime
- * consuming parsed `theme`, `style`, `view` (`viewNodes`), and `app` blueprint declarations.
+ * Generates a self-contained reactive HTML5 + deduplicated CSS custom properties + live `{signal}`
+ * DOM bindings + compiled `on_click={ ... }` handlers from `view`, `theme`, `style`, and `app`.
  */
 export function emitWebBundleHtml(ast: AstModule): string {
   const appDecl = ast.decls.find((d) => d.kind === 'app' || d.kind === 'site');
-  const title = appDecl?.name ?? ast.file.replace('.axm', '');
   const themes = ast.decls.filter((d) => d.kind === 'theme');
   const styles = ast.decls.filter((d) => d.kind === 'style');
   const views = ast.decls.filter((d) => d.kind === 'view');
 
-  // CSS custom properties from theme blocks
-  const cssVars: string[] = ['--axm-bg: #121214;', '--axm-surface: #18181b;', '--axm-fg: #f0f0f2;', '--axm-accent: #e5a93c;'];
+  const fileBase = (ast.file.split('/').pop() ?? ast.file).replace(/\.axm$/i, '');
+  const title = appDecl?.name ?? views[0]?.name ?? fileBase;
+
+  // Deduplicated CSS custom properties map
+  const cssVarMap = new Map<string, string>([
+    ['--axm-bg', '#121214'],
+    ['--axm-surface', '#18181b'],
+    ['--axm-fg', '#f0f0f2'],
+    ['--axm-accent', '#e5a93c'],
+  ]);
   for (const th of themes) {
     for (const line of th.bodyText.split('\n')) {
       const m = /^\s*([\w-]+)\s*:\s*(.+)$/.exec(line.trim());
-      if (m) cssVars.push(`--axm-${m[1]}: ${m[2].trim()};`);
+      if (m) cssVarMap.set(`--axm-${m[1]}`, m[2].trim().replace(/;$/, ''));
     }
   }
+  const cssVars = Array.from(cssVarMap.entries()).map(([k, v]) => `${k}: ${v};`);
 
   // Scoped style rules
   const scopedCss: string[] = [];
@@ -915,25 +1527,84 @@ export function emitWebBundleHtml(ast: AstModule): string {
     if (props) scopedCss.push(`.axm-${st.name.toLowerCase()} { ${props} }`);
   }
 
-  // Reactive signals + view DOM elements
+  const stateNames = new Set<string>();
   const signalInits: string[] = [];
+  const bindingWires: string[] = [];
+  const clickWires: string[] = [];
   const viewHtml: string[] = [];
+  let btnIdx = 0;
+
+  const formatStateInitJs = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) return trimmed;
+    if (trimmed === 'true' || trimmed === 'false') return trimmed;
+    if (trimmed.startsWith('"') && trimmed.endsWith('"')) return JSON.stringify(trimmed.slice(1, -1));
+    return JSON.stringify(trimmed);
+  };
+
+  const renderInterpolatedHtml = (rawText: string): string => {
+    const parts = rawText.split(/(\{[a-zA-Z_]\w*\})/g);
+    return parts
+      .map((part) => {
+        const m = /^\{([a-zA-Z_]\w*)\}$/.exec(part);
+        if (m && stateNames.has(m[1])) {
+          return `<span data-axm-bind="${escapeHtml(m[1])}"></span>`;
+        }
+        return escapeHtml(part);
+      })
+      .join('');
+  };
+
+  const compileClickAction = (expr: string): string => {
+    const stmts = expr.split(/;\s*/).map((s) => s.trim()).filter(Boolean);
+    const out: string[] = [];
+    for (const st of stmts) {
+      const assignM = /^([a-zA-Z_]\w*)\s*=\s*(.+)$/.exec(st);
+      if (assignM && stateNames.has(assignM[1])) {
+        const target = assignM[1];
+        const rhs = assignM[2].replace(/\b([a-zA-Z_]\w*)\b/g, (id) => (stateNames.has(id) ? `${id}.get()` : id));
+        out.push(`${target}.set(${rhs});`);
+      } else {
+        out.push(`${st};`);
+      }
+    }
+    return out.join(' ');
+  };
+
+  // Collect all state names first so bindings work regardless of node order
+  for (const v of views) {
+    for (const n of v.viewNodes ?? []) {
+      if (n.kind === 'state' && n.name) {
+        stateNames.add(n.name);
+        signalInits.push(`  const ${n.name} = axmSignal(${formatStateInitJs(n.value ?? '0')});`);
+        bindingWires.push(
+          `  const _sync_${n.name} = (val) => document.querySelectorAll('[data-axm-bind="${n.name}"]').forEach((el) => { el.textContent = String(val); });`,
+          `  ${n.name}.sub(_sync_${n.name});`,
+          `  _sync_${n.name}(${n.name}.get());`
+        );
+      }
+    }
+  }
 
   for (const v of views) {
     const nodes = v.viewNodes ?? [];
     viewHtml.push(`<section class="axm-${escapeHtml(v.name.toLowerCase())} card">`);
     for (const n of nodes) {
-      if (n.kind === 'state' && n.name) {
-        signalInits.push(`  const ${n.name} = axmSignal(${JSON.stringify(n.value ?? '0')});`);
-      } else if (n.kind === 'heading') {
-        viewHtml.push(`  <h1>${escapeHtml(n.value ?? v.name)}</h1>`);
+      if (n.kind === 'heading') {
+        viewHtml.push(`  <h1>${renderInterpolatedHtml(n.value ?? v.name)}</h1>`);
       } else if (n.kind === 'text') {
-        viewHtml.push(`  <p>${escapeHtml(n.value ?? '')}</p>`);
+        viewHtml.push(`  <p>${renderInterpolatedHtml(n.value ?? '')}</p>`);
       } else if (n.kind === 'input') {
         viewHtml.push(`  <input class="field" placeholder="${escapeHtml(n.attrs.placeholder ?? n.name ?? 'Search...')}" />`);
       } else if (n.kind === 'button') {
+        const id = `axm-btn-${btnIdx++}`;
         const handler = n.attrs.on_click ?? '';
-        viewHtml.push(`  <button class="btn" data-action="${escapeHtml(handler)}">${escapeHtml(n.name ?? 'Action')}</button>`);
+        viewHtml.push(`  <button id="${id}" class="btn" data-action="${escapeHtml(handler)}">${escapeHtml(n.name ?? 'Action')}</button>`);
+        if (handler) {
+          clickWires.push(
+            `  document.getElementById(${JSON.stringify(id)})?.addEventListener('click', () => { ${compileClickAction(handler)} });`
+          );
+        }
       } else if (n.kind === 'list') {
         viewHtml.push(`  <div class="list-box">Bound list: ${escapeHtml(n.name ?? 'items')}</div>`);
       }
@@ -962,7 +1633,7 @@ export function emitWebBundleHtml(ast: AstModule): string {
     h1 { margin: 0 0 8px; font-size: 22px; }
     p { margin: 0 0 12px; color: #a1a1aa; font-size: 14px; }
     .field { width: 100%; box-sizing: border-box; background: var(--axm-bg); color: var(--axm-fg); border: 1px solid #32323a; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
-    .btn { background: var(--axm-accent); color: #121214; border: none; border-radius: 6px; padding: 8px 16px; font-weight: 600; cursor: pointer; }
+    .btn { background: var(--axm-accent); color: #121214; border: none; border-radius: 6px; padding: 8px 16px; font-weight: 600; cursor: pointer; margin-right: 8px; }
     .row { border-top: 1px solid #27272e; padding: 10px 0; font-size: 13px; display: flex; justify-content: space-between; }
     .list-box { border: 1px solid #27272e; border-radius: 6px; padding: 12px; font-size: 13px; color: #d4d4d8; }
     .tag { color: var(--axm-accent); font-family: monospace; }
@@ -982,11 +1653,8 @@ export function emitWebBundleHtml(ast: AstModule): string {
       };
     }
 ${signalInits.join('\n')}
-    document.querySelectorAll('[data-action]').forEach((el) => {
-      el.addEventListener('click', () => {
-        el.dataset.clicks = String(Number(el.dataset.clicks || '0') + 1);
-      });
-    });
+${bindingWires.join('\n')}
+${clickWires.join('\n')}
   </script>
 </body>
 </html>`;
@@ -1005,8 +1673,9 @@ function cTypeOrFallback(t: string): string {
   return t === 'void' ? 'int64_t' : t;
 }
 
-function axmTypeToC(t: string): string {
+function axmTypeToCWithStructs(t: string, structNames: Set<string>): string {
   const clean = t.replace(/\s+/g, '');
+  if (structNames.has(clean)) return clean;
   if (clean === 'u8' || clean === 'u1') return 'uint8_t';
   if (clean === 'u16') return 'uint16_t';
   if (clean === 'u32') return 'uint32_t';
@@ -1033,12 +1702,61 @@ export function emitInteropBridge(ast: AstModule): string {
   const out: string[] = ['// AXM Universal Interop Bridge (capability-gated ffi)'];
   for (const ex of externs) {
     const lang = ex.externLang ?? 'C';
+    const declFns = Array.from(ex.bodyText.matchAll(/\bfn\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*([\w<>]+))?/g)).map((m) => ({
+      name: m[1],
+      params: m[2].trim(),
+      ret: (m[3] ?? 'void').trim(),
+    }));
     out.push(`// Bridge target: ${lang}`);
-    if (lang === 'C') out.push(`extern "C" { ${ex.bodyText} }`);
-    else if (lang === 'py') out.push(`# Python C-API shim\ndef _axm_bind():\n    return "${ex.bodyText.replace(/"/g, "'")}"`);
-    else if (lang === 'js') out.push(`// ES Module shim\nexport const axmBridge = { /* ${ex.bodyText} */ };`);
-    else if (lang === 'rust') out.push(`// Rust #[no_mangle] extern "C" shim\n#[no_mangle]\n// ${ex.bodyText}`);
-    else if (lang === 'sv') out.push(`// SystemVerilog DPI-C import\n// ${ex.bodyText}`);
+    if (lang === 'C') {
+      out.push(`extern "C" { ${ex.bodyText} }`);
+    } else if (lang === 'py') {
+      out.push('# Python C-API shim');
+      out.push('import ctypes');
+      out.push('def _axm_load_lib(path="./libaxm.so"):');
+      out.push('    return ctypes.CDLL(path)');
+      for (const f of declFns) {
+        const argNames = f.params ? f.params.split(',').map((p) => p.split(':')[0].trim()).filter(Boolean) : [];
+        out.push(`def ${f.name}(${argNames.join(', ')}):`);
+        out.push(`    return _axm_load_lib().${f.name}(${argNames.join(', ')})`);
+      }
+      if (declFns.length === 0) {
+        out.push(`def _axm_bind():\n    return ${JSON.stringify(ex.bodyText)}`);
+      }
+    } else if (lang === 'js') {
+      out.push('// ES Module shim');
+      out.push('export function createAxmBridge(wasmExports = {}) {');
+      out.push('  return {');
+      for (const f of declFns) {
+        const argNames = f.params ? f.params.split(',').map((p) => p.split(':')[0].trim()).filter(Boolean) : [];
+        out.push(`    ${f.name}(${argNames.join(', ')}) { return wasmExports.${f.name}(${argNames.join(', ')}); },`);
+      }
+      out.push('  };');
+      out.push('}');
+    } else if (lang === 'rust') {
+      out.push('// Rust #[no_mangle] extern "C" shim');
+      out.push('extern "C" {');
+      for (const f of declFns) {
+        const rParams = f.params ? f.params.split(',').map((p) => p.trim()).join(', ') : '';
+        out.push(`    pub fn ${f.name}(${rParams})${f.ret !== 'void' ? ` -> ${f.ret}` : ''};`);
+      }
+      out.push('}');
+      for (const f of declFns) {
+        const argNames = f.params ? f.params.split(',').map((p) => p.split(':')[0].trim()).filter(Boolean) : [];
+        out.push('#[no_mangle]');
+        out.push(`pub extern "C" fn axm_wrap_${f.name}(${f.params})${f.ret !== 'void' ? ` -> ${f.ret}` : ''} { unsafe { ${f.name}(${argNames.join(', ')}) } }`);
+      }
+    } else if (lang === 'sv') {
+      out.push('// SystemVerilog DPI-C import');
+      for (const f of declFns) {
+        out.push(`import "DPI-C" function ${f.ret === 'void' ? 'void' : 'int'} ${f.name}();`);
+      }
+      if (declFns.length === 0) {
+        out.push(`// ${ex.bodyText}`);
+      }
+    }
   }
   return out.join('\n');
 }
+
+export { makeSpan };

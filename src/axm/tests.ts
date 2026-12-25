@@ -856,6 +856,145 @@ taint_tracking = true
     assert(once === twice, 'formatAxm must be idempotent');
   });
 
+  // v3.1.1 Regression Suite (28-Bug Fix Verification)
+  t('v3.1.1', 'parses actor, chan, async fn, defer, match, closures, structs, arrays cleanly', () => {
+    const src = `struct Point { x: i64, y: i64 }
+actor Worker {
+  state: i64
+}
+chan jobs: i64
+async fn fetch_it(x: i64) -> i64 {
+  return await x
+}
+fn main() -> i32 {
+  defer io.print("done")
+  let p = Point { x: 3, y: 4 }
+  let nums = [10, 20, 30, 40]
+  let add1 = |v| v + 1
+  let g = match p.x { 3 => 4, _ => 0 }
+  let mut s = 0
+  for i in 0..10 {
+    if i == 5 { break }
+    s = s + i
+  }
+  io.print("{g} {nums[0]} {add1(9)} {s}")
+  return 0
+}`;
+    const p = parseAxm(src, 'reg.axm');
+    assert(p.diagnostics.length === 0, `unexpected parse diagnostics: ${JSON.stringify(p.diagnostics)}`);
+    assert(p.ast.decls.some((d) => d.kind === 'actor' && d.name === 'Worker'), 'expected actor decl');
+    assert(p.ast.decls.some((d) => d.kind === 'chan' && d.name === 'jobs'), 'expected chan decl');
+    assert(p.ast.decls.some((d) => d.kind === 'fn' && d.isAsync), 'expected async fn');
+  });
+
+  t('v3.1.1', 'VM & C11 execute structs, field access, for..in+break, match, arrays, |>, ??, closures, defer', () => {
+    const src = `struct Point { x: i64, y: i64 }
+fn manhattan(a: i64, b: i64) -> i64 { return a + b }
+fn dbl(v: i64) -> i64 { return v * 2 }
+fn main() -> i32 {
+  let p = Point { x: 3, y: 4 }
+  let d = manhattan(p.x, p.y)
+  let mut sum = 0
+  for i in 0..10 {
+    if i == 5 { break }
+    sum = sum + i
+  }
+  let nums = [10, 20, 30, 40]
+  let asum = nums[0] + nums[3]
+  let gr = match 90 { 90 => 4, _ => 0 }
+  let pv = 5 |> dbl
+  let dv = none ?? 42
+  let add1 = |x| x + 1
+  let cr = add1(9)
+  let ok: bool = true
+  io.print("dist={d} sum={sum} asum={asum} gr={gr} pv={pv} dv={dv} cr={cr} ok={ok}")
+  return 0
+}`;
+    const out = compileAxm(src, noNetToml, 'all.axm');
+    assert(out.success, `expected success: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.vm.stdout[0] === 'dist=7 sum=10 asum=50 gr=4 pv=10 dv=42 cr=10 ok=true', `got vm stdout: ${out.vm.stdout[0]}`);
+    assert(out.c11.includes('Point p = { .x = 3, .y = 4 };'), 'expected C11 struct literal');
+    assert(out.c11.includes('axm_sha256_transform'), 'expected real FIPS 180-4 SHA-256 in C11');
+  });
+
+  t('v3.1.1', 'VM evaluates 2D numeric Tensor.matmul', () => {
+    const src = `fn main() -> i32 {
+  let a = [[1, 2], [3, 4]]
+  let b = [[5, 6], [7, 8]]
+  let c = Tensor.matmul(a, b)
+  io.print("{c}")
+  return 0
+}`;
+    const out = compileAxm(src, DEFAULT_AXM_TOML, 'mm.axm');
+    assert(out.vm.stdout[0] === '[[19, 22], [43, 50]]', `unexpected matmul: ${out.vm.stdout[0]}`);
+  });
+
+  t('v3.1.1', 'emits AXM-SEC-203 on SQL concat or interpolation', () => {
+    const srcConcat = 'api Bad {\n  GET "/u" => query { "SELECT * FROM users WHERE id = " + user_id }\n}';
+    const srcInterp = 'api Bad2 {\n  GET "/u" => query { SELECT * FROM users WHERE id = {user_id} }\n}';
+    assert(compileAxm(srcConcat, DEFAULT_AXM_TOML, 's1.axm').diagnostics.some((d) => d.code === 'AXM-SEC-203'), 'expected AXM-SEC-203 for +');
+    assert(compileAxm(srcInterp, DEFAULT_AXM_TOML, 's2.axm').diagnostics.some((d) => d.code === 'AXM-SEC-203'), 'expected AXM-SEC-203 for {expr}');
+  });
+
+  t('v3.1.1', 'AXM-SEC-202 detects Secret<T> on RHS of ==/!=', () => {
+    const src = 'fn cmp(stored: str, h: Secret<str>) -> bool uses crypto {\n  return stored == h\n}';
+    assert(compileAxm(src, noNetToml, 'ct.axm').diagnostics.some((d) => d.code === 'AXM-SEC-202'), 'expected AXM-SEC-202 on RHS');
+  });
+
+  t('v3.1.1', 'emits AXM-TYPE-101, AXM-ARITH-001, and AXM-RES-002', () => {
+    const undefOut = compileAxm('fn f() -> i64 { return ghost_var }', noNetToml, 'u.axm');
+    assert(undefOut.diagnostics.some((d) => d.code === 'AXM-TYPE-101'), 'expected AXM-TYPE-101');
+    const divOut = compileAxm('fn f(x: i64) -> i64 { return x / 0 }', noNetToml, 'd.axm');
+    assert(divOut.diagnostics.some((d) => d.code === 'AXM-ARITH-001'), 'expected AXM-ARITH-001');
+    const impOut = compileAxm('import "missing_mod.axm"', noNetToml, 'm.axm', { fileExists: () => false });
+    assert(impOut.diagnostics.some((d) => d.code === 'AXM-RES-002'), 'expected AXM-RES-002');
+  });
+
+  t('v3.1.1', 'emits AXM-GEN-001 when C11 cannot lower await', () => {
+    const out = compileAxm('async fn f(x: i64) -> i64 { return await x }', noNetToml, 'aw.axm');
+    assert(out.diagnostics.some((d) => d.code === 'AXM-GEN-001'), 'expected AXM-GEN-001');
+  });
+
+  t('v3.1.1', 'Web HTML dedups :root, uses typed signals, live {signal} bind, and compiled on_click', () => {
+    const src = `theme T {
+  bg: #0f172a
+  accent: #38bdf8
+}
+view Counter {
+  state count: i64 = 0
+  state active: bool = true
+  heading "Count: {count}"
+  text "Status: {active}"
+  button "Inc" on_click={ count = count + 1 }
+}`;
+    const html = emitWebBundleHtml(parseAxm(src, '/tmp/dir/counter.axm').ast);
+    assert(html.includes('<title>Counter</title>'), 'expected view name title fallback');
+    assert((html.match(/--axm-bg:/g) ?? []).length === 1, 'expected deduplicated --axm-bg');
+    assert(html.includes('axmSignal(0)') && html.includes('axmSignal(true)'), 'expected unquoted typed signals');
+    assert(html.includes('<span data-axm-bind="count"></span>'), 'expected live span bind');
+    assert(html.includes('count.sub(_sync_count)'), 'expected .sub DOM update');
+    assert(html.includes('count.set(count.get() + 1);'), 'expected compiled on_click');
+  });
+
+  t('v3.1.1', 'WGSL preserves params/types without global_invocation_id on @fragment', () => {
+    const src = '@shader(fragment)\nfn glow(uv: vec2, t: f32) -> vec4 {\n  return vec4(uv, t, 1.0)\n}';
+    const wgsl = emitWgsl(parseAxm(src).ast);
+    assert(!wgsl.includes('global_invocation_id'), 'fragment shader must not attach global_invocation_id');
+    assert(wgsl.includes('fn glow(uv: vec2<f32>, t: f32) -> vec4<f32>'), `unexpected WGSL sig: ${wgsl}`);
+  });
+
+  t('v3.1.1', 'SV lowers inline if/else to ternary inside comb block', () => {
+    const src = 'chip Alu8 {\n  in y: u8\n  out zero: u1\n  comb {\n    zero = if y == 0 { 1 } else { 0 }\n  }\n}';
+    const sv = emitSystemVerilog(parseAxm(src).ast);
+    assert(sv.includes('zero = (y == 0) ? 1 : 0;'), `expected ternary in SV: ${sv}`);
+  });
+
+  t('v3.1.1', 'emitInteropBridge emits runnable wrappers for py, js, rust', () => {
+    const p = parseAxm('extern "py" { fn add(a: i64, b: i64) -> i64 }\nextern "js" { fn mul(a: i64, b: i64) -> i64 }\nextern "rust" { fn sub(a: i64, b: i64) -> i64 }');
+    const b = emitInteropBridge(p.ast);
+    assert(b.includes('def add(a, b):') && b.includes('export function createAxmBridge') && b.includes('pub extern "C" fn axm_wrap_sub'), `expected runnable bridges: ${b}`);
+  });
+
   return cases.map((tc, idx) => {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {

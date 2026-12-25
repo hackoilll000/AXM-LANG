@@ -6,7 +6,9 @@
  */
 
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
+import readline from 'node:readline';
 import { compileAxm } from '../axm/compiler';
 import { formatAxm } from '../axm/codegen';
 import { formatDiagnosticsHuman, formatDiagnosticsJson, type Diagnostic } from '../axm/diagnostics';
@@ -86,6 +88,17 @@ function readSourceFile(filePath: string | undefined): { resolved: string; displ
   return { resolved, display: filePath, source: fs.readFileSync(resolved, 'utf8') };
 }
 
+function makeFileExistsChecker(sourceResolved: string): (candidate: string) => boolean {
+  const sourceDir = path.dirname(sourceResolved);
+  return (candidate: string) => {
+    if (path.isAbsolute(candidate)) return fs.existsSync(candidate);
+    if (fs.existsSync(path.resolve(sourceDir, candidate))) return true;
+    if (fs.existsSync(path.resolve(candidate))) return true;
+    if (fs.existsSync(path.resolve('std', candidate))) return true;
+    return false;
+  };
+}
+
 function emitError(format: OutputFormat, message: string, code = 2): never {
   if (format === 'json') {
     process.stdout.write(JSON.stringify({ ok: false, error: message }, null, 2) + '\n');
@@ -93,6 +106,7 @@ function emitError(format: OutputFormat, message: string, code = 2): never {
     process.stderr.write(`error: ${message}\n`);
   }
   process.exit(code);
+  throw new Error(message);
 }
 
 function serializeDiagnostics(diags: Diagnostic[]) {
@@ -110,6 +124,8 @@ function printUsage(): void {
       '  axm build <file.axm> --target=c11|web|sv|wgsl [--out=<file>] [--toml=axm.toml] [--format=json|human]',
       '  axm fmt <file.axm> [--write] [--format=json|human]',
       '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
+      '  axm repl',
+      '  axm dev <file.axm> [--port=3001] [--toml=axm.toml]',
       '  axm test [--format=json|human]',
       '',
     ].join('\n')
@@ -127,7 +143,7 @@ function main(): void {
           {
             ok: true,
             version: '3.1.0',
-            commands: ['check', 'run', 'build', 'fmt', 'sim', 'test'],
+            commands: ['check', 'run', 'build', 'fmt', 'sim', 'repl', 'dev', 'test'],
           },
           null,
           2
@@ -144,7 +160,9 @@ function main(): void {
       case 'check': {
         const file = readSourceFile(args.positionals[0]);
         const toml = loadToml(file.resolved, args.flags.toml);
-        const out = compileAxm(file.source, toml.content, file.display);
+        const out = compileAxm(file.source, toml.content, file.display, {
+          fileExists: makeFileExistsChecker(file.resolved),
+        });
         const errorCount = out.diagnostics.filter((d) => d.severity === 'error').length;
         const warnCount = out.diagnostics.filter((d) => d.severity === 'warning').length;
         const proofCount = out.diagnostics.filter((d) => d.severity === 'proof').length;
@@ -186,7 +204,9 @@ function main(): void {
       case 'run': {
         const file = readSourceFile(args.positionals[0]);
         const toml = loadToml(file.resolved, args.flags.toml);
-        const out = compileAxm(file.source, toml.content, file.display);
+        const out = compileAxm(file.source, toml.content, file.display, {
+          fileExists: makeFileExistsChecker(file.resolved),
+        });
         const ok = out.success && out.vm.haltedOk;
 
         if (format === 'json') {
@@ -228,7 +248,9 @@ function main(): void {
           emitError(format, `Unsupported build target '${rawTarget}'. Expected one of: c11, web, sv, wgsl.`);
         }
         const target = rawTarget as BuildTarget;
-        const out = compileAxm(file.source, toml.content, file.display);
+        const out = compileAxm(file.source, toml.content, file.display, {
+          fileExists: makeFileExistsChecker(file.resolved),
+        });
 
         const artifactMap: Record<BuildTarget, string> = {
           c11: out.c11,
@@ -370,6 +392,102 @@ function main(): void {
           }
         }
         process.exit(0);
+      }
+
+      case 'repl': {
+        const sessionDecls: string[] = [];
+        const sessionStmts: string[] = [];
+        const rl = readline.createInterface({
+          input: process.stdin,
+          output: process.stdout,
+          prompt: 'axm> ',
+        });
+        process.stdout.write('AXM v3.1 Interactive REPL — type :help or :quit\n');
+        rl.prompt();
+        rl.on('line', (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line) {
+            rl.prompt();
+            return;
+          }
+          if (line === ':quit' || line === ':exit') {
+            rl.close();
+            return;
+          }
+          if (line === ':help') {
+            process.stdout.write('Enter AXM statements (let x = 2 + 2), expressions (x * 10), declarations (fn f(a: i64) -> i64 { return a * 2 }), :clear, or :quit.\n');
+            rl.prompt();
+            return;
+          }
+          if (line === ':clear') {
+            sessionDecls.length = 0;
+            sessionStmts.length = 0;
+            process.stdout.write('Session cleared.\n');
+            rl.prompt();
+            return;
+          }
+
+          const isTopDecl = /^(pub\s+)?(fn|async\s+fn|struct|enum|type|const|chip|view|theme|style)\b/.test(line);
+          if (isTopDecl) {
+            sessionDecls.push(line);
+          }
+          const isStmt = /^(let|mut|return|if|while|for|defer)\b/.test(line) || /\bio\.print\s*\(/.test(line);
+          const src = isTopDecl
+            ? `${sessionDecls.join('\n')}\nfn main() -> i32 {\n${sessionStmts.join('\n')}\nreturn 0\n}`
+            : `${sessionDecls.join('\n')}\nfn main() -> i32 {\n${sessionStmts.join('\n')}\n${isStmt ? line : `io.print(${line})`}\nreturn 0\n}`;
+
+          const out = compileAxm(src, DEFAULT_AXM_TOML, '<repl>');
+          if (!out.success) {
+            process.stdout.write(formatDiagnosticsHuman(out.diagnostics, src) + '\n');
+          } else {
+            if (!isTopDecl && line.startsWith('let ')) sessionStmts.push(line);
+            const lines = out.vm.stdout.filter((l) => !l.startsWith('[axm-vm]'));
+            const last = lines[lines.length - 1];
+            if (last !== undefined) process.stdout.write(last + '\n');
+          }
+          rl.prompt();
+        });
+        rl.on('close', () => process.exit(0));
+        return;
+      }
+
+      case 'dev': {
+        const file = readSourceFile(args.positionals[0]);
+        const toml = loadToml(file.resolved, args.flags.toml);
+        const port = typeof args.flags.port === 'string' ? Number(args.flags.port) || 3001 : 3001;
+        let currentHtml = '';
+        let buildCount = 0;
+        const rebuild = () => {
+          const src = fs.readFileSync(file.resolved, 'utf8');
+          const out = compileAxm(src, toml.content, file.display, {
+            fileExists: makeFileExistsChecker(file.resolved),
+          });
+          buildCount++;
+          if (out.success) {
+            currentHtml = out.webHtml;
+            process.stdout.write(`[axm dev] build #${buildCount} OK (${out.compileMs.toFixed(2)}ms)\n`);
+          } else {
+            const errText = formatDiagnosticsHuman(out.diagnostics, src);
+            currentHtml = `<!doctype html><html><body style="background:#18181b;color:#f87171;font-family:monospace;padding:24px;white-space:pre-wrap;">${errText.replace(/</g, '&lt;')}</body></html>`;
+            process.stdout.write(`[axm dev] build #${buildCount} FAILED\n`);
+          }
+        };
+        rebuild();
+        fs.watch(file.resolved, { persistent: true }, () => {
+          try {
+            rebuild();
+          } catch (e) {
+            process.stderr.write(`[axm dev] watch error: ${e instanceof Error ? e.message : String(e)}\n`);
+          }
+        });
+        const server = http.createServer((_req, res) => {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(currentHtml);
+        });
+        server.listen(port, () => {
+          process.stdout.write(`[axm dev] Serving ${file.display} at http://localhost:${port} (watching for changes)\n`);
+        });
+        return;
       }
 
       case 'test': {
