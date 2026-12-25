@@ -1,0 +1,14 @@
+/// Cookbook 14 — Linear search over fixed array
+pub fn main() -> i32 {
+  let items = [4, 15, 23, 42, 8]
+  let target: i32 = 23
+  let mut found: i32 = -1
+  for i in 0..5 {
+    if items[i] == target {
+      found = i
+      break
+    }
+  }
+  io.print("idx={found}")
+  return 0
+}

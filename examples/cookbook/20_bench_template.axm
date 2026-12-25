@@ -1,0 +1,16 @@
+/// Cookbook 20 — CLI-ready benchmark kernel template
+@fast
+fn hash_mix_sum(n: i32) -> i64 {
+  require n > 0
+  let mut acc: i64 = 0
+  for i in 0..n {
+    acc = (acc + (i * 3 + 7)) % 1000000007
+  }
+  return acc
+}
+
+pub fn main() -> i32 {
+  let r = hash_mix_sum(10000)
+  io.print("mix={r}")
+  return 0
+}

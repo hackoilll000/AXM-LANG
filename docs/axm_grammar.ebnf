@@ -1,0 +1,176 @@
+(* AXM-LANG v4.1 Formal Grammar (EBNF)
+ * Matches live lexer (`src/axm/lexer.ts`) and parser (`src/axm/parser.ts`).
+ * Creator: AYUSH MONDAL (YT: TRB FIREOPS) · License: Apache-2.0
+ *)
+
+program        = { doc_comment | decl } EOF ;
+
+decl           = { attribute } [ "pub" ] [ "async" ]
+                 ( fn_decl
+                 | struct_decl
+                 | enum_decl
+                 | trait_decl
+                 | type_decl
+                 | const_decl
+                 | import_decl
+                 | extern_decl
+                 | actor_decl
+                 | chan_decl
+                 | app_decl
+                 | view_decl
+                 | theme_decl
+                 | style_decl
+                 | server_decl
+                 | api_decl
+                 | query_decl
+                 | chip_decl
+                 | circuit_decl ) ;
+
+attribute      = "@" ident [ "(" [ attr_args ] ")" ] ;
+attr_args      = expr { "," expr } ;
+
+import_decl    = "import" ( string_lit | module_path ) ;
+module_path    = ident { ( "." | "/" ) ident } ;
+
+const_decl     = "const" ident [ ":" type_expr ] "=" expr ;
+type_decl      = "type" ident "=" type_expr [ "where" expr ] ;
+
+struct_decl    = "struct" ident "{" { struct_field } "}" ;
+struct_field   = ident ":" type_expr [ "," ] ;
+
+enum_decl      = "enum" ident "{" { ident [ "(" type_expr ")" ] [ "," ] } "}" ;
+trait_decl     = "trait" ident "{" { fn_sig } "}" ;
+
+extern_decl    = "extern" string_lit "{" { fn_sig } "}" ;
+actor_decl     = "actor" ident "{" { struct_field } "}" ;
+chan_decl      = "chan" ident ":" type_expr ;
+
+fn_sig         = "fn" ident "(" [ param_list ] ")" [ "->" type_expr ] [ "uses" cap_list ] ;
+fn_decl        = fn_sig block ;
+param_list     = param { "," param } [ "," ] ;
+param          = ident ":" type_expr ;
+cap_list       = cap_name { "," cap_name } ;
+cap_name       = ident { "." ident } ;
+
+app_decl       = ( "app" | "site" ) ident "{" { blueprint_item } "}" ;
+blueprint_item = ( "vault" | "ui.auto" | "sync.p2p" | "crud" | "auth" ) [ ident ] block ;
+
+view_decl      = "view" ident "{" { view_stmt } "}" ;
+view_stmt      = "state" ident ":" type_expr "=" expr
+               | ( "heading" | "text" | "input" | "button" ) string_lit { view_attr }
+               | stmt ;
+view_attr      = ident "=" ( string_lit | "{" expr "}" ) ;
+
+theme_decl     = "theme" ident "{" { ident ":" ( color_lit | unit_lit | string_lit | number_lit ) } "}" ;
+style_decl     = "style" ident "{" { ident ":" ( color_lit | unit_lit | string_lit | number_lit ) } "}" ;
+
+server_decl    = "server" ident "{" { route_item } "}" ;
+api_decl       = "api" ident "{" { route_item } "}" ;
+route_item     = ( "GET" | "POST" | "PUT" | "DELETE" | "PATCH" ) string_lit "=>" ( query_block | expr ) ;
+query_decl     = "query" ident query_block ;
+query_block    = "query" "{" raw_sql "}" ;
+
+chip_decl      = ( "chip" | "circuit" ) ident "{" { hw_item } "}" ;
+circuit_decl   = chip_decl ;
+hw_item        = ( "in" | "out" | "inout" | "wire" | "reg" | "mem" ) ident ":" type_expr
+               | "clock" ident unit_lit
+               | "comb" block
+               | "sync" "(" ident "," ( "posedge" | "negedge" ) ")" block ;
+
+block          = "{" { stmt [ ";" ] } "}" ;
+
+stmt           = let_stmt
+               | if_stmt
+               | while_stmt
+               | for_stmt
+               | return_stmt
+               | defer_stmt
+               | contract_stmt
+               | "break"
+               | "continue"
+               | assign_stmt
+               | expr_stmt ;
+
+let_stmt       = "let" [ "mut" ] ident [ ":" type_expr ] [ "=" expr ] ;
+assign_stmt    = lvalue ( "=" | "+=" | "-=" | "*=" | "/=" ) expr ;
+lvalue         = ident { "." ident | "[" expr "]" } ;
+
+if_stmt        = "if" expr block [ "else" ( if_stmt | block ) ] ;
+while_stmt     = "while" expr block ;
+for_stmt       = ( "for" | "par_for" ) ident "in" expr block ;
+return_stmt    = "return" [ expr ] ;
+defer_stmt     = "defer" stmt ;
+contract_stmt  = ( "require" | "ensure" | "invariant" | "prove" ) expr ;
+expr_stmt      = expr ;
+
+expr           = pipe_expr ;
+pipe_expr      = coalesce_expr { "|>" coalesce_expr } ;
+coalesce_expr  = range_expr { "??" range_expr } ;
+range_expr     = logical_or [ ( ".." | "..=" ) logical_or ] ;
+logical_or     = logical_and { "||" logical_and } ;
+logical_and    = equality { "&&" equality } ;
+equality       = comparison { ( "==" | "!=" ) comparison } ;
+comparison     = bit_or { ( "<" | "<=" | ">" | ">=" ) bit_or } ;
+bit_or         = bit_xor { "|" bit_xor } ;
+bit_xor        = bit_and { "^" bit_and } ;
+bit_and        = shift { "&" shift } ;
+shift          = additive { ( "<<" | ">>" ) additive } ;
+additive       = multiplicative { ( "+" | "-" | "+%" | "-%" ) multiplicative } ;
+multiplicative = unary { ( "*" | "/" | "%" | "*%" ) unary } ;
+unary          = ( "-" | "!" | "~" | "await" ) unary | postfix ;
+
+postfix        = primary { call_suffix | index_suffix | member_suffix } ;
+call_suffix    = "(" [ expr { "," expr } [ "," ] ] ")" ;
+index_suffix   = "[" expr "]" ;
+member_suffix  = "." ident ;
+
+primary        = number_lit
+               | float_lit
+               | unit_lit
+               | color_lit
+               | string_lit
+               | raw_string_lit
+               | bytes_lit
+               | regex_lit
+               | "true" | "false" | "None" | "none"
+               | array_lit
+               | struct_lit
+               | closure_expr
+               | match_expr
+               | "(" expr ")"
+               | ident ;
+
+array_lit      = "[" [ expr { "," expr } [ "," ] ] "]" ;
+struct_lit     = ident "{" [ ident ":" expr { "," ident ":" expr } [ "," ] ] "}" ;
+closure_expr   = "|" [ param_name { "," param_name } ] "|" expr ;
+param_name     = ident [ ":" type_expr ] ;
+
+match_expr     = "match" expr "{" { match_arm [ "," ] } "}" ;
+match_arm      = ( "_" | expr ) "=>" expr ;
+
+type_expr      = [ "&" ] "[" type_expr [ ";" number_lit ] "]"
+               | "[]" type_expr
+               | "*" type_expr
+               | ( "Secret" | "Option" | "Result" | "Vec" | "Slice" | "Array" ) "<" type_expr ">"
+               | bit_type
+               | ident ;
+
+bit_type       = ( "u" | "i" ) digit { digit } ;   (* u1..u4096, i1..i4096 *)
+
+(* Lexical tokens *)
+doc_comment    = "///" { any_char_except_nl } ;
+line_comment   = "#" { any_char_except_nl } ;
+block_comment  = "##" { any_char } "##" ;
+ident          = ( letter | "_" ) { letter | digit | "_" } ;
+number_lit     = digit { digit | "_" } | "0x" hex_digit+ | "0b" ("0"|"1")+ ;
+float_lit      = digit+ "." digit+ ;
+unit_lit       = ( float_lit | number_lit )
+                 ( "GHz" | "MHz" | "kHz" | "Hz" | "dvh" | "dvw" | "svh"
+                 | "rem" | "vw" | "vh" | "px" | "em" | "fr" | "ch"
+                 | "ms" | "ns" | "us" | "ps" | "deg" | "rad"
+                 | "TB" | "GB" | "MB" | "KB" | "s" | "m" | "h" | "%" ) ;
+color_lit      = "#" hex_digit{3,8} ;
+string_lit     = '"' { char_or_interp } '"' ;
+raw_string_lit = 'r"' { any_char } '"' ;
+bytes_lit      = 'b"' { any_char } '"' ;
+regex_lit      = 're"' { any_char } '"' ;

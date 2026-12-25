@@ -12,7 +12,7 @@ import { compileAxm } from './compiler';
 import { formatAxm, emitInteropBridge, emitSystemVerilog, emitWgsl, emitC11, emitWebBundleHtml, runAxmVm } from './codegen';
 import { simulateAlu8, simulateChipAst, simulateRiscV } from './hwSim';
 import { AXM_EXAMPLES } from './examples';
-import { formatDiagnosticsJson } from './diagnostics';
+import { formatCheckJson, formatDiagnosticsHuman, formatDiagnosticsJson } from './diagnostics';
 
 export interface TestCaseResult {
   id: number;
@@ -1147,6 +1147,51 @@ fn dot(a: [f64], b: [f64], n: i32) -> f64 {
     assert(out.c11.includes('#include <stdlib.h>'), 'expected stdlib.h when alloc_f64 used');
     assert(out.c11.includes('axm_alloc_f64((size_t)(n))'), 'expected axm_alloc_f64 call');
     assert(out.c11.includes('free(a)'), 'expected free call');
+  });
+
+  // --- AXM v4.1 AI-DX, Diagnostics, Stdlib & Imports ---
+  t('v4.1 AI-DX', 'formatCheckJson emits deterministic schema with hint and suggested_fix', () => {
+    const out = compileAxm('fn f(s: Secret<str>) -> i32 {\n  io.print(s)\n  return 0\n}', noNetToml, 'leak.axm');
+    const json = JSON.parse(formatCheckJson('leak.axm', out.success, out.diagnostics));
+    assert(json.ok === false && json.file === 'leak.axm', 'expected ok:false and file');
+    const d = json.diagnostics.find((x: { code: string }) => x.code === 'AXM-SEC-201');
+    assert(Boolean(d && d.severity === 'error' && d.line === 2 && d.column >= 1 && d.hint && d.suggested_fix?.with === 'redact(s)'), `bad schema: ${JSON.stringify(d)}`);
+    const human = formatDiagnosticsHuman(out.diagnostics, 'fn f(s: Secret<str>) -> i32 {\n  io.print(s)\n  return 0\n}');
+    assert(human.includes('^') && human.includes('Hint:'), 'expected caret and Hint: line in human output');
+  });
+
+  t('v4.1 AI-DX', 'AXM-TYPE-101 provides Levenshtein suggestedFix for misspelled identifiers', () => {
+    const out = compileAxm('fn f() -> i32 {\n  let counter = 10\n  return countr\n}', noNetToml, 'typo.axm');
+    const d = out.diagnostics.find((x) => x.code === 'AXM-TYPE-101');
+    assert(Boolean(d && d.suggestedFix?.replace === 'countr' && d.suggestedFix?.with === 'counter'), `expected typo fix: ${JSON.stringify(d)}`);
+  });
+
+  t('v4.1 Stdlib', 'supports alloc_u8, str_* builtins, and strict tree-shaking', () => {
+    const plain = compileAxm('fn add(a: i32, b: i32) -> i32 { return a + b }', noNetToml, 'p.axm');
+    assert(!plain.c11.includes('axm_alloc_u8') && !plain.c11.includes('axm_str_len'), 'unused stdlib shims must be tree-shaken');
+
+    const strMod = compileAxm(
+      'fn main() -> i32 {\n  let n = str_len("axm")\n  let ok = str_starts_with("axm-lang", "axm") && str_ends_with("axm-lang", "lang") && str_eq("a", "a")\n  io.print("{n} {ok}")\n  return 0\n}',
+      noNetToml,
+      'str_t.axm'
+    );
+    assert(strMod.success && strMod.vm.stdout[0] === '3 true', `unexpected VM str output: ${strMod.vm.stdout[0]}`);
+    assert(strMod.c11.includes('axm_str_len') && strMod.c11.includes('axm_str_starts_with') && strMod.c11.includes('axm_str_ends_with') && strMod.c11.includes('axm_str_eq'), 'expected C11 str shims');
+
+    const u8Mod = compileAxm('fn f() -> i32 {\n  let b: [u8] = alloc_u8(4)\n  free_buf(b)\n  return 0\n}', noNetToml, 'u8.axm');
+    assert(u8Mod.success && u8Mod.c11.includes('axm_alloc_u8((size_t)(4))'), 'expected axm_alloc_u8 lowering');
+  });
+
+  t('v4.1 Imports', 'compileAxm resolves imported modules via readFile option without duplicate main', () => {
+    const files: Record<string, string> = {
+      'std/helper.axm': 'pub fn triple(x: i32) -> i32 { return x * 3 }\npub fn main() -> i32 { return 99 }',
+    };
+    const out = compileAxm('import "std/helper.axm"\npub fn main() -> i32 {\n  io.print("{triple(7)}")\n  return 0\n}', noNetToml, 'app.axm', {
+      fileExists: (p) => p in files,
+      readFile: (p) => files[p] ?? null,
+    });
+    assert(out.success, `expected import success: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('axm_triple'), 'expected imported triple function in C11');
   });
 
   return cases.map((tc, idx) => {

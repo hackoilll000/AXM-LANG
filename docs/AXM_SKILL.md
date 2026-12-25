@@ -1,8 +1,9 @@
-# AXM-LANG v4.0 Skill Guide (`docs/AXM_SKILL.md`)
+# AXM-LANG v4.1 Skill Guide (`docs/AXM_SKILL.md`)
 
 **Creator:** AYUSH MONDAL (`YT: TRB FIREOPS`) · **License:** Apache-2.0
 
-A concise operational skill for AI coding agents (Gemini, Claude, Codex) working in `.axm` projects.
+A concise operational skill for AI coding agents working in `.axm` projects.
+Read [`llms.txt`](../llms.txt) and [`docs/AXM_LLM_SPEC.md`](./AXM_LLM_SPEC.md) (grammar: [`docs/axm_grammar.ebnf`](./axm_grammar.ebnf)) first before writing `.axm` code.
 
 ## 1. Contract-First Authoring Order
 1. **Manifest (`axm.toml`)**: Enable only the minimum required capabilities (`crypto`, `fs.read`, `gpu`, etc.). Leave `net = false` and `allow_unsafe = false` unless explicitly required.
@@ -13,12 +14,12 @@ A concise operational skill for AI coding agents (Gemini, Claude, Codex) working
 ## 2. Iterative Verification Loop
 Run after every edit:
 ```bash
+npm run axm -- check <file.axm> --json
 npm run axm -- check <file.axm> --strict-proofs --format=json
 ```
 Parse:
-- `ok`: boolean gate
-- `proof_obligations[]`: named goals (`PO-001:div_nonzero@fn:L12`, etc.) with `status: "proven" | "unproven" | "refuted"`, `interval`, and `counterexample`
-- `diagnostics[]`: exact codes, spans, `security_trace[]`, and `auto_fix_patch`
+- `--json`: `{ ok, file, diagnostics: [{ code, severity, line, column, message, hint, suggested_fix? }] }`
+- `--format=json`: adds `proof_obligations[]`, `capabilities_used[]`, `tainted_bindings[]`, `ir_stats`, and `auto_fix_patch`.
 
 ## 3. Diagnostic Remediation Table (Fix Code — Never Weaken Contracts)
 | Code | Meaning | Correct Fix |

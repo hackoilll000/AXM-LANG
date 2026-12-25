@@ -1,0 +1,7 @@
+/// Cookbook 01 — Hello world and formatted output
+pub fn main() -> i32 {
+  let lang = "AXM"
+  let ver: i32 = 41
+  io.print("Hello, {lang}! v={ver}")
+  return 0
+}

@@ -1,0 +1,12 @@
+/// Cookbook 09 — std/math.axm and std/anim.axm interpolation
+import "std/math.axm"
+import "std/anim.axm"
+
+pub fn main() -> i32 {
+  let sq = square(6)
+  let mid: i64 = lerp(0.0, 100.0, 0.25)
+  let sm: i64 = smoothstep(0.0, 10.0, 5.0) * 100.0
+  let dp: i64 = vec2_dot(3.0, 4.0, 2.0, 1.0)
+  io.print("sq={sq} mid={mid} sm={sm} dp={dp}")
+  return 0
+}

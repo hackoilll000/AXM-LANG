@@ -1,0 +1,30 @@
+/// Cookbook 19 — Sieve of Eratosthenes counting primes up to N
+import "std/buf.axm"
+
+pub fn main() -> i32 {
+  let n: i32 = 100
+  let flags: [u8] = buf_alloc_u8(n + 1)
+  for i in 2..=n {
+    flags[i] = 1
+  }
+  let mut p: i32 = 2
+  while p * p <= n {
+    if flags[p] == 1 {
+      let mut m: i32 = p * p
+      while m <= n {
+        flags[m] = 0
+        m = m + p
+      }
+    }
+    p = p + 1
+  }
+  let mut count: i32 = 0
+  for i in 2..=n {
+    if flags[i] == 1 {
+      count = count + 1
+    }
+  }
+  io.print("primes_100={count}")
+  buf_free_u8(flags)
+  return 0
+}

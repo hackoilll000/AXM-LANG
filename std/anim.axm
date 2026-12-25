@@ -1,0 +1,30 @@
+/// AXM Standard Library — anim module (v4.1.0)
+/// High-speed, zero-dependency math & interpolation helpers for graphics/animation workloads.
+
+pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
+  if x < lo {
+    return lo
+  }
+  if x > hi {
+    return hi
+  }
+  return x
+}
+
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
+  return a + (b - a) * t
+}
+
+pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+  require edge1 != edge0
+  let t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+  return t * t * (3.0 - 2.0 * t)
+}
+
+pub fn vec2_dot(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+  return ax * bx + ay * by
+}
+
+pub fn vec3_dot(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> f64 {
+  return ax * bx + ay * by + az * bz
+}

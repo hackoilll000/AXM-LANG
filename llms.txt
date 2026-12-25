@@ -1,0 +1,28 @@
+# AXM-LANG v4.1 — LLM Quick Index
+> Zero-trust, omni-domain systems & hardware language compiling to C11/native, VM, Web HTML, WGSL, and SystemVerilog RTL. Creator: AYUSH MONDAL (YT: TRB FIREOPS). License: Apache-2.0.
+
+## Single Source of Truth (Read First)
+- [Language Spec (LLM Edition, <3.5k tokens)](docs/AXM_LLM_SPEC.md): Exact verified syntax, types, builtins, Supported vs. Not Yet Supported matrix, Top 15 AI Mistakes & 1-Line Fixes.
+- [Formal EBNF Grammar](docs/axm_grammar.ebnf): Exact grammar matching `src/axm/lexer.ts` and `src/axm/parser.ts`.
+- [Agent Workflow & Iron Rules](AGENTS.md): Contract-first rules and verification gates.
+- [Remediation Skill Guide](docs/AXM_SKILL.md): Diagnostic codes and code-first fixes.
+
+## Standard Library (`std/`)
+- [std/core.axm](std/core.axm): `identity_i64`, `unwrap_or_i64`, `clamp_i64`, `is_even`, `abs_i64`.
+- [std/math.axm](std/math.axm): `PI`, `TAU`, `square`, `cube`, `min_i64`, `max_i64`, `gcd`, `factorial`.
+- [std/str.axm](std/str.axm): `string_length`, `string_is_empty`, `string_eq`, `string_starts_with`, `string_ends_with`, `string_or_default`, `redact_label`.
+- [std/anim.axm](std/anim.axm): `clamp`, `lerp`, `smoothstep`, `vec2_dot`, `vec3_dot`.
+- [std/buf.axm](std/buf.axm): `buf_alloc_f64/f32/i32/u8`, `buf_sum_f64/i32`, `buf_free_f64/f32/i32/u8`.
+
+## Verified Cookbook & Examples
+- [20-Example Cookbook](examples/cookbook/README.md): Minimal tested `.axm` patterns (`01_`–`20_`), including negative `AXM-SEC-201` security test.
+- [Benchmarks](docs/BENCHMARKS.md): Reproducible AXM vs Pure C vs Rust numbers (`npm run axm -- bench`).
+
+## Fast CLI Loop
+- Scaffold: `npm run axm -- new <project_name>`
+- Verify JSON: `npm run axm -- check <file.axm> --json`
+- Strict proofs: `npm run axm -- check <file.axm> --strict-proofs --format=json`
+- Run (VM / native): `npm run axm -- run <file.axm>` or `--native`
+- Build native: `npm run axm -- build <file.axm> --target=native --release --out=<bin>`
+- Format check: `npm run axm -- fmt <file.axm> --check`
+- Full test gate: `npm run axm -- test`

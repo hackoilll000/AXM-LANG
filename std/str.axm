@@ -1,0 +1,33 @@
+/// AXM Standard Library — str module (v4.1.0)
+/// Zero-overhead, C11-compatible string length, equality, prefix/suffix, and formatting helpers.
+
+pub fn string_length(s: str) -> i64 {
+  return str_len(s)
+}
+
+pub fn string_is_empty(s: str) -> bool {
+  return str_len(s) == 0
+}
+
+pub fn string_eq(a: str, b: str) -> bool {
+  return str_eq(a, b)
+}
+
+pub fn string_starts_with(s: str, prefix: str) -> bool {
+  return str_starts_with(s, prefix)
+}
+
+pub fn string_ends_with(s: str, suffix: str) -> bool {
+  return str_ends_with(s, suffix)
+}
+
+pub fn string_or_default(s: str, fallback: str) -> str {
+  if str_len(s) == 0 {
+    return fallback
+  }
+  return s
+}
+
+pub fn redact_label(s: str) -> str {
+  return redact(s)
+}

@@ -43,12 +43,18 @@ export interface ProofObligation {
   hint?: string;
 }
 
+export interface SuggestedFix {
+  replace: string;
+  with: string;
+}
+
 export interface Diagnostic {
   code: string;
   severity: Severity;
   span: Span;
   message: string;
   hint?: string;
+  suggestedFix?: SuggestedFix;
   securityTrace?: string[];
   autoFixPatch?: AutoFixPatch;
 }
@@ -89,19 +95,21 @@ export function formatDiagnosticsHuman(diagnostics: Diagnostic[], source: string
       parts.push(`${blank} | ${' '.repeat(colIdx)}${'^'.repeat(caretLen)}`);
     }
 
+    if (d.hint) {
+      parts.push(`  Hint: ${d.hint}`);
+    }
+
+    if (d.suggestedFix) {
+      parts.push(`  Suggested fix: replace \`${d.suggestedFix.replace}\` with \`${d.suggestedFix.with}\``);
+    } else if (d.autoFixPatch) {
+      parts.push(`  Fix: ${d.autoFixPatch.description} -> ${d.autoFixPatch.replacement}`);
+    }
+
     if (d.securityTrace && d.securityTrace.length > 0) {
-      parts.push('  security trace:');
+      parts.push('  Security trace:');
       for (const step of d.securityTrace) {
         parts.push(`    - ${step}`);
       }
-    }
-
-    if (d.hint) {
-      parts.push(`  hint: ${d.hint}`);
-    }
-
-    if (d.autoFixPatch) {
-      parts.push(`  fix: ${d.autoFixPatch.description} -> ${d.autoFixPatch.replacement}`);
     }
 
     parts.push('');
@@ -121,6 +129,7 @@ export function formatDiagnosticsJson(diagnostics: Diagnostic[]): string {
       span: d.span,
       message: d.message,
       ...(d.hint ? { hint: d.hint } : {}),
+      ...(d.suggestedFix ? { suggested_fix: d.suggestedFix } : {}),
       security_trace: d.securityTrace ?? [],
       ...(d.autoFixPatch
         ? {
@@ -135,4 +144,56 @@ export function formatDiagnosticsJson(diagnostics: Diagnostic[]): string {
     null,
     2
   );
+}
+
+export interface CheckJsonOutput {
+  ok: boolean;
+  file: string;
+  diagnostics: Array<{
+    code: string;
+    severity: 'error' | 'warning';
+    line: number;
+    column: number;
+    message: string;
+    hint: string;
+    suggested_fix?: SuggestedFix;
+  }>;
+}
+
+const DEFAULT_HINT_BY_PREFIX: Array<[string, string]> = [
+  ['AXM-PAR-', 'Check matching delimiters (`{ }`, `( )`, `[ ]`), keyword order, and statement syntax.'],
+  ['AXM-TYPE-', 'Ensure every identifier is declared with `let` or passed as a typed function parameter.'],
+  ['AXM-ARITH-', 'Ensure divisors are non-zero or add a `require divisor != 0` precondition before dividing.'],
+  ['AXM-PROOF-', 'Satisfy the contract or bound in the implementation; never weaken `require`/`ensure`/`invariant`.'],
+  ['AXM-SEC-201', 'Sanitize `Secret<T>` values with `sha256(...)`, `encrypt(...)`, `redact(...)`, or `ct_eq(...)` before output.'],
+  ['AXM-SEC-202', 'Replace `==` or `!=` on `Secret<T>` with constant-time `ct_eq(a, b)`.'],
+  ['AXM-SEC-203', 'Use bound SQL parameters (`:param`) inside `query { ... }` instead of `+` or `{expr}`.'],
+  ['AXM-CAP-', 'Grant the minimum required capability in `axm.toml` `[capabilities]` or remove the call.'],
+  ['AXM-RES-', 'Verify the imported module path exists and does not form a circular import.'],
+];
+
+export function defaultHintForCode(code: string): string {
+  for (const [prefix, hint] of DEFAULT_HINT_BY_PREFIX) {
+    if (code.startsWith(prefix)) return hint;
+  }
+  return 'Inspect the highlighted source location and fix the reported issue.';
+}
+
+export function formatCheckJson(file: string, ok: boolean, diagnostics: Diagnostic[]): string {
+  const payload: CheckJsonOutput = {
+    ok,
+    file,
+    diagnostics: diagnostics
+      .filter((d): d is Diagnostic & { severity: 'error' | 'warning' } => d.severity === 'error' || d.severity === 'warning')
+      .map((d) => ({
+        code: d.code,
+        severity: d.severity,
+        line: d.span.line,
+        column: d.span.column,
+        message: d.message,
+        hint: d.hint ?? defaultHintForCode(d.code),
+        ...(d.suggestedFix ? { suggested_fix: d.suggestedFix } : {}),
+      })),
+  };
+  return JSON.stringify(payload, null, 2);
 }

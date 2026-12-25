@@ -1,0 +1,29 @@
+/// Cookbook 05 — @fast array traversal and dot product
+@fast
+fn dot_product(a: [f64], b: [f64], n: i32) -> f64 {
+  require n > 0
+  let mut acc: f64 = 0.0
+  for i in 0..n {
+    acc = acc + a[i] * b[i]
+  }
+  return acc
+}
+
+pub fn main() -> i32 {
+  let n: i32 = 4
+  let a: [f64] = alloc_f64(n)
+  let b: [f64] = alloc_f64(n)
+  a[0] = 1.0
+  a[1] = 2.0
+  a[2] = 3.0
+  a[3] = 4.0
+  b[0] = 10.0
+  b[1] = 20.0
+  b[2] = 30.0
+  b[3] = 40.0
+  let r: i64 = dot_product(a, b, n)
+  io.print("dot={r}")
+  free_buf(a)
+  free_buf(b)
+  return 0
+}

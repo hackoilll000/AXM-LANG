@@ -1,0 +1,32 @@
+/// Cookbook 15 — Insertion sort over heap i32 buffer
+import "std/buf.axm"
+
+@fast
+fn insertion_sort(a: [i32], n: i32) {
+  require n > 0
+  for i in 1..n {
+    let key: i32 = a[i]
+    let mut j: i32 = i - 1
+    while j >= 0 && a[j] > key {
+      a[j + 1] = a[j]
+      j = j - 1
+    }
+    a[j + 1] = key
+  }
+}
+
+pub fn main() -> i32 {
+  let n: i32 = 5
+  let a: [i32] = buf_alloc_i32(n)
+  a[0] = 42
+  a[1] = 7
+  a[2] = 19
+  a[3] = 3
+  a[4] = 25
+  insertion_sort(a, n)
+  let first = a[0]
+  let last = a[4]
+  io.print("min={first} max={last}")
+  buf_free_i32(a)
+  return 0
+}

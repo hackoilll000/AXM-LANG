@@ -148,6 +148,10 @@ export function runAxmVm(ast: AstModule): VmRunResult {
     if (name === 'sqrt') return { handled: true, value: Math.sqrt(Number(args[0] ?? 0)) };
     if (name === 'floor') return { handled: true, value: Math.floor(Number(args[0] ?? 0)) };
     if (name === 'ceil') return { handled: true, value: Math.ceil(Number(args[0] ?? 0)) };
+    if (name === 'str_len') return { handled: true, value: formatVmValue(args[0] ?? '').length };
+    if (name === 'str_eq') return { handled: true, value: formatVmValue(args[0] ?? '') === formatVmValue(args[1] ?? '') };
+    if (name === 'str_starts_with') return { handled: true, value: formatVmValue(args[0] ?? '').startsWith(formatVmValue(args[1] ?? '')) };
+    if (name === 'str_ends_with') return { handled: true, value: formatVmValue(args[0] ?? '').endsWith(formatVmValue(args[1] ?? '')) };
     if (name === 'matmul') {
       const a = args[0];
       const b = args[1];
@@ -746,7 +750,14 @@ export function emitC11WithDiagnostics(
       if (name === 'alloc_f64') return 'double *';
       if (name === 'alloc_f32') return 'float *';
       if (name === 'alloc_i32') return 'int32_t *';
-      if (name === 'ct_eq') return 'axm_bool';
+      if (name === 'alloc_u8') return 'uint8_t *';
+      if (name === 'str_len' || name === 'len') return 'int64_t';
+      if (name === 'str_eq' || name === 'str_starts_with' || name === 'str_ends_with' || name === 'ct_eq') return 'axm_bool';
+      if (name === 'sqrt' || name === 'floor' || name === 'ceil') return 'double';
+      if (name === 'abs' || name === 'min' || name === 'max') {
+        const arg0 = expr.args[0] ? inferExprCType(expr.args[0], localTypes, closureMap) : 'int64_t';
+        return arg0 === 'double' || arg0 === 'float' ? arg0 : 'int64_t';
+      }
       if (fnReturnTypes.has(name)) {
         const ret = fnReturnTypes.get(name)!;
         const origDecl = ast.decls.find((d) => d.kind === 'fn' && d.name === name);
@@ -935,8 +946,56 @@ export function emitC11WithDiagnostics(
           if (fn === 'alloc_i32') {
             return `axm_alloc_i32((size_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
           }
+          if (fn === 'alloc_u8') {
+            return `axm_alloc_u8((size_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          }
           if (fn === 'free_buf') {
             return `free(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          }
+          if (fn === 'str_len' || fn === 'len') {
+            return `axm_str_len(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          }
+          if (fn === 'str_eq') {
+            return `axm_str_eq(${expr.args.map((a) => renderExprC(a, localTypes, closureMap, preStmts, indent)).join(', ')})`;
+          }
+          if (fn === 'str_starts_with') {
+            return `axm_str_starts_with(${expr.args.map((a) => renderExprC(a, localTypes, closureMap, preStmts, indent)).join(', ')})`;
+          }
+          if (fn === 'str_ends_with') {
+            return `axm_str_ends_with(${expr.args.map((a) => renderExprC(a, localTypes, closureMap, preStmts, indent)).join(', ')})`;
+          }
+          if (fn === 'abs') {
+            const a0 = expr.args[0];
+            const t0 = a0 ? inferExprCType(a0, localTypes, closureMap) : 'int64_t';
+            const r0 = a0 ? renderExprC(a0, localTypes, closureMap, preStmts, indent) : '0';
+            return t0 === 'double' || t0 === 'float' ? `axm_rt_abs_f64((double)(${r0}))` : `axm_rt_abs_i64((int64_t)(${r0}))`;
+          }
+          if (fn === 'min' && expr.args.length === 2) {
+            const r0 = renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent);
+            const r1 = renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent);
+            const t0 = inferExprCType(expr.args[0], localTypes, closureMap);
+            const t1 = inferExprCType(expr.args[1], localTypes, closureMap);
+            return t0 === 'double' || t1 === 'double' || t0 === 'float' || t1 === 'float'
+              ? `axm_rt_min_f64((double)(${r0}), (double)(${r1}))`
+              : `axm_rt_min_i64((int64_t)(${r0}), (int64_t)(${r1}))`;
+          }
+          if (fn === 'max' && expr.args.length === 2) {
+            const r0 = renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent);
+            const r1 = renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent);
+            const t0 = inferExprCType(expr.args[0], localTypes, closureMap);
+            const t1 = inferExprCType(expr.args[1], localTypes, closureMap);
+            return t0 === 'double' || t1 === 'double' || t0 === 'float' || t1 === 'float'
+              ? `axm_rt_max_f64((double)(${r0}), (double)(${r1}))`
+              : `axm_rt_max_i64((int64_t)(${r0}), (int64_t)(${r1}))`;
+          }
+          if (fn === 'sqrt') {
+            return `sqrt((double)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          }
+          if (fn === 'floor') {
+            return `floor((double)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          }
+          if (fn === 'ceil') {
+            return `ceil((double)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
           }
           const secretFlags = fnSecretParams.get(fn) ?? [];
           const renderedArgs = expr.args.map((a, idx) => {
@@ -1260,13 +1319,17 @@ export function emitC11WithDiagnostics(
   const uses = (sym: string): boolean => bodyBlob.includes(sym);
 
   const needSha256 = uses('axm_sha256_hex') || uses('axm_blake3') || uses('axm_encrypt');
-  const needAlloc = uses('axm_alloc_f64') || uses('axm_alloc_f32') || uses('axm_alloc_i32') || uses('free(');
+  const needAlloc = uses('axm_alloc_f64') || uses('axm_alloc_f32') || uses('axm_alloc_i32') || uses('axm_alloc_u8') || uses('free(');
+  const needMath = uses('sqrt(') || uses('floor(') || uses('ceil(');
   const needAssume = uses('AXM_ASSUME(');
   const needNone = uses('AXM_NONE') || uses('axm_coalesce_i64');
 
   const shimLines: string[] = [];
   if (needAlloc) {
     headerLines.push('#include <stdlib.h>');
+  }
+  if (needMath) {
+    headerLines.push('#include <math.h>');
   }
   if (needNone) {
     headerLines.push('#include <limits.h>');
@@ -1408,6 +1471,53 @@ export function emitC11WithDiagnostics(
   }
   if (uses('axm_alloc_i32')) {
     shimLines.push('static inline int32_t *axm_alloc_i32(size_t n) { return (int32_t *)calloc(n, sizeof(int32_t)); }', '');
+  }
+  if (uses('axm_alloc_u8')) {
+    shimLines.push('static inline uint8_t *axm_alloc_u8(size_t n) { return (uint8_t *)calloc(n, sizeof(uint8_t)); }', '');
+  }
+  if (uses('axm_str_len')) {
+    shimLines.push('static inline int64_t axm_str_len(const char *s) { return s ? (int64_t)strlen(s) : 0; }', '');
+  }
+  if (uses('axm_str_eq')) {
+    shimLines.push('static inline int axm_str_eq(const char *a, const char *b) { return (a && b) ? (strcmp(a, b) == 0) : (a == b); }', '');
+  }
+  if (uses('axm_str_starts_with')) {
+    shimLines.push(
+      'static inline int axm_str_starts_with(const char *s, const char *prefix) {',
+      '    if (!s || !prefix) return 0;',
+      '    size_t lp = strlen(prefix);',
+      '    return strncmp(s, prefix, lp) == 0;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_str_ends_with')) {
+    shimLines.push(
+      'static inline int axm_str_ends_with(const char *s, const char *suffix) {',
+      '    if (!s || !suffix) return 0;',
+      '    size_t ls = strlen(s), lf = strlen(suffix);',
+      '    return ls >= lf && strcmp(s + (ls - lf), suffix) == 0;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_rt_abs_i64')) {
+    shimLines.push('static inline int64_t axm_rt_abs_i64(int64_t x) { return x < 0 ? -x : x; }', '');
+  }
+  if (uses('axm_rt_abs_f64')) {
+    shimLines.push('static inline double axm_rt_abs_f64(double x) { return x < 0.0 ? -x : x; }', '');
+  }
+  if (uses('axm_rt_min_i64')) {
+    shimLines.push('static inline int64_t axm_rt_min_i64(int64_t a, int64_t b) { return a < b ? a : b; }', '');
+  }
+  if (uses('axm_rt_min_f64')) {
+    shimLines.push('static inline double axm_rt_min_f64(double a, double b) { return a < b ? a : b; }', '');
+  }
+  if (uses('axm_rt_max_i64')) {
+    shimLines.push('static inline int64_t axm_rt_max_i64(int64_t a, int64_t b) { return a > b ? a : b; }', '');
+  }
+  if (uses('axm_rt_max_f64')) {
+    shimLines.push('static inline double axm_rt_max_f64(double a, double b) { return a > b ? a : b; }', '');
   }
 
   const allLines = [...headerLines, '', ...shimLines, ...structDeclLines, ...fwdDeclLines];

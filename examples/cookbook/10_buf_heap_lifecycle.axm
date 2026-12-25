@@ -1,0 +1,14 @@
+/// Cookbook 10 — std/buf.axm heap buffer lifecycle (allocate, process, free)
+import "std/buf.axm"
+
+pub fn main() -> i32 {
+  let n: i32 = 5
+  let buf: [i32] = buf_alloc_i32(n)
+  for i in 0..n {
+    buf[i] = (i + 1) * 10
+  }
+  let total = buf_sum_i32(buf, n)
+  io.print("sum={total}")
+  buf_free_i32(buf)
+  return 0
+}

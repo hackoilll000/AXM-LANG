@@ -1,0 +1,16 @@
+/// Cookbook 12 — Vector transform with structs
+struct Vec2 {
+  x: f64,
+  y: f64,
+}
+
+fn scale_sum(v: Vec2, s: f64) -> f64 {
+  return v.x * s + v.y * s
+}
+
+pub fn main() -> i32 {
+  let v = Vec2 { x: 3.0, y: 4.0 }
+  let r: i64 = scale_sum(v, 2.0)
+  io.print("scaled={r}")
+  return 0
+}

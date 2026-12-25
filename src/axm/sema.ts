@@ -246,7 +246,11 @@ export function analyzeSemantics(
                 `sink: ${sink.name} at line ${lc.line}, argument #${argIdx + 1}: ${argExpr}`,
                 'this argument is not wrapped in an approved sanitizer (encrypt/seal/hash/blake3/sha3/redact/mask)',
               ],
-              hint: `Wrap '${leakedRef}' with encrypt(${leakedRef}, ML_KEM_1024) or redact(${leakedRef}) before output.`,
+              hint: `Wrap '${leakedRef}' with encrypt(${leakedRef}, "ML_KEM_1024"), sha256(${leakedRef}), or redact(${leakedRef}) before output.`,
+              suggestedFix: {
+                replace: argExpr,
+                with: `redact(${argExpr})`,
+              },
               autoFixPatch: {
                 description: `Sanitize argument #${argIdx + 1} with redact()`,
                 replacement: callText.replace(argExpr, `redact(${argExpr})`),
@@ -267,12 +271,21 @@ export function analyzeSemantics(
       if (cm) {
         const op = cm[1] ?? cm[2];
         const lc = offsetToLineCol(source, cm.index);
+        const matchText = cm[0].trim();
+        const parts = matchText.split(op);
+        const lhsExpr = (parts[0] ?? tb).trim();
+        const rhsExpr = (parts[1] ?? 'other').trim();
+        const ctReplacement = op === '!=' ? `!ct_eq(${lhsExpr}, ${rhsExpr})` : `ct_eq(${lhsExpr}, ${rhsExpr})`;
         diagnostics.push({
           code: 'AXM-SEC-202',
           severity: 'warning',
           span: makeSpan(ast.file, lc.line, lc.col, cm.index, cm[0].length),
           message: `Timing side-channel risk: Secret '${tb}' compared using '${op}' instead of constant-time ct_eq().`,
-          hint: `Replace with std.crypto.ct_eq(${tb}, other) for constant-time comparison.`,
+          hint: `Replace with \`${ctReplacement}\` for constant-time comparison.`,
+          suggestedFix: {
+            replace: matchText,
+            with: ctReplacement,
+          },
         });
       }
     }
@@ -620,12 +633,16 @@ export function analyzeSemantics(
           ) {
             return;
           }
+          const suggestion = findClosestSymbol(name, scope, globalSymbols);
           diagnostics.push({
             code: 'AXM-TYPE-101',
             severity: 'error',
             span: expr.span,
             message: `Undefined identifier '${name}' in function '${fnName}'.`,
-            hint: `Declare '${name}' with 'let ${name} = ...' or pass it as a parameter.`,
+            hint: suggestion
+              ? `Did you mean '${suggestion}'? Or declare '${name}' with 'let ${name} = ...'.`
+              : `Declare '${name}' with 'let ${name} = ...' or pass it as a parameter.`,
+            ...(suggestion ? { suggestedFix: { replace: name, with: suggestion } } : {}),
           });
           return;
         }
@@ -678,7 +695,11 @@ export function analyzeSemantics(
                 severity: 'error',
                 span: expr.right.span,
                 message: `Compile-time ${expr.op === '/' ? 'division' : 'modulo'} by zero detected in '${fnName}'.`,
-                hint: 'Ensure the divisor is non-zero or guard it with `if divisor != 0`.',
+                hint: 'Ensure the divisor is non-zero or guard it with `require divisor != 0` / `if divisor != 0`.',
+                suggestedFix: {
+                  replace: `${expr.op} 0`,
+                  with: `${expr.op} 1`,
+                },
               });
             }
           }
@@ -772,8 +793,43 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'fetch', 'socket', 'read_file', 'write_file', 'spawn_process', 'mmio_read', 'mmio_write',
   'mic_capture', 'camera', 'gps', 'bluetooth', 'usb', 'nfc', 'query', 'gid', 'entity', 'render_text',
   'set_brightness', 'battery_level', 'assert', 'panic', 'format', 'parse_int', 'parse_float', 'str', 'i32', 'i64', 'u32', 'u64', 'f32', 'f64',
-  'alloc_f64', 'alloc_f32', 'alloc_i32', 'free_buf',
+  'alloc_f64', 'alloc_f32', 'alloc_i32', 'alloc_u8', 'free_buf',
+  'str_len', 'str_eq', 'str_starts_with', 'str_ends_with',
 ]);
+
+function findClosestSymbol(target: string, scope: Set<string>, globals: Set<string>): string | null {
+  if (target.length < 2) return null;
+  const maxDist = target.length <= 4 ? 1 : 2;
+  let best: string | null = null;
+  let bestDist = maxDist + 1;
+  const check = (cand: string) => {
+    if (cand === target || Math.abs(cand.length - target.length) > maxDist) return;
+    const d = levenshtein(target, cand);
+    if (d < bestDist) {
+      bestDist = d;
+      best = cand;
+    }
+  };
+  for (const s of scope) check(s);
+  for (const g of globals) check(g);
+  return best;
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
 
 function exprToSimpleArith(expr: Expr): string | null {
   if (expr.kind === 'number') return String(expr.value);

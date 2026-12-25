@@ -1,0 +1,15 @@
+/// Cookbook 18 — Financial compound interest calculator (integer cents)
+fn compound_cents(principal: i64, rate_pct: i64, years: i32) -> i64 {
+  require years >= 0
+  let mut bal: i64 = principal
+  for i in 0..years {
+    bal = bal + (bal * rate_pct) / 100
+  }
+  return bal
+}
+
+pub fn main() -> i32 {
+  let final_bal = compound_cents(100000, 10, 3)
+  io.print("balance_cents={final_bal}")
+  return 0
+}

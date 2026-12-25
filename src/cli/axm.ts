@@ -13,11 +13,12 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { compileAxm } from '../axm/compiler';
 import { formatAxm } from '../axm/codegen';
-import { formatDiagnosticsHuman, formatDiagnosticsJson, type Diagnostic } from '../axm/diagnostics';
+import { formatCheckJson, formatDiagnosticsHuman, formatDiagnosticsJson, type Diagnostic } from '../axm/diagnostics';
 import { DEFAULT_AXM_TOML } from '../axm/manifest';
 import { parseAxm } from '../axm/parser';
 import { simulateAlu8, simulateChipAst, simulateRiscV } from '../axm/hwSim';
 import { runAllAxmTests } from '../axm/tests';
+import { runEcosystemChecks } from './ecosystem_checks';
 
 type OutputFormat = 'human' | 'json';
 type BuildTarget = 'c11' | 'native' | 'web' | 'sv' | 'wgsl';
@@ -113,6 +114,26 @@ function makeFileExistsChecker(sourceResolved: string): (candidate: string) => b
   };
 }
 
+function makeFileReader(sourceResolved: string): (candidate: string) => string | null {
+  const sourceDir = path.dirname(sourceResolved);
+  return (candidate: string) => {
+    const tries = path.isAbsolute(candidate)
+      ? [candidate]
+      : [
+          path.resolve(sourceDir, candidate),
+          path.resolve(candidate),
+          path.resolve('std', candidate),
+          path.resolve('std', path.basename(candidate)),
+        ];
+    for (const p of tries) {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+        return fs.readFileSync(p, 'utf8');
+      }
+    }
+    return null;
+  };
+}
+
 function emitError(format: OutputFormat, message: string, code = 2): never {
   if (format === 'json') {
     process.stdout.write(JSON.stringify({ ok: false, error: message }, null, 2) + '\n');
@@ -130,13 +151,14 @@ function serializeDiagnostics(diags: Diagnostic[]) {
 function printUsage(): void {
   process.stdout.write(
     [
-      'AXM v4.0 Toolchain (axm)',
+      'AXM v4.1 Toolchain (axm)',
       '',
       'Usage:',
-      '  axm check <file.axm> [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
-      '  axm run <file.axm> [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
+      '  axm new <project_name>',
+      '  axm check <file.axm> [--json] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
+      '  axm run <file.axm> [--native] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
       '  axm build <file.axm> --target=c11|native|web|sv|wgsl [--release] [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
-      '  axm fmt <file.axm> [--write] [--format=json|human]',
+      '  axm fmt <file.axm> [--check] [--write] [--format=json|human]',
       '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
       '  axm bench [--format=json|human]',
       '  axm repl',
@@ -152,13 +174,13 @@ function main(): void {
   const format = getFormat(args.flags);
 
   if (args.flags.help || !args.command || args.command === 'help') {
-    if (format === 'json') {
+    if (format === 'json' || args.flags.json) {
       process.stdout.write(
         JSON.stringify(
           {
             ok: true,
-            version: '4.0.0',
-            commands: ['check', 'run', 'build', 'fmt', 'sim', 'bench', 'repl', 'dev', 'test'],
+            version: '4.1.0',
+            commands: ['new', 'check', 'run', 'build', 'fmt', 'sim', 'bench', 'repl', 'dev', 'test'],
           },
           null,
           2
@@ -172,19 +194,103 @@ function main(): void {
 
   try {
     switch (args.command) {
+      case 'new': {
+        const projectName = args.positionals[0];
+        if (!projectName) {
+          emitError(format, 'Missing required <project_name> argument. Usage: axm new <project_name>');
+        }
+        const safeName = path.basename(projectName).replace(/[^a-zA-Z0-9_-]/g, '_');
+        const targetDir = path.resolve(projectName);
+        if (fs.existsSync(targetDir)) {
+          emitError(format, `Directory already exists: ${projectName}`, 1);
+        }
+        fs.mkdirSync(targetDir, { recursive: true });
+        const mainAxm = `/// ${safeName} — AXM-LANG v4.1 project
+fn greet(name: str) -> str {
+  return name
+}
+
+pub fn main() -> i32 {
+  let target = greet("${safeName}")
+  let n: i32 = 10
+  let mut sum: i64 = 0
+  for i in 1..=n {
+    sum = sum + i
+  }
+  io.print("Hello from {target}! sum(1..10)={sum}")
+  return 0
+}
+`;
+        const axmToml = `[package]
+name = "${safeName}"
+version = "0.1.0"
+edition = "2026"
+entry = "main.axm"
+license = "Apache-2.0"
+
+[build]
+target = "native"
+mode = "release"
+superopt = true
+deterministic = true
+
+[capabilities]
+crypto = false
+fs.read = []
+fs.write = []
+net = false
+gpu = false
+hw.mmio = false
+ffi = false
+
+[security]
+taint_tracking = true
+lock_ram = true
+pqc_suite = "ML-KEM-1024"
+allow_unsafe = false
+forbid_telemetry = true
+`;
+        const readme = `# ${safeName}
+
+Created with \`axm new ${projectName}\` (AXM-LANG v4.1).
+
+## Commands
+\`\`\`bash
+axm check main.axm --json
+axm run main.axm
+axm build main.axm --target=native --release --out=${safeName}
+axm fmt main.axm --check
+\`\`\`
+`;
+        fs.writeFileSync(path.join(targetDir, 'main.axm'), mainAxm, 'utf8');
+        fs.writeFileSync(path.join(targetDir, 'axm.toml'), axmToml, 'utf8');
+        fs.writeFileSync(path.join(targetDir, 'README.md'), readme, 'utf8');
+        if (format === 'json' || args.flags.json) {
+          process.stdout.write(
+            JSON.stringify({ ok: true, command: 'new', project: projectName, dir: targetDir, files: ['main.axm', 'axm.toml', 'README.md'] }, null, 2) + '\n'
+          );
+        } else {
+          process.stdout.write(`[axm new] Created project '${projectName}' at ${targetDir} (main.axm, axm.toml, README.md)\n`);
+        }
+        process.exit(0);
+      }
+
       case 'check': {
         const file = readSourceFile(args.positionals[0]);
         const toml = loadToml(file.resolved, args.flags.toml);
         const strictProofs = Boolean(args.flags['strict-proofs']);
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
+          readFile: makeFileReader(file.resolved),
           strictProofs,
         });
         const errorCount = out.diagnostics.filter((d) => d.severity === 'error').length;
         const warnCount = out.diagnostics.filter((d) => d.severity === 'warning').length;
         const proofCount = out.diagnostics.filter((d) => d.severity === 'proof').length;
 
-        if (format === 'json') {
+        if (args.flags.json) {
+          process.stdout.write(formatCheckJson(file.display, out.success, out.diagnostics) + '\n');
+        } else if (format === 'json') {
           process.stdout.write(
             JSON.stringify(
               {
@@ -225,11 +331,36 @@ function main(): void {
         const toml = loadToml(file.resolved, args.flags.toml);
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
+          readFile: makeFileReader(file.resolved),
           strictProofs: Boolean(args.flags['strict-proofs']),
         });
+
+        if (args.flags.native && out.success) {
+          const cc = detectCCompiler();
+          if (!cc) {
+            emitError(format, 'No C compiler (gcc or clang) found in PATH for --native.');
+          }
+          const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-run-'));
+          const cFile = path.join(tmpDir, 'prog.c');
+          const binFile = path.join(tmpDir, 'prog');
+          const ccFlags = ['-O2', '-std=c11', '-Wall', '-Wextra', cFile, '-o', binFile];
+          if (out.c11.includes('#include <math.h>')) ccFlags.push('-lm');
+          try {
+            fs.writeFileSync(cFile, out.c11, 'utf8');
+            const ccRes = spawnSync(cc, ccFlags, { encoding: 'utf8' });
+            if (ccRes.status !== 0) {
+              emitError(format, `${cc} failed (${ccRes.status}):\n${ccRes.stderr || ccRes.stdout}`, 1);
+            }
+            const runRes = spawnSync(binFile, [], { stdio: 'inherit' });
+            process.exit(runRes.status ?? 0);
+          } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          }
+        }
+
         const ok = out.success && out.vm.haltedOk;
 
-        if (format === 'json') {
+        if (format === 'json' || args.flags.json) {
           process.stdout.write(
             JSON.stringify(
               {
@@ -271,12 +402,13 @@ function main(): void {
         const release = Boolean(args.flags.release);
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
+          readFile: makeFileReader(file.resolved),
           strictProofs: Boolean(args.flags['strict-proofs']),
         });
 
         if (target === 'native') {
           if (!out.success) {
-            if (format === 'json') {
+            if (format === 'json' || args.flags.json) {
               process.stdout.write(
                 JSON.stringify(
                   {
@@ -308,6 +440,7 @@ function main(): void {
           const ccFlags = release
             ? ['-O3', '-march=native', '-flto', '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath]
             : ['-O1', '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath];
+          if (out.c11.includes('#include <math.h>')) ccFlags.push('-lm');
 
           try {
             fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -413,31 +546,34 @@ function main(): void {
         const formatted = formatAxm(file.source);
         const changed = formatted !== file.source;
         const shouldWrite = Boolean(args.flags.write);
+        const shouldCheck = Boolean(args.flags.check);
         if (shouldWrite && changed) {
           fs.writeFileSync(file.resolved, formatted, 'utf8');
         }
 
-        if (format === 'json') {
+        if (format === 'json' || args.flags.json) {
           process.stdout.write(
             JSON.stringify(
               {
-                ok: true,
+                ok: shouldCheck ? !changed : true,
                 command: 'fmt',
                 file: file.display,
                 changed,
                 wrote: shouldWrite && changed,
-                formatted: shouldWrite ? undefined : formatted,
+                formatted: shouldWrite || shouldCheck ? undefined : formatted,
               },
               null,
               2
             ) + '\n'
           );
+        } else if (shouldCheck) {
+          process.stdout.write(`[axm fmt] ${file.display}: ${changed ? 'NEEDS FORMATTING' : 'OK'}\n`);
         } else if (shouldWrite) {
           process.stdout.write(`[axm fmt] ${file.display}: ${changed ? 'formatted' : 'unchanged'}\n`);
         } else {
           process.stdout.write(formatted + (formatted.endsWith('\n') ? '' : '\n'));
         }
-        process.exit(0);
+        process.exit(shouldCheck && changed ? 1 : 0);
       }
 
       case 'sim': {
@@ -605,12 +741,14 @@ function main(): void {
       }
 
       case 'test': {
-        const results = runAllAxmTests();
+        const unitResults = runAllAxmTests();
+        const ecoResults = runEcosystemChecks();
+        const results = [...unitResults, ...ecoResults.map((r, i) => ({ ...r, id: unitResults.length + i + 1 }))];
         const passed = results.filter((r) => r.passed).length;
         const failed = results.filter((r) => !r.passed);
         const ok = failed.length === 0;
 
-        if (format === 'json') {
+        if (format === 'json' || args.flags.json) {
           process.stdout.write(
             JSON.stringify(
               {

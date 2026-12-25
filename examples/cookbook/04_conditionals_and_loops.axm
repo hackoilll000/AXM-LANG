@@ -1,0 +1,15 @@
+/// Cookbook 04 — Conditionals and loops
+pub fn main() -> i32 {
+  let mut sum: i32 = 0
+  for i in 1..=10 {
+    if (i % 2) == 0 {
+      sum = sum + i
+    }
+  }
+  let mut steps: i32 = 0
+  while steps < 3 {
+    steps = steps + 1
+  }
+  io.print("even_sum={sum} steps={steps}")
+  return 0
+}

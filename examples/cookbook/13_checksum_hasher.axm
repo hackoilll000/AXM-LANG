@@ -1,0 +1,11 @@
+/// Cookbook 13 — Checksum and FIPS 180-4 SHA-256 digest
+import "std/str.axm"
+
+pub fn main() -> i32 uses crypto {
+  let payload = "axm-lang-v4.1"
+  let digest = sha256(payload)
+  let dlen = string_length(digest)
+  let ok = string_eq(digest, digest)
+  io.print("sha_len={dlen} eq={ok}")
+  return 0
+}

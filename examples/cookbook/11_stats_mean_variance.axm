@@ -1,0 +1,17 @@
+/// Cookbook 11 — Statistics: mean and integer variance
+pub fn main() -> i32 {
+  let data = [10, 20, 30, 40, 50]
+  let mut sum: i64 = 0
+  for i in 0..5 {
+    sum = sum + data[i]
+  }
+  let mean: i64 = sum / 5
+  let mut sq: i64 = 0
+  for i in 0..5 {
+    let diff = data[i] - mean
+    sq = sq + diff * diff
+  }
+  let variance: i64 = sq / 5
+  io.print("mean={mean} var={variance}")
+  return 0
+}

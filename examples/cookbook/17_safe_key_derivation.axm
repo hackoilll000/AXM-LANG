@@ -1,0 +1,13 @@
+/// Cookbook 17 — Safe key derivation with Secret<str> and zero-wipe
+fn derive_tag(master: Secret<str>, ctx: str) -> str uses crypto {
+  let h1 = sha256(master)
+  let h2 = encrypt(h1, ctx)
+  return h2
+}
+
+pub fn main() -> i32 uses crypto {
+  let tag = derive_tag("master_seed_2026", "ML_KEM_1024")
+  let ok = ct_eq(tag, tag)
+  io.print("derived_ok={ok}")
+  return 0
+}

@@ -1,0 +1,10 @@
+/// Cookbook 16 — Clamp and normalize signal pipeline
+import "std/anim.axm"
+
+pub fn main() -> i32 {
+  let raw: f64 = 150.0
+  let clamped = clamp(raw, 0.0, 100.0)
+  let norm: i64 = (clamped / 100.0) * 1000.0
+  io.print("norm_permille={norm}")
+  return 0
+}

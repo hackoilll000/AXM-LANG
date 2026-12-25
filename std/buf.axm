@@ -1,0 +1,58 @@
+/// AXM Standard Library — buf module (v4.1.0)
+/// Safe typed heap buffer helpers backed by tree-shaken C11 calloc/free shims.
+
+pub fn buf_alloc_f64(n: i32) -> [f64] {
+  require n > 0
+  return alloc_f64(n)
+}
+
+pub fn buf_alloc_f32(n: i32) -> [f32] {
+  require n > 0
+  return alloc_f32(n)
+}
+
+pub fn buf_alloc_i32(n: i32) -> [i32] {
+  require n > 0
+  return alloc_i32(n)
+}
+
+pub fn buf_alloc_u8(n: i32) -> [u8] {
+  require n > 0
+  return alloc_u8(n)
+}
+
+@fast
+pub fn buf_sum_f64(buf: [f64], n: i32) -> f64 {
+  require n > 0
+  let mut acc: f64 = 0.0
+  for i in 0..n {
+    acc = acc + buf[i]
+  }
+  return acc
+}
+
+@fast
+pub fn buf_sum_i32(buf: [i32], n: i32) -> i64 {
+  require n > 0
+  let mut acc: i64 = 0
+  for i in 0..n {
+    acc = acc + buf[i]
+  }
+  return acc
+}
+
+pub fn buf_free_f64(buf: [f64]) {
+  free_buf(buf)
+}
+
+pub fn buf_free_f32(buf: [f32]) {
+  free_buf(buf)
+}
+
+pub fn buf_free_i32(buf: [i32]) {
+  free_buf(buf)
+}
+
+pub fn buf_free_u8(buf: [u8]) {
+  free_buf(buf)
+}

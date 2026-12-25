@@ -204,6 +204,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         severity: 'error',
         span: open.span,
         message: 'Unclosed "{" block delimiter.',
+        hint: 'Add a matching "}" to close this block.',
       });
     }
     const bodyTokens = tokens.slice(startIdx, Math.max(startIdx, pos - (depth === 0 ? 1 : 0)));

@@ -1,0 +1,10 @@
+/// Cookbook 02 — Variables, mutability, and narrow integer math
+pub fn main() -> i32 {
+  let a: u8 = 200
+  let b: u8 = 100
+  let wrapped: u8 = a +% b
+  let mut total: i32 = 10
+  total = total + 32
+  io.print("wrapped={wrapped} total={total}")
+  return 0
+}
