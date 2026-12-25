@@ -1,0 +1,13 @@
+[package]
+name = "axm-parser"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+axm-diag = { path = "../axm-diag" }
+axm-lexer = { path = "../axm-lexer" }
+
+[lints]
+workspace = true
