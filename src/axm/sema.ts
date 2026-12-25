@@ -772,6 +772,7 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'fetch', 'socket', 'read_file', 'write_file', 'spawn_process', 'mmio_read', 'mmio_write',
   'mic_capture', 'camera', 'gps', 'bluetooth', 'usb', 'nfc', 'query', 'gid', 'entity', 'render_text',
   'set_brightness', 'battery_level', 'assert', 'panic', 'format', 'parse_int', 'parse_float', 'str', 'i32', 'i64', 'u32', 'u64', 'f32', 'f64',
+  'alloc_f64', 'alloc_f32', 'alloc_i32', 'free_buf',
 ]);
 
 function exprToSimpleArith(expr: Expr): string | null {

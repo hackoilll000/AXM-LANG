@@ -914,7 +914,7 @@ fn main() -> i32 {
     assert(out.success, `expected success: ${JSON.stringify(out.diagnostics)}`);
     assert(out.vm.stdout[0] === 'dist=7 sum=10 asum=50 gr=4 pv=10 dv=42 cr=10 ok=true', `got vm stdout: ${out.vm.stdout[0]}`);
     assert(out.c11.includes('Point p = { .x = 3, .y = 4 };'), 'expected C11 struct literal');
-    assert(out.c11.includes('axm_sha256_transform'), 'expected real FIPS 180-4 SHA-256 in C11');
+    assert(!out.c11.includes('axm_sha256_transform'), 'unused SHA-256 shim must be tree-shaken from non-crypto module');
   });
 
   t('v3.1.1', 'VM evaluates 2D numeric Tensor.matmul', () => {
@@ -1085,6 +1085,68 @@ view Counter {
     const src = `type KeyBits = u16 where self in 256..=1024\npub fn main() -> i32 {\n  require 1 == 1\n  let rounds = 4 * 8\n  return 0\n}`;
     const out = compileAxm(src, noNetToml, 'ex01.axm');
     assert(out.success && out.sema.proofObligations.length >= 1, 'expected populated proofObligations');
+  });
+
+  // --- AXM v4.0 C11 Super-Speed Optimizer & Tree-Shaking ---
+  t('v4.0 C11 Opt', 'emits restrict on @fast array/pointer params and AXM_ASSUME for require', () => {
+    const src = `@fast
+fn dot(a: [f64], b: [f64], n: i32) -> f64 {
+  require n > 0
+  let mut acc: f64 = 0.0
+  for i in 0..n {
+    acc = acc + a[i] * b[i]
+  }
+  return acc
+}`;
+    const out = compileAxm(src, noNetToml, 'dot.axm');
+    assert(out.success, `expected success: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('double * restrict a, double * restrict b'), 'expected restrict on @fast array params');
+    assert(out.c11.includes('__builtin_unreachable()'), 'expected GNU/Clang __builtin_unreachable macro');
+    assert(out.c11.includes('AXM_ASSUME(n > 0);'), 'expected AXM_ASSUME for verified require');
+    assert(out.c11.includes('for (int32_t i = 0; i < n; i++)'), 'expected narrow int32_t loop counter');
+  });
+
+  t('v4.0 C11 Opt', 'preserves exact narrow integer widths on typed locals and loop counters', () => {
+    const src = `fn narrow() -> u8 {
+  let mut acc: u8 = 0
+  let limit: u8 = 10
+  for i in 0..limit {
+    acc = acc +% i
+  }
+  return acc
+}`;
+    const out = compileAxm(src, noNetToml, 'narrow.axm');
+    assert(out.success, `expected success: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('uint8_t acc = 0;'), 'expected uint8_t local');
+    assert(out.c11.includes('uint8_t limit = 10;'), 'expected uint8_t limit');
+    assert(out.c11.includes('for (uint8_t i = 0; i < limit; i++)'), 'expected uint8_t loop counter');
+  });
+
+  t('v4.0 C11 Opt', 'tree-shakes unused crypto/coalesce/assume shims and keeps used ones', () => {
+    const plain = compileAxm('fn add(a: i32, b: i32) -> i32 { return a + b }', noNetToml, 'plain.axm');
+    assert(!plain.c11.includes('axm_sha256_hex'), 'must tree-shake axm_sha256_hex');
+    assert(!plain.c11.includes('axm_ct_eq'), 'must tree-shake axm_ct_eq');
+    assert(!plain.c11.includes('axm_secure_zero'), 'must tree-shake axm_secure_zero');
+    assert(!plain.c11.includes('axm_coalesce_'), 'must tree-shake axm_coalesce_*');
+    assert(!plain.c11.includes('#define AXM_ASSUME') && !plain.c11.includes('AXM_ASSUME('), 'must tree-shake AXM_ASSUME');
+
+    const crypto = compileAxm('fn h(s: str) -> str uses crypto { return sha256(s) }', noNetToml, 'crypto.axm');
+    assert(crypto.c11.includes('axm_sha256_transform') && crypto.c11.includes('axm_sha256_hex'), 'must keep SHA-256 when used');
+    assert(!crypto.c11.includes('axm_ct_eq'), 'must still tree-shake unused axm_ct_eq');
+  });
+
+  t('v4.0 C11 Opt', 'lowers alloc_f64 and free_buf to stdlib allocator shims', () => {
+    const src = `fn buf() -> i32 {
+  let n: i32 = 8
+  let a: [f64] = alloc_f64(n)
+  free_buf(a)
+  return 0
+}`;
+    const out = compileAxm(src, noNetToml, 'buf.axm');
+    assert(out.success, `expected success: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('#include <stdlib.h>'), 'expected stdlib.h when alloc_f64 used');
+    assert(out.c11.includes('axm_alloc_f64((size_t)(n))'), 'expected axm_alloc_f64 call');
+    assert(out.c11.includes('free(a)'), 'expected free call');
   });
 
   return cases.map((tc, idx) => {

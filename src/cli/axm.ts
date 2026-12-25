@@ -5,8 +5,10 @@
  * Every command supports `--format=json` and exits non-zero on errors.
  */
 
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { compileAxm } from '../axm/compiler';
@@ -18,7 +20,19 @@ import { simulateAlu8, simulateChipAst, simulateRiscV } from '../axm/hwSim';
 import { runAllAxmTests } from '../axm/tests';
 
 type OutputFormat = 'human' | 'json';
-type BuildTarget = 'c11' | 'web' | 'sv' | 'wgsl';
+type BuildTarget = 'c11' | 'native' | 'web' | 'sv' | 'wgsl';
+
+function detectCCompiler(): string | null {
+  for (const cc of ['gcc', 'clang']) {
+    try {
+      execFileSync(cc, ['--version'], { stdio: 'ignore' });
+      return cc;
+    } catch {
+      // try next compiler
+    }
+  }
+  return null;
+}
 
 interface ParsedArgs {
   command: string;
@@ -121,9 +135,10 @@ function printUsage(): void {
       'Usage:',
       '  axm check <file.axm> [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
       '  axm run <file.axm> [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
-      '  axm build <file.axm> --target=c11|web|sv|wgsl [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
+      '  axm build <file.axm> --target=c11|native|web|sv|wgsl [--release] [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
       '  axm fmt <file.axm> [--write] [--format=json|human]',
       '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
+      '  axm bench [--format=json|human]',
       '  axm repl',
       '  axm dev <file.axm> [--port=3001] [--toml=axm.toml]',
       '  axm test [--format=json|human]',
@@ -143,7 +158,7 @@ function main(): void {
           {
             ok: true,
             version: '4.0.0',
-            commands: ['check', 'run', 'build', 'fmt', 'sim', 'repl', 'dev', 'test'],
+            commands: ['check', 'run', 'build', 'fmt', 'sim', 'bench', 'repl', 'dev', 'test'],
           },
           null,
           2
@@ -249,22 +264,101 @@ function main(): void {
         const file = readSourceFile(args.positionals[0]);
         const toml = loadToml(file.resolved, args.flags.toml);
         const rawTarget = typeof args.flags.target === 'string' ? args.flags.target.toLowerCase() : 'c11';
-        if (!['c11', 'web', 'sv', 'wgsl'].includes(rawTarget)) {
-          emitError(format, `Unsupported build target '${rawTarget}'. Expected one of: c11, web, sv, wgsl.`);
+        if (!['c11', 'native', 'web', 'sv', 'wgsl'].includes(rawTarget)) {
+          emitError(format, `Unsupported build target '${rawTarget}'. Expected one of: c11, native, web, sv, wgsl.`);
         }
         const target = rawTarget as BuildTarget;
+        const release = Boolean(args.flags.release);
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
           strictProofs: Boolean(args.flags['strict-proofs']),
         });
 
-        const artifactMap: Record<BuildTarget, string> = {
+        if (target === 'native') {
+          if (!out.success) {
+            if (format === 'json') {
+              process.stdout.write(
+                JSON.stringify(
+                  {
+                    ok: false,
+                    command: 'build',
+                    file: file.display,
+                    target,
+                    release,
+                    diagnostics: serializeDiagnostics(out.diagnostics),
+                  },
+                  null,
+                  2
+                ) + '\n'
+              );
+            } else {
+              process.stdout.write(formatDiagnosticsHuman(out.diagnostics, file.source) + '\n');
+            }
+            process.exit(1);
+          }
+
+          const cc = detectCCompiler();
+          if (!cc) {
+            emitError(format, 'No C compiler (gcc or clang) found in PATH for --target=native.');
+          }
+          const stem = path.basename(file.resolved, path.extname(file.resolved));
+          const outPath = typeof args.flags.out === 'string' ? path.resolve(args.flags.out) : path.resolve(stem);
+          const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-native-'));
+          const cFile = path.join(tmpDir, `${stem}.c`);
+          const ccFlags = release
+            ? ['-O3', '-march=native', '-flto', '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath]
+            : ['-O1', '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath];
+
+          try {
+            fs.mkdirSync(path.dirname(outPath), { recursive: true });
+            fs.writeFileSync(cFile, out.c11, 'utf8');
+            const ccRes = spawnSync(cc, ccFlags, { encoding: 'utf8' });
+            if (ccRes.status !== 0) {
+              emitError(format, `${cc} failed (${ccRes.status}):\n${ccRes.stderr || ccRes.stdout}`, 1);
+            }
+            const binSize = fs.statSync(outPath).size;
+            const warnings = (ccRes.stderr || '').trim();
+            if (format === 'json') {
+              process.stdout.write(
+                JSON.stringify(
+                  {
+                    ok: true,
+                    command: 'build',
+                    file: file.display,
+                    target,
+                    release,
+                    compiler: cc,
+                    flags: ccFlags.slice(0, -3),
+                    out_file: outPath,
+                    binary_bytes: binSize,
+                    c11_bytes: Buffer.byteLength(out.c11, 'utf8'),
+                    cc_warnings: warnings || undefined,
+                    diagnostics: serializeDiagnostics(out.diagnostics),
+                    lockfile_sha256: out.lockfile.match(/source_sha256\s*=\s*"([^"]+)"/)?.[1],
+                  },
+                  null,
+                  2
+                ) + '\n'
+              );
+            } else {
+              if (warnings) process.stderr.write(warnings + '\n');
+              process.stdout.write(
+                `[axm build] Built native${release ? ' (--release)' : ''} binary via ${cc} -> ${outPath} (${binSize} bytes, c11 ${Buffer.byteLength(out.c11, 'utf8')} bytes)\n`
+              );
+            }
+          } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          }
+          process.exit(0);
+        }
+
+        const artifactMap: Record<Exclude<BuildTarget, 'native'>, string> = {
           c11: out.c11,
           web: out.webHtml,
           sv: out.sv,
           wgsl: out.wgsl,
         };
-        const extMap: Record<BuildTarget, string> = {
+        const extMap: Record<Exclude<BuildTarget, 'native'>, string> = {
           c11: '.c',
           web: '.html',
           sv: '.sv',
@@ -494,6 +588,20 @@ function main(): void {
           process.stdout.write(`[axm dev] Serving ${file.display} at http://localhost:${port} (watching for changes)\n`);
         });
         return;
+      }
+
+      case 'bench': {
+        const benchScript = path.resolve(path.dirname(process.argv[1] || '.'), '../../benchmarks/run_benchmarks.ts');
+        const resolvedBench = fs.existsSync(benchScript) ? benchScript : path.resolve('benchmarks/run_benchmarks.ts');
+        if (!fs.existsSync(resolvedBench)) {
+          emitError(format, `Benchmark runner not found at ${resolvedBench}`);
+        }
+        const benchArgs = format === 'json' ? ['--format=json'] : [];
+        const res = spawnSync(process.execPath, [...process.execArgv, resolvedBench, ...benchArgs], {
+          stdio: 'inherit',
+          env: process.env,
+        });
+        process.exit(res.status ?? 1);
       }
 
       case 'test': {
