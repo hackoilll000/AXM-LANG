@@ -734,25 +734,93 @@ function containsTaintedRef(
  * Returns 'proven_false' when statically violated.
  * Returns 'runtime_guard' when expression depends on runtime variables.
  */
+function evalConstArith(raw: string): number | null {
+  const s = raw.trim();
+  if (!/^[\d\s+\-*/%()]+$/.test(s)) return null;
+  let pos = 0;
+
+  const skipWs = () => {
+    while (pos < s.length && /\s/.test(s[pos])) pos++;
+  };
+
+  const parseAdd = (): number | null => {
+    let left = parseMul();
+    if (left === null) return null;
+    while (true) {
+      skipWs();
+      const op = s[pos];
+      if (op !== '+' && op !== '-') break;
+      pos++;
+      const right = parseMul();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseMul = (): number | null => {
+    let left = parseAtom();
+    if (left === null) return null;
+    while (true) {
+      skipWs();
+      const op = s[pos];
+      if (op !== '*' && op !== '/' && op !== '%') break;
+      pos++;
+      const right = parseAtom();
+      if (right === null) return null;
+      if ((op === '/' || op === '%') && right === 0) return null;
+      left = op === '*' ? left * right : op === '/' ? Math.trunc(left / right) : left % right;
+    }
+    return left;
+  };
+
+  const parseAtom = (): number | null => {
+    skipWs();
+    if (s[pos] === '-') {
+      pos++;
+      const v = parseAtom();
+      return v === null ? null : -v;
+    }
+    if (s[pos] === '(') {
+      pos++;
+      const v = parseAdd();
+      skipWs();
+      if (s[pos] !== ')') return null;
+      pos++;
+      return v;
+    }
+    const numM = /^\d+/.exec(s.slice(pos));
+    if (!numM) return null;
+    pos += numM[0].length;
+    return Number(numM[0]);
+  };
+
+  const result = parseAdd();
+  skipWs();
+  return result !== null && pos === s.length ? result : null;
+}
+
 function evaluateConstantContract(rawExpr: string): 'proven_true' | 'proven_false' | 'runtime_guard' {
   const expr = rawExpr.trim();
   if (expr === 'true') return 'proven_true';
   if (expr === 'false') return 'proven_false';
 
-  // Constant numeric comparison: `5 > 0`, `10 <= 10`, `1 != 2`
-  const numCmp = /^(-?\d+)\s*(==|!=|<=|>=|<|>)\s*(-?\d+)$/.exec(expr);
-  if (numCmp) {
-    const a = Number(numCmp[1]);
-    const op = numCmp[2];
-    const b = Number(numCmp[3]);
-    const ok =
-      op === '==' ? a === b :
-      op === '!=' ? a !== b :
-      op === '<=' ? a <= b :
-      op === '>=' ? a >= b :
-      op === '<' ? a < b :
-      a > b;
-    return ok ? 'proven_true' : 'proven_false';
+  // Constant arithmetic comparison: `5 > 0`, `2 + 2 == 4`, `10 <= 10`, `1 != 2`
+  const cmpParts = /^(.+?)\s*(==|!=|<=|>=|<|>)\s*(.+)$/.exec(expr);
+  if (cmpParts) {
+    const a = evalConstArith(cmpParts[1]);
+    const b = evalConstArith(cmpParts[3]);
+    if (a !== null && b !== null) {
+      const op = cmpParts[2];
+      const ok =
+        op === '==' ? a === b :
+        op === '!=' ? a !== b :
+        op === '<=' ? a <= b :
+        op === '>=' ? a >= b :
+        op === '<' ? a < b :
+        a > b;
+      return ok ? 'proven_true' : 'proven_false';
+    }
   }
 
   // Constant range membership: `80 in 1..=65535`

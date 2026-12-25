@@ -1,0 +1,414 @@
+#!/usr/bin/env tsx
+/**
+ * AXM v3.1 Command-Line Toolchain (`axm`)
+ * Supports: check, run, build (--target=c11|web|sv|wgsl), fmt, sim, test
+ * Every command supports `--format=json` and exits non-zero on errors.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { compileAxm } from '../axm/compiler';
+import { formatAxm } from '../axm/codegen';
+import { formatDiagnosticsHuman, formatDiagnosticsJson, type Diagnostic } from '../axm/diagnostics';
+import { DEFAULT_AXM_TOML } from '../axm/manifest';
+import { parseAxm } from '../axm/parser';
+import { simulateAlu8, simulateChipAst, simulateRiscV } from '../axm/hwSim';
+import { runAllAxmTests } from '../axm/tests';
+
+type OutputFormat = 'human' | 'json';
+type BuildTarget = 'c11' | 'web' | 'sv' | 'wgsl';
+
+interface ParsedArgs {
+  command: string;
+  positionals: string[];
+  flags: Record<string, string | boolean>;
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+  let command = '';
+
+  for (const raw of argv) {
+    if (raw.startsWith('--')) {
+      const eq = raw.indexOf('=');
+      if (eq !== -1) {
+        flags[raw.slice(2, eq)] = raw.slice(eq + 1);
+      } else {
+        flags[raw.slice(2)] = true;
+      }
+    } else if (raw === '-h') {
+      flags.help = true;
+    } else if (!command) {
+      command = raw;
+    } else {
+      positionals.push(raw);
+    }
+  }
+
+  return { command, positionals, flags };
+}
+
+function getFormat(flags: Record<string, string | boolean>): OutputFormat {
+  return flags.format === 'json' ? 'json' : 'human';
+}
+
+function loadToml(sourceFile: string, tomlFlag?: string | boolean): { content: string; pathLabel: string } {
+  if (typeof tomlFlag === 'string') {
+    const resolved = path.resolve(tomlFlag);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Manifest file not found: ${tomlFlag}`);
+    }
+    return { content: fs.readFileSync(resolved, 'utf8'), pathLabel: tomlFlag };
+  }
+
+  const sibling = path.join(path.dirname(path.resolve(sourceFile)), 'axm.toml');
+  if (fs.existsSync(sibling)) {
+    return { content: fs.readFileSync(sibling, 'utf8'), pathLabel: sibling };
+  }
+
+  const cwdToml = path.resolve('axm.toml');
+  if (fs.existsSync(cwdToml)) {
+    return { content: fs.readFileSync(cwdToml, 'utf8'), pathLabel: cwdToml };
+  }
+
+  return { content: DEFAULT_AXM_TOML, pathLabel: '<default axm.toml>' };
+}
+
+function readSourceFile(filePath: string | undefined): { resolved: string; display: string; source: string } {
+  if (!filePath) {
+    throw new Error('Missing required <file.axm> argument.');
+  }
+  const resolved = path.resolve(filePath);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Source file not found: ${filePath}`);
+  }
+  return { resolved, display: filePath, source: fs.readFileSync(resolved, 'utf8') };
+}
+
+function emitError(format: OutputFormat, message: string, code = 2): never {
+  if (format === 'json') {
+    process.stdout.write(JSON.stringify({ ok: false, error: message }, null, 2) + '\n');
+  } else {
+    process.stderr.write(`error: ${message}\n`);
+  }
+  process.exit(code);
+}
+
+function serializeDiagnostics(diags: Diagnostic[]) {
+  return JSON.parse(formatDiagnosticsJson(diags));
+}
+
+function printUsage(): void {
+  process.stdout.write(
+    [
+      'AXM v3.1 Toolchain (axm)',
+      '',
+      'Usage:',
+      '  axm check <file.axm> [--toml=axm.toml] [--format=json|human]',
+      '  axm run <file.axm> [--toml=axm.toml] [--format=json|human]',
+      '  axm build <file.axm> --target=c11|web|sv|wgsl [--out=<file>] [--toml=axm.toml] [--format=json|human]',
+      '  axm fmt <file.axm> [--write] [--format=json|human]',
+      '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
+      '  axm test [--format=json|human]',
+      '',
+    ].join('\n')
+  );
+}
+
+function main(): void {
+  const args = parseArgs(process.argv.slice(2));
+  const format = getFormat(args.flags);
+
+  if (args.flags.help || !args.command || args.command === 'help') {
+    if (format === 'json') {
+      process.stdout.write(
+        JSON.stringify(
+          {
+            ok: true,
+            version: '3.1.0',
+            commands: ['check', 'run', 'build', 'fmt', 'sim', 'test'],
+          },
+          null,
+          2
+        ) + '\n'
+      );
+    } else {
+      printUsage();
+    }
+    process.exit(0);
+  }
+
+  try {
+    switch (args.command) {
+      case 'check': {
+        const file = readSourceFile(args.positionals[0]);
+        const toml = loadToml(file.resolved, args.flags.toml);
+        const out = compileAxm(file.source, toml.content, file.display);
+        const errorCount = out.diagnostics.filter((d) => d.severity === 'error').length;
+        const warnCount = out.diagnostics.filter((d) => d.severity === 'warning').length;
+        const proofCount = out.diagnostics.filter((d) => d.severity === 'proof').length;
+
+        if (format === 'json') {
+          process.stdout.write(
+            JSON.stringify(
+              {
+                ok: out.success,
+                command: 'check',
+                file: file.display,
+                manifest: toml.pathLabel,
+                compile_ms: Number(out.compileMs.toFixed(2)),
+                errors: errorCount,
+                warnings: warnCount,
+                proofs: proofCount,
+                diagnostics: serializeDiagnostics(out.diagnostics),
+                capabilities_used: out.sema.capabilitiesUsed,
+                tainted_bindings: out.sema.taintedBindings,
+                ir_optimizations:
+                  out.ir.stats.constantsFolded +
+                  out.ir.stats.egraphRewrites +
+                  out.ir.stats.deadRemoved,
+                ir_stats: out.ir.stats,
+              },
+              null,
+              2
+            ) + '\n'
+          );
+        } else {
+          process.stdout.write(formatDiagnosticsHuman(out.diagnostics, file.source) + '\n');
+          process.stdout.write(
+            `[axm check] ${file.display}: ${out.success ? 'OK' : 'FAILED'} (${errorCount} errors, ${warnCount} warnings, ${proofCount} proofs, ${out.compileMs.toFixed(2)}ms)\n`
+          );
+        }
+        process.exit(out.success ? 0 : 1);
+      }
+
+      case 'run': {
+        const file = readSourceFile(args.positionals[0]);
+        const toml = loadToml(file.resolved, args.flags.toml);
+        const out = compileAxm(file.source, toml.content, file.display);
+        const ok = out.success && out.vm.haltedOk;
+
+        if (format === 'json') {
+          process.stdout.write(
+            JSON.stringify(
+              {
+                ok,
+                command: 'run',
+                file: file.display,
+                manifest: toml.pathLabel,
+                halted_ok: out.vm.haltedOk,
+                steps: out.vm.steps,
+                stdout: out.vm.stdout,
+                registers: out.vm.registers,
+                return_value: out.vm.returnValue,
+                diagnostics: serializeDiagnostics(out.diagnostics),
+              },
+              null,
+              2
+            ) + '\n'
+          );
+        } else {
+          if (!out.success) {
+            process.stdout.write(formatDiagnosticsHuman(out.diagnostics, file.source) + '\n');
+            process.exit(1);
+          }
+          for (const line of out.vm.stdout) {
+            process.stdout.write(line + '\n');
+          }
+        }
+        process.exit(ok ? 0 : 1);
+      }
+
+      case 'build': {
+        const file = readSourceFile(args.positionals[0]);
+        const toml = loadToml(file.resolved, args.flags.toml);
+        const rawTarget = typeof args.flags.target === 'string' ? args.flags.target.toLowerCase() : 'c11';
+        if (!['c11', 'web', 'sv', 'wgsl'].includes(rawTarget)) {
+          emitError(format, `Unsupported build target '${rawTarget}'. Expected one of: c11, web, sv, wgsl.`);
+        }
+        const target = rawTarget as BuildTarget;
+        const out = compileAxm(file.source, toml.content, file.display);
+
+        const artifactMap: Record<BuildTarget, string> = {
+          c11: out.c11,
+          web: out.webHtml,
+          sv: out.sv,
+          wgsl: out.wgsl,
+        };
+        const extMap: Record<BuildTarget, string> = {
+          c11: '.c',
+          web: '.html',
+          sv: '.sv',
+          wgsl: '.wgsl',
+        };
+        const artifact = artifactMap[target];
+        const outPath =
+          typeof args.flags.out === 'string'
+            ? path.resolve(args.flags.out)
+            : null;
+
+        if (out.success && outPath) {
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, artifact, 'utf8');
+        }
+
+        if (format === 'json') {
+          process.stdout.write(
+            JSON.stringify(
+              {
+                ok: out.success,
+                command: 'build',
+                file: file.display,
+                target,
+                out_file: outPath ?? undefined,
+                artifact_bytes: Buffer.byteLength(artifact, 'utf8'),
+                default_extension: extMap[target],
+                artifact: out.success && !outPath ? artifact : undefined,
+                diagnostics: serializeDiagnostics(out.diagnostics),
+                lockfile_sha256: out.lockfile.match(/source_sha256\s*=\s*"([^"]+)"/)?.[1],
+              },
+              null,
+              2
+            ) + '\n'
+          );
+        } else {
+          if (!out.success) {
+            process.stdout.write(formatDiagnosticsHuman(out.diagnostics, file.source) + '\n');
+            process.exit(1);
+          }
+          if (outPath) {
+            process.stdout.write(`[axm build] Wrote ${target} artifact to ${outPath} (${Buffer.byteLength(artifact, 'utf8')} bytes)\n`);
+          } else {
+            process.stdout.write(artifact + (artifact.endsWith('\n') ? '' : '\n'));
+          }
+        }
+        process.exit(out.success ? 0 : 1);
+      }
+
+      case 'fmt': {
+        const file = readSourceFile(args.positionals[0]);
+        const formatted = formatAxm(file.source);
+        const changed = formatted !== file.source;
+        const shouldWrite = Boolean(args.flags.write);
+        if (shouldWrite && changed) {
+          fs.writeFileSync(file.resolved, formatted, 'utf8');
+        }
+
+        if (format === 'json') {
+          process.stdout.write(
+            JSON.stringify(
+              {
+                ok: true,
+                command: 'fmt',
+                file: file.display,
+                changed,
+                wrote: shouldWrite && changed,
+                formatted: shouldWrite ? undefined : formatted,
+              },
+              null,
+              2
+            ) + '\n'
+          );
+        } else if (shouldWrite) {
+          process.stdout.write(`[axm fmt] ${file.display}: ${changed ? 'formatted' : 'unchanged'}\n`);
+        } else {
+          process.stdout.write(formatted + (formatted.endsWith('\n') ? '' : '\n'));
+        }
+        process.exit(0);
+      }
+
+      case 'sim': {
+        const target = args.positionals[0] ?? 'rv32i';
+        const cycles = typeof args.flags.cycles === 'string' ? Math.max(1, Number(args.flags.cycles) || 16) : 16;
+
+        let simResult;
+        if (target === 'rv32i') {
+          simResult = simulateRiscV(cycles);
+        } else if (target === 'alu8') {
+          simResult = simulateAlu8();
+        } else {
+          const file = readSourceFile(target);
+          const parsed = parseAxm(file.source, file.display);
+          const chip = parsed.ast.decls.find((d) => d.kind === 'chip' || d.kind === 'circuit');
+          if (!chip) {
+            emitError(format, `No chip or circuit declaration found in ${target}.`, 1);
+          }
+          let stimulus: Array<Record<string, number>> = [{ rst: 0, op: 0, a: 5, b: 3 }];
+          if (typeof args.flags.stim === 'string') {
+            const parsedStim = JSON.parse(args.flags.stim);
+            if (!Array.isArray(parsedStim)) {
+              throw new Error('--stim must be a JSON array of signal maps.');
+            }
+            stimulus = parsedStim;
+          }
+          simResult = simulateChipAst(chip, stimulus, typeof args.flags.cycles === 'string' ? cycles : undefined);
+        }
+
+        if (format === 'json') {
+          process.stdout.write(
+            JSON.stringify(
+              {
+                ok: true,
+                command: 'sim',
+                target,
+                title: simResult.title,
+                clock_freq: simResult.clockFreq,
+                cycles: simResult.cycles.length,
+                signals: simResult.signals,
+                snapshots: simResult.cycles,
+                vcd: simResult.vcd,
+              },
+              null,
+              2
+            ) + '\n'
+          );
+        } else {
+          process.stdout.write(`[axm sim] ${simResult.title} (${simResult.cycles.length} cycles @ ${simResult.clockFreq})\n`);
+          for (const snap of simResult.cycles) {
+            process.stdout.write(`  cyc ${String(snap.cycle).padStart(2, ' ')} (${String(snap.timeNs).padStart(3, ' ')}ns): ${JSON.stringify(snap.values)}\n`);
+          }
+        }
+        process.exit(0);
+      }
+
+      case 'test': {
+        const results = runAllAxmTests();
+        const passed = results.filter((r) => r.passed).length;
+        const failed = results.filter((r) => !r.passed);
+        const ok = failed.length === 0;
+
+        if (format === 'json') {
+          process.stdout.write(
+            JSON.stringify(
+              {
+                ok,
+                command: 'test',
+                total: results.length,
+                passed,
+                failed: failed.length,
+                failures: failed,
+                results,
+              },
+              null,
+              2
+            ) + '\n'
+          );
+        } else {
+          for (const f of failed) {
+            process.stdout.write(`FAIL [${f.category}] ${f.name}: ${f.detail ?? 'assertion failed'}\n`);
+          }
+          process.stdout.write(`[axm test] ${passed}/${results.length} passed, ${failed.length} failed\n`);
+        }
+        process.exit(ok ? 0 : 1);
+      }
+
+      default:
+        emitError(format, `Unknown command '${args.command}'. Run 'axm --help' for usage.`);
+    }
+  } catch (err) {
+    emitError(format, err instanceof Error ? err.message : String(err), 2);
+  }
+}
+
+main();

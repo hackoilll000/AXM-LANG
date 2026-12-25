@@ -1,15 +1,16 @@
 /**
- * AXM Automated Unit Test Suite (84 Real Executable Tests)
- * Covers Lexer, Domain Literals, Manifest Parser, Parser, Blueprint Expander,
- * Sema/Security/Taint/Capabilities, @fast/@bare/@hw, IR Optimizer, Codegen, and RTL Simulation.
+ * AXM Automated Unit Test Suite (146 Real Executable Tests)
+ * Covers Lexer, Domain Literals, Manifest Parser, Parser AST, Blueprint Expander,
+ * Sema/Security/Taint/Capabilities (incl. v3.1 bypass regressions), @fast/@bare/@hw,
+ * IR Optimizer, Codegen (C11/Web/SV/WGSL/VM), and RTL Simulation.
  */
 
 import { lexAxm } from './lexer';
 import { parseAxm } from './parser';
 import { DEFAULT_AXM_TOML, ALL_AXM_CAPABILITIES, generateAxmLock, parseAxmToml, sha256Hex, verifyAxmLock } from './manifest';
 import { compileAxm } from './compiler';
-import { formatAxm, emitInteropBridge, emitSystemVerilog, emitWgsl, emitC11 } from './codegen';
-import { simulateAlu8, simulateRiscV } from './hwSim';
+import { formatAxm, emitInteropBridge, emitSystemVerilog, emitWgsl, emitC11, emitWebBundleHtml, runAxmVm } from './codegen';
+import { simulateAlu8, simulateChipAst, simulateRiscV } from './hwSim';
 import { AXM_EXAMPLES } from './examples';
 import { formatDiagnosticsJson } from './diagnostics';
 
@@ -518,6 +519,341 @@ export function runAllAxmTests(): TestCaseResult[] {
   t('Audit', 'compileAxm produces populated lockfile on every build', () => {
     const out = compileAxm(AXM_EXAMPLES[0].source, AXM_EXAMPLES[0].toml, AXM_EXAMPLES[0].fileName);
     assert(out.lockfile.includes('source_sha256') && out.lockfile.includes('ML-KEM-1024'), 'expected lockfile');
+  });
+
+  // --- v3.1 REGRESSION SUITE: SECURITY BYPASSES, PARSER AST, BLUEPRINTS, BACKENDS (34 tests) ---
+  const noNetToml = `
+[package]
+name = "sec-test"
+version = "1.0.0"
+[capabilities]
+net = false
+crypto = true
+fs.read = ["./vault"]
+fs.write = ["./vault"]
+[security]
+allow_unsafe = false
+taint_tracking = true
+lock_ram = true
+`;
+
+  // Security Bypass 1: Comment-masking & string literals
+  t('Security v3.1', 'blocks net.send even when earlier net.send is commented out', () => {
+    const src = 'fn bad() {\n  # net.send("fake")\n  net.send("real")\n}';
+    const out = compileAxm(src, noNetToml, 'bypass1.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-CAP-102'), 'expected AXM-CAP-102 block');
+  });
+  t('Security v3.1', 'blocks second capability call after commented first call', () => {
+    const src = 'fn bad() {\n  ## net.get("x") ##\n  let r = http.get("https://x")\n}';
+    const out = compileAxm(src, noNetToml, 'bypass1b.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-CAP-102'), 'expected AXM-CAP-102 block');
+  });
+  t('Security v3.1', 'ignores capability call names inside string literals', () => {
+    const src = 'fn ok() {\n  io.print("example: net.send(x)")\n}';
+    const out = compileAxm(src, noNetToml, 'strcap.axm');
+    assert(!out.diagnostics.some((d) => d.code === 'AXM-CAP-102'), 'string literal must not trigger AXM-CAP-102');
+  });
+  t('Security v3.1', 'ignores @unsafe inside comment lines', () => {
+    const src = '# @unsafe is banned\nfn ok() {\n  io.print("safe")\n}';
+    const out = compileAxm(src, noNetToml, 'unsafe_comment.axm');
+    assert(!out.diagnostics.some((d) => d.code === 'AXM-SEC-001'), 'commented @unsafe must not trigger AXM-SEC-001');
+  });
+
+  // Security Bypass 2: Mutable reassignment, interpolation, inter-procedural taint
+  t('Security v3.1', 'tracks Secret<T> taint across mutable reassignment', () => {
+    const src = 'fn leak(tok: Secret<str>) {\n  let mut pub_str = "clean"\n  pub_str = tok\n  io.print(pub_str)\n}';
+    const out = compileAxm(src, noNetToml, 'mut_taint.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'expected AXM-SEC-201 on mutable reassignment');
+  });
+  t('Security v3.1', 'tracks Secret<T> taint inside string interpolation', () => {
+    const src = 'fn leak(tok: Secret<str>) {\n  let msg = "key={tok}"\n  io.print(msg)\n}';
+    const out = compileAxm(src, noNetToml, 'interp_taint.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'expected AXM-SEC-201 on interpolated secret');
+  });
+  t('Security v3.1', 'tracks inter-procedural taint returned from helper function', () => {
+    const src = 'fn get_key(k: Secret<str>) -> str {\n  return k\n}\nfn leak(k: Secret<str>) {\n  let s = get_key(k)\n  io.print(s)\n}';
+    const out = compileAxm(src, noNetToml, 'interproc_taint.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'expected AXM-SEC-201 on inter-procedural taint');
+  });
+  t('Security v3.1', 'allows Secret<T> passed through encrypt() before sink', () => {
+    const src = 'fn safe(tok: Secret<str>) uses crypto {\n  let sealed = encrypt(tok, "ML_KEM_1024")\n  io.print(sealed)\n}';
+    const out = compileAxm(src, noNetToml, 'sanitized_ok.axm');
+    assert(!out.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'encrypted secret should be allowed');
+  });
+
+  // Security Bypass 3: Sanitizer piggyback
+  t('Security v3.1', 'blocks sanitizer piggyback with raw tainted second arg', () => {
+    const src = 'fn leak(tok: Secret<str>) uses crypto {\n  io.print(redact(tok), tok)\n}';
+    const out = compileAxm(src, noNetToml, 'piggyback.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'expected AXM-SEC-201 on piggybacked arg');
+  });
+  t('Security v3.1', 'blocks sanitizer piggyback when tainted arg comes first', () => {
+    const src = 'fn leak(tok: Secret<str>) uses crypto {\n  io.print(tok, blake3(tok))\n}';
+    const out = compileAxm(src, noNetToml, 'piggyback_rev.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'expected AXM-SEC-201 on piggybacked first arg');
+  });
+  t('Security v3.1', 'allows sink when every argument is independently sanitized', () => {
+    const src = 'fn ok(tok: Secret<str>) uses crypto {\n  io.print(redact(tok), blake3(tok))\n}';
+    const out = compileAxm(src, noNetToml, 'multi_sanitized_ok.axm');
+    assert(!out.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'independently sanitized args should pass');
+  });
+
+  // Security Bypass 4: Expanded blueprint auditing
+  t('Security v3.1', 'audits expanded blueprint capabilities against axm.toml', () => {
+    const deniedToml = `
+[package]
+name = "deny-fs"
+version = "1.0.0"
+[capabilities]
+crypto = false
+fs.write = false
+net = false
+[security]
+allow_unsafe = false
+taint_tracking = true
+`;
+    const src = 'app SecretVault {\n  vault Keys {\n    token: Secret<str>\n  }\n}';
+    const out = compileAxm(src, deniedToml, 'bp_audit.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-CAP-102'), 'expected blueprint audit to deny crypto/fs.write');
+  });
+  t('Security v3.1', 'parses dotted capability lists in uses clauses atomically', () => {
+    const p = parseAxm('fn save() uses crypto, fs.write { io.print("ok") }');
+    const fn = p.ast.decls.find((d) => d.kind === 'fn');
+    assert(
+      Boolean(fn?.capabilities?.includes('crypto') && fn?.capabilities?.includes('fs.write') && !fn?.capabilities?.includes('.')),
+      `unexpected capabilities list: ${JSON.stringify(fn?.capabilities)}`
+    );
+  });
+
+  // Constant contract proofs
+  t('Contracts v3.1', 'emits AXM-SMT-001 proof for statically true contract', () => {
+    const src = 'fn f() {\n  require 2 + 2 == 4\n}';
+    const out = compileAxm(src, noNetToml, 'smt_true.axm');
+    assert(out.diagnostics.some((d) => d.code === 'AXM-SMT-001' && d.severity === 'proof'), 'expected AXM-SMT-001 proof');
+  });
+  t('Contracts v3.1', 'emits AXM-SMT-002 error for statically false contract', () => {
+    const src = 'fn f() {\n  prove 10 < 5\n}';
+    const out = compileAxm(src, noNetToml, 'smt_false.axm');
+    assert(!out.success && out.diagnostics.some((d) => d.code === 'AXM-SMT-002' && d.severity === 'error'), 'expected AXM-SMT-002 error');
+  });
+  t('Contracts v3.1', 'emits AXM-SMT-003 info runtime guard for symbolic contract', () => {
+    const src = 'fn f(x: i64) {\n  require x > 0\n}';
+    const out = compileAxm(src, noNetToml, 'smt_sym.axm');
+    assert(out.diagnostics.some((d) => d.code === 'AXM-SMT-003' && d.severity === 'info'), 'expected AXM-SMT-003 info');
+  });
+
+  // Multi-line Blueprints & Parser AST
+  t('Parser v3.1', 'parses multi-line vault, ui.auto, crud, auth, and sync.p2p blueprints', () => {
+    const src = `app Suite {
+  vault Notes {
+    title: str
+    body: Secret<str>
+  }
+  ui.auto(
+    Notes,
+    search: true,
+    theme: "dark"
+  )
+  crud(
+    Notes,
+    audit: true
+  )
+  auth(
+    mode: "passkey"
+  )
+  sync.p2p(
+    mesh: "offline",
+    encryption: "ML-KEM-1024"
+  )
+}`;
+    const p = parseAxm(src, 'ml_bp.axm');
+    assert(p.diagnostics.length === 0, `unexpected diagnostics: ${JSON.stringify(p.diagnostics)}`);
+    assert(Boolean(p.ast.expandedCode && p.ast.expandedCode.includes('NotesRecord')), 'expected expanded NotesRecord');
+  });
+  t('Parser v3.1', 'preserves nested if/else inside comb and sync hardware blocks', () => {
+    const src = `chip Nested {
+  in clk: u1
+  in a: u8
+  in b: u8
+  out y: u8
+  comb {
+    if a == b {
+      y = 1
+    } else {
+      if a > b { y = 2 } else { y = 3 }
+    }
+  }
+  sync(clk, posedge) {
+    if a == 0 {
+      y = 0
+    } else {
+      y = a
+    }
+  }
+}`;
+    const p = parseAxm(src, 'nested_hw.axm');
+    const chip = p.ast.decls.find((d) => d.kind === 'chip');
+    assert(p.diagnostics.length === 0, `unexpected diagnostics: ${p.diagnostics.length}`);
+    assert(Boolean(chip?.hwBlocks && chip.hwBlocks.length === 2), 'expected 2 hwBlocks');
+    assert(Boolean(chip?.hwBlocks?.[0].body.includes('else') && chip?.hwBlocks?.[1].body.includes('else')), 'expected nested else preserved');
+  });
+  t('Parser v3.1', 'builds structured bodyStmts inside fn declarations', () => {
+    const src = 'fn calc(x: i64) -> i64 {\n  let mut acc = 0\n  while acc < x {\n    acc = acc + 1\n  }\n  return acc\n}';
+    const p = parseAxm(src);
+    const fn = p.ast.decls.find((d) => d.kind === 'fn');
+    assert(Boolean(fn?.bodyStmts && fn.bodyStmts.length === 3), 'expected 3 top-level statements');
+    assert(fn?.bodyStmts?.[0].kind === 'let' && fn?.bodyStmts?.[1].kind === 'while' && fn?.bodyStmts?.[2].kind === 'return', 'expected let/while/return');
+  });
+  t('Parser v3.1', 'builds structured viewNodes inside view declarations', () => {
+    const src = 'view Panel {\n  state count: i64 = 0\n  heading "Stats"\n  text "Count: {count}"\n  button "Add" on_click=inc\n}';
+    const p = parseAxm(src);
+    const v = p.ast.decls.find((d) => d.kind === 'view');
+    assert(Boolean(v?.viewNodes && v.viewNodes.length >= 4), 'expected at least 4 viewNodes');
+  });
+  t('Parser v3.1', 'builds structured apiRoutes inside api declarations', () => {
+    const src = 'api NotesApi {\n  GET "/notes" -> list_notes\n  POST "/notes" -> create_note\n}';
+    const p = parseAxm(src);
+    const api = p.ast.decls.find((d) => d.kind === 'api');
+    assert(Boolean(api?.apiRoutes && api.apiRoutes.length === 2), 'expected 2 apiRoutes');
+  });
+  t('Parser v3.1', 'emits AXM-PAR-* diagnostic on malformed statement syntax', () => {
+    const src = 'fn broken() {\n  let = 123\n}';
+    const p = parseAxm(src, 'bad.axm');
+    assert(p.diagnostics.some((d) => d.code.startsWith('AXM-PAR-')), 'expected AXM-PAR-* diagnostic');
+  });
+
+  // Backends: VM
+  t('VM v3.1', 'executes user-defined function call with param binding', () => {
+    const p = parseAxm('fn dbl(n: i64) -> i64 {\n  return n * 2\n}\nfn main() {\n  let r = dbl(21)\n  io.print("r={r}")\n}');
+    const vm = runAxmVm(p.ast);
+    assert(vm.haltedOk && vm.stdout.some((l) => l.includes('r=42')), `unexpected vm stdout: ${JSON.stringify(vm.stdout)}`);
+  });
+  t('VM v3.1', 'executes while loop and if/else branching accurately', () => {
+    const p = parseAxm('fn mix(n: i64) -> i64 {\n  let mut acc: i64 = 0\n  let mut i: i64 = 0\n  while i < n {\n    if i % 2 == 0 { acc = acc + i * 3 } else { acc = acc + i }\n    i = i + 1\n  }\n  return acc\n}\nfn main() {\n  let r = mix(10)\n  io.print("mix={r}")\n}');
+    const vm = runAxmVm(p.ast);
+    assert(vm.haltedOk && vm.registers.r === 85 && vm.stdout.some((l) => l === 'mix=85'), `expected mix=85, got ${JSON.stringify(vm.stdout)}`);
+  });
+  t('VM v3.1', 'executes for range loop (.. and ..=)', () => {
+    const p = parseAxm('fn sum() -> i64 {\n  let mut s = 0\n  for i in 1..=5 {\n    s += i\n  }\n  return s\n}\nfn main() {\n  let out = sum()\n  io.print("{out}")\n}');
+    const vm = runAxmVm(p.ast);
+    assert(vm.haltedOk && vm.registers.out === 15, `expected 15, got ${vm.registers.out}`);
+  });
+
+  // Backends: Reactive Web HTML
+  t('Web v3.1', 'emits theme CSS variables, scoped style CSS, view DOM, and axmSignal JS', () => {
+    const src = 'theme Obsidian {\n  bg: #121214\n  accent: #E5A93C\n}\nstyle Card {\n  padding: 16px\n}\nview Counter {\n  state count: i64 = 0\n  heading "Counter"\n  button "Inc" on_click=inc\n}';
+    const html = emitWebBundleHtml(parseAxm(src).ast);
+    assert(html.includes('--axm-bg') && html.includes('#121214'), 'expected theme CSS var');
+    assert(html.includes('padding: 16px'), 'expected scoped style CSS');
+    assert(html.includes('Counter') && html.includes('Inc'), 'expected view DOM elements');
+    assert(html.includes('axmSignal'), 'expected reactive axmSignal runtime');
+  });
+
+  // Backends: SystemVerilog
+  t('SV v3.1', 'lowers braced match arms with nested if/else to valid unique case', () => {
+    const src = `chip Alu {
+  in clk: u1
+  in op: u2
+  in a: u8
+  in b: u8
+  out res: u8
+  comb {
+    match op {
+      0 => {
+        if a == b {
+          res = 1
+        } else {
+          res = a + b
+        }
+      }
+      _ => {
+        res = 0
+      }
+    }
+  }
+}`;
+    const sv = emitSystemVerilog(parseAxm(src).ast);
+    assert(sv.includes('unique case (op)') && sv.includes('0: begin') && sv.includes('default: begin') && sv.includes('endcase'), 'expected valid unique case lowering');
+    assert(!sv.includes('y = {') && !sv.includes('=>'), 'must not leak raw AXM match syntax into SV');
+  });
+  t('SV v3.1', 'preserves == while converting single = to <= in always_ff without phantom rst_n', () => {
+    const src = `chip Reg {
+  in clk: u1
+  in rst: u1
+  in d: u8
+  out q: u8
+  sync(clk, posedge) {
+    if rst == 1 {
+      q = 0
+    } else {
+      q = d
+    }
+  }
+}`;
+    const sv = emitSystemVerilog(parseAxm(src).ast);
+    assert(sv.includes('always_ff @(posedge clk) begin'), 'expected posedge clk without phantom rst_n');
+    assert(sv.includes('if (rst == 1) begin'), 'must preserve == comparison');
+    assert(sv.includes('q <= 0;') && sv.includes('q <= d;'), 'must use <= non-blocking assignments');
+  });
+  t('SV v3.1', 'includes or negedge rst_n when chip explicitly declares rst_n port', () => {
+    const src = 'chip R {\n  in clk: u1\n  in rst_n: u1\n  out q: u1\n  sync(clk, posedge) {\n    q = rst_n\n  }\n}';
+    const sv = emitSystemVerilog(parseAxm(src).ast);
+    assert(sv.includes('or negedge rst_n'), 'expected negedge rst_n when port is declared');
+  });
+
+  // Backends: C11
+  t('C11 v3.1', 'emits axm_secure_zero wipe call for Secret<str> param before return', () => {
+    const src = 'fn seal_it(secret: Secret<str>) -> str uses crypto {\n  return encrypt(secret, "ML_KEM_1024")\n}';
+    const out = compileAxm(src, noNetToml, 'wipe.axm');
+    assert(out.c11.includes('if (secret) axm_secure_zero((void *)secret, strlen(secret));'), 'expected real axm_secure_zero call');
+  });
+  t('C11 v3.1', 'applies E-Graph shift rewrite for power-of-two multiplication in C11', () => {
+    const src = 'fn fast_mul(x: i64) -> i64 {\n  return x * 8\n}';
+    const out = compileAxm(src, noNetToml, 'shift.axm');
+    assert(out.c11.includes('<< 3'), 'expected shift rewrite (x << 3) in C11');
+  });
+  t('C11 v3.1', 'emits typed printf format specifier for interpolated io.print', () => {
+    const src = 'fn main() {\n  let count: i64 = 7\n  io.print("items={count}")\n}';
+    const out = compileAxm(src, noNetToml, 'fmt_c.axm');
+    assert(out.c11.includes('printf("items=%lld\\n", (long long)count);'), 'expected typed %lld printf');
+  });
+
+  // AST Chip Simulator
+  t('HW Sim v3.1', 'simulateChipAst evaluates comb match and sync blocks and emits IEEE 1364 VCD', () => {
+    const p = parseAxm(`chip Mini {
+  in op: u2
+  in a: u8
+  in b: u8
+  out y: u8
+  out q: u8
+  comb {
+    y = match op {
+      0b00 => a + b,
+      0b01 => a - b,
+      _ => a ^ b,
+    }
+  }
+  sync(clk, posedge) {
+    q = y
+  }
+}`);
+    const chip = p.ast.decls.find((d) => d.kind === 'chip')!;
+    const sim = simulateChipAst(chip, [
+      { op: 0, a: 6, b: 2 },
+      { op: 1, a: 9, b: 4 },
+      { op: 2, a: 10, b: 5 },
+    ]);
+    assert(sim.cycles.length === 3, 'expected 3 cycles');
+    assert(sim.cycles[0].values['y[7:0]'] === 8 && sim.cycles[1].values['y[7:0]'] === 5 && sim.cycles[2].values['y[7:0]'] === 15, 'expected ALU results 8, 5, 15');
+    assert(sim.vcd.includes('$timescale 1ns $end') && sim.vcd.includes('$enddefinitions $end'), 'expected valid VCD header');
+  });
+
+  // Formatter idempotency
+  t('Tooling v3.1', 'formatAxm is idempotent across repeated formatting passes', () => {
+    const raw = 'fn demo(){\nlet x=1+2\nio.print("{x}")\n}';
+    const once = formatAxm(raw);
+    const twice = formatAxm(once);
+    assert(once === twice, 'formatAxm must be idempotent');
   });
 
   return cases.map((tc, idx) => {

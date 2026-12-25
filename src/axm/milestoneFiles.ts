@@ -61,94 +61,67 @@ export const MILESTONE_1_FILES: RepoFile[] = [
   {
     path: 'docs/AXM_SPEC.md',
     language: 'markdown',
-    description: 'Complete AXM v3.0 Specification: EBNF grammar, blueprint expansion, security/taint/PQC, @hw RTL rules, and AI Coding Manual.',
-    content: `# AXM Language Specification (v3.0)
+    description: 'Verified AXM v3.1 Specification: balanced-block grammar, multi-line blueprints, closed security bypasses, C11/SV/Web/VM backends, and CLI.',
+    content: `# AXM Language Specification (v3.1 — Verified Implementation)
 
-AXM (\`.axm\`) is an omni-domain, AI-native, offline-first, zero-trust programming and hardware synthesis language unifying web UI, backend APIs, systems programming, GPU compute, AI tensors, and synthesizable RTL silicon under one canonical syntax.
+AXM (\`.axm\`) is an omni-domain, offline-first, zero-trust programming and hardware synthesis language unifying web UI, backend APIs, systems programming, GPU compute, AI tensors, and synthesizable RTL silicon under one canonical syntax.
 
 ## 1. Core Principles
-- Single canonical syntax per concept for zero-ambiguity human and agent authoring.
-- Zero nulls (\`T?\` with \`?.\`, \`??\`, exhaustive \`match\`) and zero hidden exceptions (\`T ! Err\`).
-- Offline-first reproducible builds with zero telemetry and SHA-256 lockfile verification (\`axm.lock\`).
-- Zero-trust capability sandbox enforced transitively at compile time.
+- Single canonical syntax per concept for deterministic human and agent authoring.
+- Zero nulls (\`T?\` with \`?.\`, \`??\`, exhaustive \`match\`) and explicit errors (\`T ! Err\`).
+- Offline-first reproducible builds with SHA-256 lockfile verification (\`axm.lock\`).
+- Zero-trust capability sandbox enforced transitively at compile time, including expanded blueprints.
 
-## 2. Complete EBNF Grammar (Core & Omni-Domain)
+## 2. Verified Grammar (Parser v3.1)
 
 \`\`\`ebnf
-Module       = { Attribute } [ "pub" ] Declaration ;
-Declaration  = AppDecl | SiteDecl | FnDecl | StructDecl | EnumDecl | TraitDecl
-             | TypeDecl | ConstDecl | ImportDecl | ExternDecl
-             | ViewDecl | StyleDecl | ThemeDecl | I18nDecl | RouteDecl
-             | ServerDecl | ApiDecl | QueryDecl
-             | GameDecl | ComponentDecl | SystemDecl
-             | ChipDecl | CircuitDecl ;
+Module        = { Attribute } [ "pub" ] Declaration ;
+Declaration   = AppDecl | SiteDecl | FnDecl | StructDecl | EnumDecl | TraitDecl
+              | TypeDecl | ConstDecl | ImportDecl | ExternDecl
+              | ViewDecl | StyleDecl | ThemeDecl | I18nDecl | RouteDecl
+              | ServerDecl | ApiDecl | QueryDecl
+              | GameDecl | ComponentDecl | SystemDecl
+              | ChipDecl | CircuitDecl ;
 
-Attribute    = "@" Ident [ "(" ArgList ")" ] ;
-AppDecl      = ( "app" | "site" ) Ident { Attribute } "{" { BlueprintItem } "}" ;
-BlueprintItem= VaultDecl | UiAutoCall | SyncP2pCall | Statement ;
-VaultDecl    = "vault" Ident "{" FieldList "}" ;
-UiAutoCall   = "ui.auto" "(" Ident { "," NamedArg } ")" ;
-SyncP2pCall  = "sync.p2p" "(" { NamedArg } ")" ;
-
-FnDecl       = "fn" Ident "(" [ ParamList ] ")" [ "->" Type ]
-               [ "uses" CapList ] { Contract } Block ;
-Contract     = ( "require" | "ensure" | "invariant" | "prove" ) Expr ;
-TypeDecl     = "type" Ident "=" Type [ "where" Expr ] ;
-ExternDecl   = "extern" StringLit "{" { FnSig } "}" ;
-
-ChipDecl     = ( "chip" | "circuit" ) Ident { Attribute } "{" { HwItem } "}" ;
-HwItem       = PortDecl | CombBlock | SyncBlock | FsmBlock | MemDecl ;
-PortDecl     = ( "in" | "out" | "inout" | "wire" | "reg" ) IdentList ":" BitType ;
-CombBlock    = "comb" Block ;
-SyncBlock    = "sync" "(" Ident "." ( "posedge" | "negedge" ) ")" Block ;
-
-BitType      = ( "u" | "i" ) Integer(1..=4096) ;
-Type         = BitType | "f16" | "bf16" | "f32" | "f64" | "str" | "bytes" | "bool"
-             | "Secret<" Type ">" | "Tensor<" Type ">" | Type "?" | Type "!" Type ;
+AppDecl       = ( "app" | "site" ) Ident { Attribute } "{" { BlueprintItem } "}" ;
+BlueprintItem = VaultDecl | UiAutoCall | SyncP2pCall | CrudCall | AuthCall | Statement ;
+VaultDecl     = "vault" Ident "{" FieldList "}" ;         (* single- or multi-line *)
+FnDecl        = "fn" Ident "(" [ ParamList ] ")" [ "->" Type ]
+                [ "uses" CapList ] { Contract } Block ;
+Stmt          = LetStmt | AssignStmt | IfStmt | WhileStmt | ForStmt
+              | ReturnStmt | ContractStmt | ExprStmt ;
+ViewDecl      = "view" Ident "{" { ViewNode } "}" ;
+ApiDecl       = "api" Ident "{" { ApiRoute } "}" ;
+ChipDecl      = ( "chip" | "circuit" ) Ident { Attribute } "{" { HwItem } "}" ;
+CombBlock     = "comb" BalancedBlock ;                    (* nested if/else & match *)
+SyncBlock     = "sync" "(" Ident [ "," ( "posedge" | "negedge" ) ] ")" BalancedBlock ;
+BitType       = ( "u" | "i" ) Integer(1..=4096) ;
 \`\`\`
 
-## 3. Domain Literals
-- Colors: \`#121214\`, \`#181B20CC\`, \`oklch(...)\`
-- UI Units: \`16px\`, \`1.5rem\`, \`100%\`, \`100dvh\`, \`2fr\`
-- Silicon Time & Frequency: \`10ns\`, \`16ms\`, \`2s\`, \`100MHz\`, \`3.2GHz\`
-- Angles & Data: \`45deg\`, \`3.14rad\`, \`64KB\`, \`4GB\`
+## 3. Security, Capability & Taint Rules (v3.1)
+- **Full-module scanning:** Comment/string-aware global matching prevents comment-masking capability calls or \`@unsafe\`.
+- **Fixed-point taint flow:** Tracks \`Secret<T>\` params, \`let\`, mutable reassignments, string interpolations, and inter-procedural helper returns.
+- **Per-argument sink audit:** Every top-level sink argument is checked independently so sanitizers cannot piggyback raw secrets.
+- **Recursive blueprint audit:** \`ast.expandedCode\` is reparsed and audited via \`analyzeSemantics(..., { isExpandedAudit: true })\`.
+- **Constant contract proofs:** \`AXM-SMT-001\` (\`proof\`), \`AXM-SMT-002\` (\`error\`), \`AXM-SMT-003\` (\`info\` runtime guard).
 
-## 4. Deterministic Blueprint Expansion Rules
-1. \`vault Name { field: Type, ... }\` expands into:
-   - \`pub struct NameRecord { id: u64, ... }\`
-   - \`@lock_ram(true) pub fn save_name(...) -> Result<u64, VaultErr> uses crypto, fs.write\`
-   - Automatic \`encrypt(field, ML_KEM_1024)\` wrapping for every \`Secret<T>\` field.
-2. \`ui.auto(Target, search, biometric, theme)\` expands into scoped \`theme\` tokens and accessible \`view\` bindings.
-3. \`sync.p2p(mesh, encryption)\` expands into sealed offline mesh transport using the declared post-quantum suite.
+## 4. Verified Diagnostic Code Registry
+- \`AXM-LEX-001..006\`: Lexical errors and bit-width bounds
+- \`AXM-PAR-001..013\`: Syntax, statement, view, api, chip, and blueprint errors
+- \`AXM-TOML-001..004\`: Manifest parsing and validation
+- \`AXM-CAP-101..102\`: Undeclared \`uses\` or manifest-denied capability/extern
+- \`AXM-SEC-001, 010, 201..202\`: Forbidden \`@unsafe\`, insecure manifest, \`Secret<T>\` taint leak
+- \`AXM-MEM-301, AXM-BORROW-302\`: \`@bare\` heap violation or \`@fast\` double mutable borrow
+- \`AXM-HW-401..405, AXM-HW-OK\`: Hardware width, feedback loop, reset/clock checks
+- \`AXM-SMT-001..003\`: Contract proofs, refutations, and runtime guards
 
-## 5. Quad-Mode Memory & Execution Model
-- Default Safe Mode: deterministic ARC + region/arena allocation.
-- Systems Mode (\`@fast\` / \`@stack\`): affine move semantics, \`&T\` / \`&mut T\` borrow checking, SIMD vectors.
-- Bare-Metal Mode (\`@bare\`): \`no_std\`, forbids heap allocation, volatile MMIO registers, \`@isr\` support.
-- Hardware Synthesis Mode (\`@hw\`): no heap or unbounded loops; maps directly to wires, flip-flops, SRAM, and LUTs.
-
-## 6. Security, Post-Quantum Crypto & Taint Tracking
-- Capability Isolation: \`net\`, \`fs.read\`, \`fs.write\`, \`crypto\`, \`sys.settings\`, \`hw.mmio\`, \`gpu\`, \`ffi\`.
-- Secret Memory: \`Secret<T>\` locks RAM pages (\`mlock\`/\`VirtualLock\`), uses constant-time comparison, and runs volatile zero-wipe on drop.
-- Information-Flow Taint: Any value derived from \`Secret<T>\` cannot reach \`io.print\`, logs, or unencrypted \`net\` sinks without passing through an approved sanitizer (\`encrypt\`, \`seal\`, \`hash\`, \`blake3\`, \`redact\`).
-- Diagnostic Code Registry:
-  - \`AXM-LEX-001..006\`: Lexical errors (unclosed comments/strings, bit-width bounds)
-  - \`AXM-PAR-001..003\`: Syntax and block recovery errors
-  - \`AXM-TOML-001..004\`: Manifest parsing and validation
-  - \`AXM-CAP-101..102\`: Unauthorized capability or \`extern\` usage
-  - \`AXM-SEC-001, 201\`: Forbidden \`@unsafe\` or Secret taint leak
-  - \`AXM-MEM-301, BORROW-302\`: \`@bare\` heap violation or \`@fast\` double mutable borrow
-  - \`AXM-HW-401..403\`: Hardware port width or combinational feedback loop
-
-## 7. Hardware Synthesis (\`@hw\`) Rules
-- Every \`comb { ... }\` assignment must be acyclic (zero combinational feedback loops).
-- Every sequential update must live inside \`sync(clk.posedge)\` with deterministic reset handling.
-- Integer widths \`u1..u4096\` map directly to IEEE 1800-2017 SystemVerilog \`logic [N-1:0]\` vectors.
-
-## 8. AI Agent Coding Manual
-1. Prefer Blueprints (\`app\`, \`ui.auto\`, \`sync.p2p\`) for application scaffolding, then refine with Layer B functions.
-2. Always run \`axm check --format=json\` and apply returned \`auto_fix_patch\` entries cleanly.
-3. Declare minimal required capabilities inside \`axm.toml\`; never enable \`allow_unsafe\` unless audited.
+## 5. CLI Reference (\`src/cli/axm.ts\`)
+- \`axm check <file.axm> [--toml=axm.toml] [--format=json|human]\`
+- \`axm run <file.axm> [--toml=axm.toml] [--format=json|human]\`
+- \`axm build <file.axm> --target=c11|web|sv|wgsl [--out=<file>] [--format=json|human]\`
+- \`axm fmt <file.axm> [--write] [--format=json|human]\`
+- \`axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]\`
+- \`axm test [--format=json|human]\`
 `,
   },
   {

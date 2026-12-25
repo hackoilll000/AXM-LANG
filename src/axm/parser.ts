@@ -970,6 +970,7 @@ function parseExprFromTokens(
   const prec = (op: string): number => {
     switch (op) {
       case '|>': return 1;
+      case '..': case '..=': return 1;
       case '||': case '??': return 2;
       case '&&': return 3;
       case '|': return 4;
