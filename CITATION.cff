@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use AXM-LANG in your research or systems project, please cite it as below."
+authors:
+  - family-names: "Mondal"
+    given-names: "Ayush"
+title: "AXM-LANG: Zero-Trust Omni-Domain Programming and Hardware Synthesis Language"
+version: 4.0.0
+date-released: 2026-12-25
+url: "https://github.com/hackoilll000/AXM-LANG"
+license: Apache-2.0
