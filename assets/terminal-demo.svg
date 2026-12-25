@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="444" viewBox="0 0 1000 444" role="img" aria-label="AXM-LANG Terminal Demo — axm check catching AXM-SEC-201 secret leak with caret and Hint line">
+  <defs>
+    <linearGradient id="termBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0D1117"/>
+      <stop offset="100%" stop-color="#0A0F18"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Terminal window shell -->
+  <rect x="0.5" y="0.5" width="999" height="443" rx="14" fill="url(#termBg)" stroke="#30363D" stroke-width="1"/>
+
+  <!-- Title bar -->
+  <rect x="1" y="1" width="998" height="40" rx="13" fill="#161B22"/>
+  <rect x="1" y="26" width="998" height="15" fill="#161B22"/>
+  <line x1="1" y1="41" x2="999" y2="41" stroke="#30363D" stroke-width="1"/>
+
+  <!-- Window controls -->
+  <circle cx="24" cy="21" r="6" fill="#FF5F56"/>
+  <circle cx="44" cy="21" r="6" fill="#FFBD2E"/>
+  <circle cx="64" cy="21" r="6" fill="#27C93F"/>
+  <text x="500" y="25" text-anchor="middle" fill="#8B949E" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="600">axm check — zero-trust taint verification</text>
+
+  <!-- Status pill in titlebar -->
+  <rect x="888" y="10" width="90" height="22" rx="11" fill="#3D1A1F" stroke="#F87171" stroke-opacity="0.6" stroke-width="0.9"/>
+  <text x="933" y="25" text-anchor="middle" fill="#FCA5A5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700">EXIT CODE 1</text>
+
+  <!-- Terminal content (real captured output from axm check examples/cookbook/08_secret_leak_rejected.axm) -->
+  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.3">
+    <!-- Command -->
+    <text x="28" y="72"><tspan fill="#34D399" font-weight="700">$</tspan><tspan fill="#F0F6FC"> npm run axm -- check examples/cookbook/08_secret_leak_rejected.axm</tspan></text>
+
+    <!-- Diagnostic line 1 -->
+    <text x="28" y="106"><tspan fill="#F87171" font-weight="700">ERROR[AXM-SEC-201]</tspan><tspan fill="#F0F6FC" font-weight="600">: Taint violation: Secret value &apos;secret&apos; flows into console/log output</tspan></text>
+    <text x="28" y="126" fill="#E6EDF3">  (argument #1) without encryption or redaction.</text>
+
+    <!-- Source location & caret highlight -->
+    <text x="28" y="152"><tspan fill="#38BDF8">  --&gt;</tspan><tspan fill="#CBD5E1"> examples/cookbook/08_secret_leak_rejected.axm:4:3</tspan></text>
+    <text x="28" y="172" fill="#484F58">     |</text>
+
+    <!-- Highlight band for source line 4 -->
+    <rect x="20" y="178" width="960" height="22" rx="4" fill="#F87171" fill-opacity="0.09"/>
+    <text x="28" y="193"><tspan fill="#6E7681">   4 |</tspan><tspan fill="#F0F6FC">   io.print(</tspan><tspan fill="#FCA5A5" font-weight="700">secret</tspan><tspan fill="#F0F6FC">)</tspan></text>
+    <text x="28" y="213"><tspan fill="#6E7681">     |</tspan><tspan fill="#F87171" font-weight="700">   ^^^^^^^^^^^^^^^^</tspan></text>
+
+    <!-- Hint & Suggested fix -->
+    <text x="28" y="242"><tspan fill="#FBBF24" font-weight="700">  Hint:</tspan><tspan fill="#FDE68A"> Wrap &apos;secret&apos; with encrypt(secret, &quot;ML_KEM_1024&quot;), sha256(secret), or redact(secret)</tspan></text>
+    <text x="28" y="261" fill="#FDE68A">        before output.</text>
+    <text x="28" y="286"><tspan fill="#34D399" font-weight="700">  Suggested fix:</tspan><tspan fill="#E6EDF3"> replace </tspan><tspan fill="#FCA5A5">`secret`</tspan><tspan fill="#E6EDF3"> with </tspan><tspan fill="#6EE7B7" font-weight="700">`redact(secret)`</tspan></text>
+
+    <!-- Security trace -->
+    <text x="28" y="316" fill="#7DD3FC" font-weight="700">  Security trace:</text>
+    <text x="28" y="336" fill="#94A3B8">    - source: &apos;secret&apos; marked Secret&lt;T&gt; / @tainted / derived</text>
+    <text x="28" y="356" fill="#94A3B8">    - sink: console/log output at line 4, argument #1: secret</text>
+    <text x="28" y="376" fill="#94A3B8">    - this argument is not wrapped in an approved sanitizer (encrypt/seal/hash/blake3/sha3/redact/mask)</text>
+
+    <!-- Divider -->
+    <line x1="28" y1="394" x2="972" y2="394" stroke="#21262D" stroke-width="1"/>
+
+    <!-- Summary -->
+    <text x="28" y="416"><tspan fill="#CBD5E1">Summary: </tspan><tspan fill="#F87171" font-weight="700">1 error(s)</tspan><tspan fill="#CBD5E1">, 0 warning(s), 1 total diagnostic(s).</tspan><tspan fill="#64748B">   [axm check] FAILED in 21.66ms</tspan></text>
+  </g>
+</svg>

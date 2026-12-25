@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="528" viewBox="0 0 960 528" role="img" aria-label="AXM-LANG v4.1 Benchmark Chart — Execution Speed and Binary Size from docs/BENCHMARKS.md">
+  <defs>
+    <linearGradient id="bsBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="barAxm" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background card -->
+  <rect x="0.5" y="0.5" width="959" height="527" rx="16" fill="url(#bsBg)" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="36" y="44" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="800" letter-spacing="-0.4">Compiled Execution Speed &amp; Binary Size</text>
+  <text x="36" y="68" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">Median of 20 runs (2 warmup) · gcc 12.2.0 -O3 -march=native -flto -std=c11 · rustc 1.101.0 -C opt-level=3</text>
+
+  <!-- Legend -->
+  <g transform="translate(36, 90)" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">
+    <rect x="0" y="0" width="14" height="14" rx="3" fill="#38BDF8"/>
+    <text x="22" y="12" fill="#E2E8F0">AXM (-O3)</text>
+    <rect x="122" y="0" width="14" height="14" rx="3" fill="#94A3B8"/>
+    <text x="144" y="12" fill="#CBD5E1">Pure C (-O3)</text>
+    <rect x="256" y="0" width="14" height="14" rx="3" fill="#FB923C"/>
+    <text x="278" y="12" fill="#CBD5E1">Rust (-O3)</text>
+    <text x="888" y="12" text-anchor="end" fill="#64748B" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5">Lower is better</text>
+  </g>
+
+  <!-- Panel 1: 01_loop_sum -->
+  <rect x="36" y="120" width="576" height="172" rx="12" fill="#111C33" stroke="#1E293B" stroke-width="1"/>
+  <text x="56" y="148" fill="#F1F5F9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="700">01_loop_sum</text>
+  <text x="166" y="148" fill="#94A3B8" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5">50M-iteration arithmetic loop (ms)</text>
+
+  <!-- Gridlines (x=176 to x=496 = 320px representing 280ms) -->
+  <g stroke="#1E293B" stroke-width="1" stroke-dasharray="3 3">
+    <line x1="176" y1="164" x2="176" y2="270"/>
+    <line x1="290" y1="164" x2="290" y2="270"/>
+    <line x1="405" y1="164" x2="405" y2="270"/>
+    <line x1="496" y1="164" x2="496" y2="270"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#64748B" text-anchor="middle">
+    <text x="176" y="283">0</text>
+    <text x="290" y="283">100</text>
+    <text x="405" y="283">200</text>
+    <text x="496" y="283">280 ms</text>
+  </g>
+
+  <!-- Bars for 01_loop_sum: width = value/280 * 320 -->
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5">
+    <text x="164" y="185" text-anchor="end" fill="#7DD3FC" font-weight="700">AXM (-O3)</text>
+    <rect x="176" y="169" width="233" height="22" rx="5" fill="url(#barAxm)"/>
+    <text x="418" y="185" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700">203.79 ms</text>
+    <rect x="502" y="170" width="60" height="20" rx="10" fill="#064E3B" stroke="#34D399" stroke-opacity="0.6" stroke-width="0.9"/>
+    <text x="532" y="184" text-anchor="middle" fill="#6EE7B7" font-size="10.5" font-weight="700">fastest</text>
+
+    <text x="164" y="220" text-anchor="end" fill="#CBD5E1" font-weight="600">Pure C (-O3)</text>
+    <rect x="176" y="204" width="247" height="22" rx="5" fill="#94A3B8"/>
+    <text x="432" y="220" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">215.83 ms</text>
+
+    <text x="164" y="255" text-anchor="end" fill="#CBD5E1" font-weight="600">Rust (-O3)</text>
+    <rect x="176" y="239" width="293" height="22" rx="5" fill="#FB923C"/>
+    <text x="478" y="255" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">256.27 ms</text>
+  </g>
+
+  <!-- Panel 2: 02_dot_product isolated kernel -->
+  <rect x="36" y="308" width="576" height="170" rx="12" fill="#111C33" stroke="#1E293B" stroke-width="1"/>
+  <text x="56" y="336" fill="#F1F5F9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="700">02_dot_product</text>
+  <text x="184" y="336" fill="#94A3B8" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5">Isolated 10M f64 kernel (excludes 358 ms RAM init)</text>
+
+  <!-- Gridlines (x=176 to x=496 = 320px representing 22ms) -->
+  <g stroke="#1E293B" stroke-width="1" stroke-dasharray="3 3">
+    <line x1="176" y1="352" x2="176" y2="418"/>
+    <line x1="321" y1="352" x2="321" y2="418"/>
+    <line x1="467" y1="352" x2="467" y2="418"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#64748B" text-anchor="middle">
+    <text x="176" y="431">0</text>
+    <text x="321" y="431">10</text>
+    <text x="467" y="431">20 ms</text>
+  </g>
+
+  <!-- Bars for isolated dot_kernel: width = value/22 * 320 -->
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">
+    <text x="164" y="373" text-anchor="end" fill="#7DD3FC" font-weight="700">AXM @fast</text>
+    <rect x="176" y="357" width="265" height="22" rx="5" fill="url(#barAxm)"/>
+    <text x="450" y="373" fill="#F8FAFC" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700">18.24 ms</text>
+    <text x="520" y="373" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">restrict</text>
+
+    <text x="164" y="408" text-anchor="end" fill="#CBD5E1" font-weight="600">Pure C ptrs</text>
+    <rect x="176" y="392" width="268" height="22" rx="5" fill="#94A3B8"/>
+    <text x="453" y="408" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">18.43 ms</text>
+    <text x="520" y="408" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">no restrict</text>
+  </g>
+
+  <text x="56" y="454" fill="#94A3B8" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11">Note: OS page-faulting &amp; init of 160 MB arrays takes 357.95 ms (~95% of process time).</text>
+  <text x="56" y="469" fill="#64748B" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6">Full end-to-end wall time: AXM 384.03 ms · Pure C 372.82 ms · Rust 349.15 ms</text>
+
+  <!-- Panel 3 (Right): Native Binary Size + 03_secret_vault speed -->
+  <rect x="632" y="120" width="292" height="358" rx="12" fill="#111C33" stroke="#1E293B" stroke-width="1"/>
+  <text x="652" y="148" fill="#F1F5F9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="13.5" font-weight="700">Binary Size (bytes)</text>
+  <text x="652" y="168" fill="#94A3B8" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5">01_loop_sum release executable (linear scale)</text>
+
+  <!-- Linear scale bars: 4,607,648 B = 248px -->
+  <g transform="translate(652, 190)" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace">
+    <text x="0" y="14" fill="#7DD3FC" font-size="12" font-weight="700">AXM (-O3)</text>
+    <text x="252" y="14" text-anchor="end" fill="#F8FAFC" font-size="12" font-weight="700">15,928 B</text>
+    <rect x="0" y="21" width="252" height="14" rx="4" fill="#0B1324"/>
+    <rect x="0" y="21" width="3" height="14" rx="1.5" fill="#38BDF8"/>
+
+    <text x="0" y="59" fill="#CBD5E1" font-size="12" font-weight="600">Pure C (-O3)</text>
+    <text x="252" y="59" text-anchor="end" fill="#CBD5E1" font-size="12">15,928 B</text>
+    <rect x="0" y="66" width="252" height="14" rx="4" fill="#0B1324"/>
+    <rect x="0" y="66" width="3" height="14" rx="1.5" fill="#94A3B8"/>
+
+    <text x="0" y="104" fill="#CBD5E1" font-size="12" font-weight="600">Rust (-O3)</text>
+    <text x="252" y="104" text-anchor="end" fill="#CBD5E1" font-size="12">4,607,648 B</text>
+    <rect x="0" y="111" width="252" height="14" rx="4" fill="#0B1324"/>
+    <rect x="0" y="111" width="252" height="14" rx="4" fill="#FB923C"/>
+
+    <rect x="0" y="138" width="252" height="34" rx="8" fill="#0C4A6E" fill-opacity="0.4" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="126" y="160" text-anchor="middle" fill="#7DD3FC" font-size="12" font-weight="700">AXM is 289× smaller than Rust</text>
+  </g>
+
+  <line x1="652" y1="378" x2="904" y2="378" stroke="#1E293B" stroke-width="1"/>
+
+  <text x="652" y="402" fill="#F1F5F9" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" font-weight="700">03_secret_vault (median)</text>
+  <g transform="translate(652, 422)" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5">
+    <text x="0" y="0" fill="#7DD3FC">AXM (-O3)</text>
+    <text x="148" y="0" text-anchor="end" fill="#F8FAFC" font-weight="700">6.30 ms</text>
+    <text x="252" y="0" text-anchor="end" fill="#6EE7B7">9 LOC</text>
+
+    <text x="0" y="21" fill="#CBD5E1">Pure C (-O3)</text>
+    <text x="148" y="21" text-anchor="end" fill="#CBD5E1">6.14 ms</text>
+    <text x="252" y="21" text-anchor="end" fill="#94A3B8">75 LOC</text>
+
+    <text x="0" y="42" fill="#CBD5E1">Rust (-O3)</text>
+    <text x="148" y="42" text-anchor="end" fill="#CBD5E1">6.99 ms</text>
+    <text x="252" y="42" text-anchor="end" fill="#94A3B8">59 LOC</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="36" y="505" fill="#64748B" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.2">Source: docs/BENCHMARKS.md (linux/x64 · identical stdout on every workload)  ·  Reproduce: npm run axm -- bench</text>
+</svg>
