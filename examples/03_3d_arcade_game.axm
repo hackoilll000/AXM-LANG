@@ -1,0 +1,28 @@
+/// Flagship 3: Orbital Dodge — ECS Game & Unified Shader
+component Transform { x: f32, y: f32, z: f32 }
+component Velocity { vx: f32, vy: f32 }
+component Asteroid { radius: f32 }
+
+system Physics @fast {
+  par_for entity in query(Transform, Velocity) {
+    entity.x += entity.vx * 0.016
+    entity.y += entity.vy * 0.016
+  }
+}
+
+@shader(fragment)
+fn neon_grid(uv: vec2, time: f32) -> vec4 {
+  let pulse = sin(time * 2.0) * 0.5 + 0.5
+  let color = vec4(0.9, 0.66, 0.24, 1.0) * pulse
+  return color
+}
+
+game OrbitalDodge @timestep(16ms) @fps(60) {
+  hud: view { score: 0, lives: 3 }
+  audio: "synth_pulse"
+}
+
+pub fn main() -> i32 {
+  io.print("OrbitalDodge ECS loop ready at 60Hz")
+  return 0
+}

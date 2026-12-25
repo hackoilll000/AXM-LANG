@@ -1,0 +1,27 @@
+/// Flagship 4: Super-Optimized @fast Crypto CLI
+type Port = u16 where self in 1..=65535
+
+@fast
+pub fn optimize_demo(x: u64) -> u64 {
+  require x > 0
+  let dead = 0
+  let a = x + 0
+  let b = a * 8
+  let c = x ^ x
+  let d = 16 * 4
+  let _ = dead
+  return b + d
+}
+
+@fast
+pub fn hash_payload(secret: Secret<str>) -> str uses crypto {
+  let digest = blake3(secret)
+  io.print("Digest computed safely without secret leak")
+  return digest
+}
+
+pub fn main() -> i32 {
+  let blocks = 64 * 4
+  io.print("Crypto CLI ready ({blocks} blocks/batch)")
+  return 0
+}

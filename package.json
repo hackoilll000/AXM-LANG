@@ -1,7 +1,9 @@
 {
-  "name": "react-example",
+  "name": "axm-lang",
   "private": true,
-  "version": "0.0.0",
+  "version": "3.1.0",
+  "author": "AYUSH MONDAL (YT: TRB FIREOPS)",
+  "license": "Apache-2.0",
   "type": "module",
   "bin": {
     "axm": "./src/cli/axm.ts"

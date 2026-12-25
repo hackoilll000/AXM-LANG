@@ -1,0 +1,23 @@
+/// Flagship 1: FutureSafe — Post-Quantum Offline Vault
+/// Layer A: Ultra-short 5-line Intent Blueprint
+app FutureSafe @dark @pqc @offline @lock_ram {
+  vault Notes { title: str, body: Secret<str>, updated: time }
+  ui.auto(Notes, search: true, biometric: true, theme: #121214)
+}
+
+/// Layer B: Explicit cryptographic helper & verified contract
+type KeyBits = u16 where self in 256..=1024
+
+pub fn seal_entry(note: Secret<str>, key_id: str) -> str uses crypto {
+  require key_id != ""
+  let sealed = encrypt(note, ML_KEM_1024)
+  io.print("Entry sealed with ML-KEM-1024")
+  return sealed
+}
+
+pub fn main() -> i32 {
+  let version = 3
+  let rounds = 4 * 8
+  io.print("FutureSafe v{version} initialized ({rounds} key rounds)")
+  return 0
+}

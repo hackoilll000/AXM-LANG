@@ -425,9 +425,13 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
   }
   lines.push('');
 
-  const emitZeroWipes = (secrets: Array<{ name: string; isPtr: boolean }>, indent: string) => {
+  type SecretEntry = { name: string; kind: 'stack_buf' | 'ptr' | 'scalar' };
+
+  const emitZeroWipes = (secrets: SecretEntry[], indent: string) => {
     for (const sec of secrets) {
-      if (sec.isPtr) {
+      if (sec.kind === 'stack_buf') {
+        lines.push(`${indent}axm_secure_zero(${sec.name}, sizeof(${sec.name}));`);
+      } else if (sec.kind === 'ptr') {
         lines.push(`${indent}if (${sec.name}) axm_secure_zero((void *)${sec.name}, strlen(${sec.name}));`);
       } else {
         lines.push(`${indent}axm_secure_zero(&${sec.name}, sizeof(${sec.name}));`);
@@ -543,7 +547,7 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
     stmts: Stmt[],
     cRet: string,
     localTypes: Map<string, string>,
-    secrets: Array<{ name: string; isPtr: boolean }>,
+    secrets: SecretEntry[],
     indent: string
   ) => {
     for (const st of stmts) {
@@ -557,10 +561,17 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
         }
         localTypes.set(st.name, cType);
         const initExpr = st.init ? renderExprC(st.init) : '0';
-        lines.push(`${indent}${cType} ${st.name} = ${initExpr};`);
-        lines.push(`${indent}(void)${st.name};`);
-        if (isSecret) {
-          secrets.push({ name: st.name, isPtr: cType === 'const char *' });
+        if (isSecret && cType === 'const char *' && st.init?.kind === 'string') {
+          // Mutable stack buffer prevents segfault when zero-wiping string literals (.rodata)
+          lines.push(`${indent}char ${st.name}[] = ${initExpr};`);
+          lines.push(`${indent}(void)${st.name};`);
+          secrets.push({ name: st.name, kind: 'stack_buf' });
+        } else {
+          lines.push(`${indent}${cType} ${st.name} = ${initExpr};`);
+          lines.push(`${indent}(void)${st.name};`);
+          if (isSecret) {
+            secrets.push({ name: st.name, kind: cType === 'const char *' ? 'ptr' : 'scalar' });
+          }
         }
       } else if (st.kind === 'assign') {
         lines.push(`${indent}${st.target} ${st.op} ${renderExprC(st.value)};`);
@@ -610,12 +621,12 @@ export function emitC11(ast: AstModule, ir?: IrResult): string {
     if (d.kind === 'fn') {
       const cRet = axmTypeToC(d.returnType ?? 'void');
       const localTypes = new Map<string, string>();
-      const secrets: Array<{ name: string; isPtr: boolean }> = [];
+      const secrets: SecretEntry[] = [];
       for (const p of d.params ?? []) {
         const pt = axmTypeToC(p.typeText);
         localTypes.set(p.name, pt);
         if (/Secret\s*</.test(p.typeText)) {
-          secrets.push({ name: p.name, isPtr: pt === 'const char *' });
+          secrets.push({ name: p.name, kind: pt === 'const char *' ? 'ptr' : 'scalar' });
         }
       }
       const cParams = (d.params ?? []).map((p) => `${axmTypeToC(p.typeText)} ${p.name}`).join(', ') || 'void';

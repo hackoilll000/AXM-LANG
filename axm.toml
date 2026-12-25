@@ -1,0 +1,29 @@
+[package]
+name = "axm-lang"
+version = "3.1.0"
+edition = "2026"
+authors = ["AYUSH MONDAL (YT: TRB FIREOPS)"]
+entry = "examples/01_futuresafe_app.axm"
+license = "Apache-2.0"
+
+[build]
+target = "web"
+mode = "release"
+superopt = true
+deterministic = true
+
+[capabilities]
+crypto = true
+fs.read = ["./vault"]
+fs.write = ["./vault"]
+net = false
+gpu = true
+hw.mmio = false
+ffi = false
+
+[security]
+taint_tracking = true
+lock_ram = true
+pqc_suite = "ML-KEM-1024"
+allow_unsafe = false
+forbid_telemetry = true

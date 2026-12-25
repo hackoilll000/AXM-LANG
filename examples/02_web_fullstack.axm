@@ -1,0 +1,36 @@
+/// Flagship 2: Full-Stack Reactive Website + i18n + SQL API
+theme Obsidian {
+  bg: #121214
+  surface: #18181B
+  accent: #E5A93C
+  radius: 10px
+}
+
+i18n Copy {
+  en: { title: "AXM Portal", status: "Offline-First Ready" }
+  hi: { title: "AXM पोर्टल", status: "ऑफ़लाइन तैयार" }
+  ar: { title: "بوابة AXM", status: "جاهز بدون إنترنت" }
+}
+
+view HeroPanel @a11y {
+  layout: grid 2fr 1fr gap 24px
+  heading Copy.title
+  text Copy.status
+}
+
+style HeroPanel {
+  padding: 24px
+  background: #18181B
+  border-radius: 10px
+}
+
+server ApiServer @http3 @offline {
+  GET "/api/notes" => query { SELECT id, title, updated FROM notes ORDER BY updated DESC }
+  POST "/api/notes" => query { INSERT INTO notes (title, body) VALUES (:title, :body) }
+  WS "/api/mesh" => mesh_handler
+}
+
+pub fn main() -> i32 {
+  io.print("Full-stack server bound on :3000")
+  return 0
+}

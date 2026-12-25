@@ -51,13 +51,19 @@ export default function App() {
     <div className="h-screen flex flex-col bg-[#121214] text-[#F0F0F2] overflow-hidden">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="flex items-center justify-between gap-8 px-5 h-14 border-b border-[#27272E] bg-[#141417] shrink-0">
-        {/* Zone 1: Single-element wordmark */}
+        {/* Zone 1: Brand mark + wordmark */}
         <button
           onClick={() => setSection('compiler')}
-          className="text-base font-semibold tracking-tight text-[#F0F0F2] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] rounded"
+          className="flex items-center gap-2.5 text-base font-semibold tracking-tight text-[#F0F0F2] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C] rounded"
           style={{ fontFamily: 'var(--font-display)' }}
         >
-          AXM Workbench
+          <img
+            src="/assets/axm_logo.jpg"
+            alt="AXM Logo"
+            referrerPolicy="no-referrer"
+            className="w-7 h-7 rounded-md object-cover border border-[#27272E]"
+          />
+          <span>AXM Workbench</span>
         </button>
 
         {/* Zone 2: 5 single-line text navigation tabs */}
@@ -113,6 +119,25 @@ export default function App() {
         {section === 'specs' && <SpecsView />}
         {section === 'tests' && <TestsView />}
       </main>
+
+      {/* Creator Credit Bar */}
+      <footer className="flex items-center justify-between px-5 h-8 border-t border-[#27272E] bg-[#141417] text-[11px] text-[#A1A1AA] shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <img
+            src="/assets/aistudio/IMG_20260920_231703_8a7f52f4.png"
+            alt="AYUSH MONDAL"
+            referrerPolicy="no-referrer"
+            className="w-4 h-4 rounded-full object-cover object-top border border-[#27272E]"
+          />
+          <span className="truncate">
+            Created by <strong className="font-semibold text-[#F0F0F2]">AYUSH MONDAL</strong> · YT:{' '}
+            <strong className="font-semibold text-[#E5A93C]">TRB FIREOPS</strong>
+          </span>
+        </div>
+        <span className="whitespace-nowrap shrink-0 font-mono text-[10px] text-[#71717A]">
+          AXM v3.1.0 · Apache-2.0
+        </span>
+      </footer>
     </div>
   );
 }

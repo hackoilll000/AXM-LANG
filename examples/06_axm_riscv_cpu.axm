@@ -1,0 +1,31 @@
+/// Flagship 6: Synthesizable Silicon — Alu8 & AXM-Core RV32I
+chip Alu8 @hw(clock: 100MHz) {
+  in  a: u8, b: u8, op: u2
+  out y: u8, zero: u1
+
+  comb {
+    y = match op {
+      0b00 => a +% b,
+      0b01 => a -% b,
+      0b10 => a & b,
+      0b11 => a | b,
+    }
+    zero = if y == 0 { 1 } else { 0 }
+  }
+}
+
+chip AxmRiscVCore @hw(clock: 100MHz) {
+  in  clk: u1, rst_n: u1, instr: u32
+  out pc: u32, alu_out: u32, zero: u1
+  reg state_pc: u32
+
+  comb {
+    alu_out = instr & 0xFFFF
+    zero = if alu_out == 0 { 1 } else { 0 }
+  }
+
+  sync(clk.posedge) {
+    state_pc = state_pc + 4
+    pc = state_pc
+  }
+}
