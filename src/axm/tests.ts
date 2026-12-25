@@ -995,6 +995,98 @@ view Counter {
     assert(b.includes('def add(a, b):') && b.includes('export function createAxmBridge') && b.includes('pub extern "C" fn axm_wrap_sub'), `expected runnable bridges: ${b}`);
   });
 
+  // --- AXM v4.0 Formal Proof Obligation Engine & Interval Prover ---
+  t('v4.0 Proof', 'refutes static division by zero with named goal_id and counterexample', () => {
+    const out = compileAxm('fn bad() -> i32 { return 10 / 0 }', noNetToml, 'div0.axm');
+    assert(!out.success, 'expected failure');
+    assert(out.diagnostics.some((d) => d.code === 'AXM-ARITH-001'), 'expected AXM-ARITH-001');
+    const goal = out.sema.proofObligations.find((g) => g.kind === 'div_nonzero' && g.status === 'refuted');
+    assert(Boolean(goal && goal.goal_id.startsWith('PO-') && goal.counterexample), 'expected refuted div_nonzero goal');
+  });
+
+  t('v4.0 Proof', 'discharges div_nonzero with require guard and fails --strict-proofs without it', () => {
+    const unguarded = 'fn div_u(a: i32, b: i32) -> i32 { return a / b }';
+    const strictFail = compileAxm(unguarded, noNetToml, 'du.axm', { strictProofs: true });
+    assert(!strictFail.success, 'expected strictProofs failure on unproven divisor');
+    assert(strictFail.sema.proofObligations.some((g) => g.kind === 'div_nonzero' && g.status === 'unproven'), 'expected unproven div_nonzero');
+
+    const guarded = 'fn div_g(a: i32, b: i32) -> i32 { require b != 0\n  return a / b }';
+    const strictOk = compileAxm(guarded, noNetToml, 'dg.axm', { strictProofs: true });
+    assert(strictOk.success, `expected strictProofs pass with require: ${JSON.stringify(strictOk.diagnostics)}`);
+    assert(strictOk.sema.proofObligations.some((g) => g.kind === 'div_nonzero' && g.status === 'proven'), 'expected proven div_nonzero');
+  });
+
+  t('v4.0 Proof', 'refutes out-of-bounds array index (AXM-PROOF-002) and proves valid index', () => {
+    const oob = 'fn f() -> i32 { let nums = [10, 20, 30, 40]\n  return nums[10] }';
+    const outOob = compileAxm(oob, noNetToml, 'oob.axm');
+    assert(!outOob.success && outOob.diagnostics.some((d) => d.code === 'AXM-PROOF-002'), 'expected AXM-PROOF-002');
+
+    const ok = 'fn f() -> i32 { let nums = [10, 20, 30, 40]\n  return nums[2] }';
+    const outOk = compileAxm(ok, noNetToml, 'ok_idx.axm', { strictProofs: true });
+    assert(outOk.success, 'expected proven in-bounds index');
+    assert(outOk.sema.proofObligations.some((g) => g.kind === 'array_bounds' && g.status === 'proven'), 'expected proven array_bounds');
+  });
+
+  t('v4.0 Proof', 'proves array bounds across for i in 0..4 loop range', () => {
+    const src = 'fn sum4() -> i32 {\n  let nums = [10, 20, 30, 40]\n  let mut s = 0\n  for i in 0..4 {\n    s = s + nums[i]\n  }\n  return s\n}';
+    const out = compileAxm(src, noNetToml, 'for_b.axm', { strictProofs: true });
+    assert(out.success, `expected loop bounds proven: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.sema.proofObligations.some((g) => g.kind === 'array_bounds' && g.status === 'proven'), 'expected proven loop index');
+  });
+
+  t('v4.0 Proof', 'refutes u8 non-wrapping overflow (AXM-PROOF-003) and allows wrapping +%', () => {
+    const bad = 'fn ovf() -> u8 {\n  let a: u8 = 200\n  let b: u8 = 100\n  return a + b\n}';
+    const outBad = compileAxm(bad, noNetToml, 'ovf.axm');
+    assert(!outBad.success && outBad.diagnostics.some((d) => d.code === 'AXM-PROOF-003'), 'expected AXM-PROOF-003');
+
+    const wrap = 'fn wrp() -> u8 {\n  let a: u8 = 200\n  let b: u8 = 100\n  return a +% b\n}';
+    const outWrap = compileAxm(wrap, noNetToml, 'wrp.axm');
+    assert(!outWrap.diagnostics.some((d) => d.code === 'AXM-PROOF-003'), 'wrapping +% must not trigger overflow');
+  });
+
+  t('v4.0 Proof', 'refutes contradicted ensure postcondition (AXM-PROOF-004) and proves valid return', () => {
+    const bad = 'fn low() -> i32 {\n  ensure result >= 10\n  return 3\n}';
+    const outBad = compileAxm(bad, noNetToml, 'ens_bad.axm');
+    assert(!outBad.success && outBad.diagnostics.some((d) => d.code === 'AXM-PROOF-004'), 'expected AXM-PROOF-004');
+
+    const ok = 'fn hi() -> i32 {\n  ensure result >= 10\n  return 42\n}';
+    const outOk = compileAxm(ok, noNetToml, 'ens_ok.axm', { strictProofs: true });
+    assert(outOk.success, 'expected proven ensure');
+    assert(outOk.sema.proofObligations.some((g) => g.kind === 'postcondition' && g.status === 'proven'), 'expected proven postcondition');
+  });
+
+  t('v4.0 Proof', 'enforces loop invariant under --strict-proofs (AXM-PROOF-005)', () => {
+    const missing = 'fn lp() -> i32 {\n  let mut i = 0\n  while i < 5 {\n    i = i + 1\n  }\n  return i\n}';
+    const outMissing = compileAxm(missing, noNetToml, 'lp1.axm', { strictProofs: true });
+    assert(!outMissing.success && outMissing.diagnostics.some((d) => d.code === 'AXM-PROOF-005'), 'expected AXM-PROOF-005');
+
+    const withInv = 'fn lp() -> i32 {\n  let mut i = 0\n  while i < 5 {\n    invariant i >= 0\n    i = i + 1\n  }\n  return i\n}';
+    const outWithInv = compileAxm(withInv, noNetToml, 'lp2.axm', { strictProofs: true });
+    assert(outWithInv.success, `expected pass with invariant: ${JSON.stringify(outWithInv.diagnostics)}`);
+  });
+
+  t('v4.0 Proof', 'narrows divisor interval inside if branch and via refinement types', () => {
+    const branch = 'fn safe_div(x: i32) -> i32 {\n  if x > 0 {\n    return 100 / x\n  }\n  return 0\n}';
+    const outBranch = compileAxm(branch, noNetToml, 'br.axm', { strictProofs: true });
+    assert(outBranch.success, `expected branch-narrowed division proven: ${JSON.stringify(outBranch.diagnostics)}`);
+
+    const ref = 'type Pos = u8 where self in 1..=100\nfn rdiv(p: Pos) -> i32 {\n  return 100 / p\n}';
+    const outRef = compileAxm(ref, noNetToml, 'ref.axm', { strictProofs: true });
+    assert(outRef.success, `expected refinement division proven: ${JSON.stringify(outRef.diagnostics)}`);
+  });
+
+  t('v4.0 Proof', 'strictProofs keeps autoFixPatch code-focused without weakening contracts', () => {
+    const out = compileAxm('fn d(a: i32, b: i32) -> i32 { return a / b }', noNetToml, 'fix.axm', { strictProofs: true });
+    const diag = out.diagnostics.find((d) => d.code === 'AXM-ARITH-001');
+    assert(Boolean(diag?.autoFixPatch?.replacement.includes('require b != 0')), 'expected require b != 0 auto-fix');
+  });
+
+  t('v4.0 Proof', 'example 01 populates proofObligations cleanly with 0 errors', () => {
+    const src = `type KeyBits = u16 where self in 256..=1024\npub fn main() -> i32 {\n  require 1 == 1\n  let rounds = 4 * 8\n  return 0\n}`;
+    const out = compileAxm(src, noNetToml, 'ex01.axm');
+    assert(out.success && out.sema.proofObligations.length >= 1, 'expected populated proofObligations');
+  });
+
   return cases.map((tc, idx) => {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {

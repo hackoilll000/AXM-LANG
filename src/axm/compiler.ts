@@ -20,6 +20,7 @@ import {
 
 export interface CompileOptions {
   fileExists?: (path: string) => boolean;
+  strictProofs?: boolean;
 }
 
 export interface CompileOutput {
@@ -51,6 +52,7 @@ export function compileAxm(
   const parseRes = parseAxm(source, fileName);
   const sema = analyzeSemantics(parseRes.ast, manifestRes.manifest, source, {
     fileExists: options.fileExists,
+    strictProofs: options.strictProofs,
   });
   const ir = buildAndOptimizeIr(parseRes.ast);
 

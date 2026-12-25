@@ -22,6 +22,27 @@ export interface AutoFixPatch {
   span: Span;
 }
 
+export type ProofStatus = 'proven' | 'unproven' | 'refuted';
+export type ProofKind =
+  | 'precondition'
+  | 'postcondition'
+  | 'loop_invariant'
+  | 'div_nonzero'
+  | 'array_bounds'
+  | 'int_overflow';
+
+export interface ProofObligation {
+  goal_id: string;
+  fn_name: string;
+  kind: ProofKind;
+  expr: string;
+  span: Span;
+  status: ProofStatus;
+  interval?: [number, number];
+  counterexample?: string;
+  hint?: string;
+}
+
 export interface Diagnostic {
   code: string;
   severity: Severity;

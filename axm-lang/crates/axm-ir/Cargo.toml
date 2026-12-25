@@ -1,0 +1,13 @@
+[package]
+name = "axm-ir"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+axm-diag = { path = "../axm-diag" }
+axm-parser = { path = "../axm-parser" }
+
+[lints]
+workspace = true

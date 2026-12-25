@@ -8,12 +8,14 @@
  * 5. Honest contract verification (constant/interval evaluation vs runtime guards)
  */
 
-import { Diagnostic, makeSpan } from './diagnostics';
+import { Diagnostic, ProofObligation, makeSpan } from './diagnostics';
 import { AxmManifest, isCapabilityAllowed } from './manifest';
 import { AstModule, Expr, Stmt, parseAxm } from './parser';
+import { runProofEngine } from './proofs';
 
 export interface SemaReport {
   diagnostics: Diagnostic[];
+  proofObligations: ProofObligation[];
   capabilitiesUsed: string[];
   taintedBindings: string[];
   verifiedContracts: number;
@@ -54,7 +56,7 @@ export function analyzeSemantics(
   ast: AstModule,
   manifest: AxmManifest,
   source: string,
-  options: { isExpandedAudit?: boolean; fileExists?: (path: string) => boolean } = {}
+  options: { isExpandedAudit?: boolean; fileExists?: (path: string) => boolean; strictProofs?: boolean } = {}
 ): SemaReport {
   const diagnostics: Diagnostic[] = [];
   const capsUsed = new Set<string>();
@@ -735,9 +737,24 @@ export function analyzeSemantics(
     }
   }
 
+  // 7. AXM v4.0 Formal Proof Obligation Engine & Interval Abstract Interpreter
+  const existingArithLines = new Set<string>(
+    diagnostics
+      .filter((d) => d.code === 'AXM-ARITH-001')
+      .map((d) => `${d.span.file}:${d.span.line}`)
+  );
+  const proofRes = options.isExpandedAudit
+    ? { obligations: [], diagnostics: [] }
+    : runProofEngine(ast, {
+        strictProofs: options.strictProofs,
+        existingArithErrorLines: existingArithLines,
+      });
+  diagnostics.push(...proofRes.diagnostics);
+
   const hasError = diagnostics.some((d) => d.severity === 'error');
   return {
     diagnostics,
+    proofObligations: proofRes.obligations,
     capabilitiesUsed: Array.from(capsUsed).sort(),
     taintedBindings: Array.from(taintedBindings).sort(),
     verifiedContracts,

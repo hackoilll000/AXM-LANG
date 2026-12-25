@@ -135,7 +135,7 @@ export default function App() {
           </span>
         </div>
         <span className="whitespace-nowrap shrink-0 font-mono text-[10px] text-[#71717A]">
-          AXM v3.1.0 · Apache-2.0
+          AXM v4.0.0 · Apache-2.0
         </span>
       </footer>
     </div>

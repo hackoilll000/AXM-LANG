@@ -6,6 +6,10 @@ members = [
     "crates/axm-lexer",
     "crates/axm-parser",
     "crates/axm-sema",
+    "crates/axm-ir",
+    "crates/axm-crypto",
+    "crates/axm-codegen",
+    "crates/axm-cli",
 ]
 
 [workspace.package]

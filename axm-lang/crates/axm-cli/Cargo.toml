@@ -1,0 +1,22 @@
+[package]
+name = "axm-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "axm"
+path = "src/main.rs"
+
+[dependencies]
+axm-codegen = { path = "../axm-codegen" }
+axm-crypto = { path = "../axm-crypto" }
+axm-diag = { path = "../axm-diag" }
+axm-ir = { path = "../axm-ir" }
+axm-manifest = { path = "../axm-manifest" }
+axm-parser = { path = "../axm-parser" }
+axm-sema = { path = "../axm-sema" }
+
+[lints]
+workspace = true

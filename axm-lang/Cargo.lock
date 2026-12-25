@@ -3,8 +3,41 @@
 version = 4
 
 [[package]]
+name = "axm-cli"
+version = "4.0.0"
+dependencies = [
+ "axm-codegen",
+ "axm-crypto",
+ "axm-diag",
+ "axm-ir",
+ "axm-manifest",
+ "axm-parser",
+ "axm-sema",
+]
+
+[[package]]
+name = "axm-codegen"
+version = "4.0.0"
+dependencies = [
+ "axm-crypto",
+ "axm-parser",
+]
+
+[[package]]
+name = "axm-crypto"
+version = "4.0.0"
+
+[[package]]
 name = "axm-diag"
 version = "4.0.0"
+
+[[package]]
+name = "axm-ir"
+version = "4.0.0"
+dependencies = [
+ "axm-diag",
+ "axm-parser",
+]
 
 [[package]]
 name = "axm-lexer"

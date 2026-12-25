@@ -1,0 +1,13 @@
+[package]
+name = "axm-codegen"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+axm-crypto = { path = "../axm-crypto" }
+axm-parser = { path = "../axm-parser" }
+
+[lints]
+workspace = true

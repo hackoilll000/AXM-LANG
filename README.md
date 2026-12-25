@@ -2,44 +2,44 @@
   <img src="./public/assets/axm_logo.jpg" alt="AXM Logo" width="112" />
 </p>
 
-# AXM-LANG (v3.1)
+# AXM-LANG (v4.0)
 
 **Created by AYUSH MONDAL · YouTube: TRB FIREOPS**
 
-**AXM** (`.axm`) is an offline-first, zero-trust omni-domain programming and hardware synthesis toolchain with an interactive browser workbench and a real CLI (`axm`). It compiles `.axm` sources across web UI, native C11, bytecode VM, WGSL compute/shaders, and IEEE 1800-2017 SystemVerilog RTL.
+**AXM** (`.axm`) is an offline-first, zero-trust omni-domain programming and hardware synthesis language featuring dual toolchains:
+1. **TypeScript Compiler Workbench & CLI (`src/`)** — 167/167 tests passing, browser IDE, reactive HTML, C11, VM, WGSL, and IEEE 1800-2017 SystemVerilog RTL.
+2. **Native Zero-Unsafe Rust Toolchain (`axm-lang/`)** — 9-crate Cargo workspace (`unsafe_code = "forbid"`, zero external crates), 42/42 tests passing, 0 clippy warnings, E-Graph superoptimizer, pure-Rust FIPS 180-4 SHA-256 / RFC 2104 HMAC / RFC 5869 HKDF / RFC 8439 ChaCha20-Poly1305 AEAD, and native `axm` binary.
 
-## Verified v3.1.1 Capabilities
-- **Balanced-Block Parser & Statement AST (`src/axm/parser.ts`):** Recursive-descent + Pratt expression parser (`..`, `..=`, `|>`, `??`), balanced-brace `comb`/`sync` hardware blocks, multi-line intent blueprints (`vault`, `ui.auto`, `crud`, `auth`, `sync.p2p`), `actor`, `chan`, `async fn`, `await`, `defer`, `break`, `continue`, `match` expressions, closures, struct literals, array literals/indexing, and balanced `on_click={ ... }` view attributes.
-- **Zero-Trust Security & Taint Engine (`src/axm/sema.ts`):**
-  - Comment/string-aware global capability auditing (prevents comment-masking calls and `@unsafe`).
-  - Fixed-point `Secret<T>` taint tracking across `let`, mutable reassignments, string interpolations, and inter-procedural helper returns (with `ct_eq` recognized as a constant-time boolean sanitizer).
-  - Per-argument sink checks (prevents sanitizer piggybacking), bidirectional `AXM-SEC-202` constant-time warnings, and `AXM-SEC-203` SQL injection blocking inside `query { ... }` blocks.
-  - Per-scope `AXM-TYPE-101` undefined identifier checks, `AXM-ARITH-001` compile-time division/modulo-by-zero checks, and `AXM-RES-001`/`AXM-RES-002` cyclic & missing-import verification.
-  - Recursive semantic/capability auditing of expanded blueprint code + constant arithmetic contract proofs (`AXM-SMT-001/002/003`).
-- **IR Optimizer (`src/axm/ir.ts`):** Constant folding, E-Graph algebraic rewrites, dead-code elimination, and GPU offload detection.
-- **Multi-Target Backends (`src/axm/codegen.ts`, `src/axm/hwSim.ts`):**
-  - **C11:** Compiles with `gcc -std=c11 -Wall -Wextra -Werror`, real FIPS 180-4 SHA-256 digest runtime, struct literals, `for..in`/`break`/`continue`, `match` ternaries, fixed arrays, hoisted closures, LIFO `defer`, `"true"`/`"false"` boolean formatting, mutable stack buffers for `Secret<str>` locals and call-site literals, and `AXM-GEN-001` diagnostics for unsupported constructs.
-  - **Bytecode VM:** Executes structs/field access, arrays/indexing, `match`, `for..in`/`break`/`continue`, `|>`, `??`, closures, LIFO `defer`, and 2D numeric `Tensor.matmul`.
-  - **Reactive Web:** Deduplicated `:root` CSS variables, typed unquoted signals, live `<span data-axm-bind="..."></span>` DOM updates, and compiled `on_click={ ... }` handlers.
-  - **SystemVerilog & RTL Simulator:** Inline `lhs = if cond { a } else { b }` ternary lowering, nested `if / else if / else`, braced `match` -> `unique case`/`endcase`, `always_comb`/`always_ff`, plus `simulateChipAst` with IEEE 1364 `.vcd` output.
-  - **WGSL & Interop:** Preserves typed WGSL params/return types (attaching `@builtin(global_invocation_id)` only on `@compute`/`@kernel`) and emits runnable FFI wrappers for C, Python, JS, Rust, and SystemVerilog.
-- **Ecosystem:** `std/core.axm`, `std/math.axm`, `editors/vscode/axm.tmLanguage.json`, `.github/workflows/ci.yml`, `axm repl`, and `axm dev`.
-- **Automated Tests:** 157/157 TypeScript unit & regression tests (`src/axm/tests.ts`) + 21/21 native Rust workspace Phase 1 tests (`axm-lang/`).
+## Verified v4.0 Capabilities
+- **Formal Proof Obligation Engine (`src/axm/proofs.ts`):** Intra-procedural interval abstract interpreter generating named `ProofObligation` goals (`PO-XXX:<kind>@<fn>:L<line>`) with `status: "proven" | "unproven" | "refuted"`, counterexamples, and code-focused `auto_fix_patch`. Enforces `AXM-ARITH-001` (div/mod by zero), `AXM-PROOF-002` (array bounds), `AXM-PROOF-003` (fixed-width non-wrapping overflow vs safe `+%`/`-%`), `AXM-PROOF-004` (`ensure` postconditions), `AXM-PROOF-005` (loop `invariant`), and `--strict-proofs`.
+- **AI-Native Contract-First Kit:** [`AGENTS.md`](./AGENTS.md) and [`docs/AXM_SKILL.md`](./docs/AXM_SKILL.md) plus machine-readable `proof_obligations[]` in `axm check --format=json`.
+- **Balanced-Block Parser & Statement AST (`src/axm/parser.ts`, `axm-parser`):** Pratt expression parser (`..`, `..=`, `|>`, `??`), balanced-brace `comb`/`sync` hardware blocks, multi-line blueprints (`vault`, `ui.auto`, `crud`, `auth`, `sync.p2p`), `actor`, `chan`, `async fn`, `await`, `defer`, `break`, `continue`, `match`, closures, structs, arrays, and balanced `on_click={ ... }`.
+- **Zero-Trust Security & Taint Engine (`src/axm/sema.ts`, `axm-sema`):** Comment/string-aware capability audit, fixed-point `Secret<T>` taint tracking (with `ct_eq` sanitizer), bidirectional `AXM-SEC-202` constant-time warnings, `AXM-SEC-203` SQL injection blocking, `AXM-TYPE-101` undefined identifier checks, and `AXM-RES-001`/`AXM-RES-002` cyclic & missing-import verification.
+- **Native Rust IR & Crypto (`axm-ir`, `axm-crypto`):** Basic-block SSA IR with E-Graph equality saturation, CSE, DCE, and constant-time crypto barriers; pure-Rust SHA-256, HMAC-SHA256, HKDF-SHA256, ChaCha20-Poly1305 AEAD, `ct_eq`, and drop-zeroizing `SecretBytes`.
+- **Multi-Target Backends (`src/axm/codegen.ts`, `axm-codegen`):** Strict C11 (`gcc -std=c11 -Wall -Wextra`), VM, reactive Web HTML, WGSL shaders, IEEE 1800-2017 SystemVerilog RTL, and runnable interop bridges.
+- **Ecosystem:** `std/core.axm`, `std/math.axm`, `editors/vscode/axm.tmLanguage.json`, `.github/workflows/ci.yml`, `axm repl`, `axm dev`, and `axm bench`.
 
 ## CLI Quickstart
-Run via `npm run axm -- <command>` or `npx tsx src/cli/axm.ts <command>`. Every command supports `--format=json` and exits non-zero on errors.
-
+### TypeScript CLI (`src/cli/axm.ts`)
 ```bash
 npm run axm -- check examples/01_futuresafe_app.axm --format=json
+npm run axm -- check examples/01_futuresafe_app.axm --strict-proofs --format=json
 npm run axm -- run examples/01_futuresafe_app.axm
 npm run axm -- build examples/01_futuresafe_app.axm --target=c11 --out=dist/futuresafe.c
 npm run axm -- build examples/01_futuresafe_app.axm --target=web --out=dist/futuresafe.html
 npm run axm -- build examples/06_axm_riscv_cpu.axm --target=sv --out=dist/riscv.sv
-npm run axm -- fmt examples/01_futuresafe_app.axm
 npm run axm -- sim alu8 --format=json
-npm run axm -- repl
-npm run axm -- dev examples/02_web_fullstack.axm --port=3001
 npm run axm -- test
+```
+
+### Native Rust CLI (`axm-lang/`)
+```bash
+cargo test --manifest-path axm-lang/Cargo.toml --workspace
+cargo build --manifest-path axm-lang/Cargo.toml --release --bin axm
+./axm-lang/target/release/axm check examples/01_futuresafe_app.axm
+./axm-lang/target/release/axm run examples/01_futuresafe_app.axm
+./axm-lang/target/release/axm ir examples/04_superopt_crypto_cli.axm --opt=2
+./axm-lang/target/release/axm bench
 ```
 
 ## Interactive Workbench
@@ -47,7 +47,7 @@ npm run axm -- test
 npm install
 npm run dev
 ```
-Open on port `3000` to edit `.axm` examples and `axm.toml`, inspect diagnostics/IR/C11/Web/SV/WGSL outputs, simulate RV32I/Alu8 waveforms, preview UI apps, browse `docs/AXM_SPEC.md`, and run all 146 tests.
+Open on port `3000` to edit `.axm` examples and `axm.toml`, inspect diagnostics/proofs/IR/C11/Web/SV/WGSL outputs, simulate RV32I/Alu8 waveforms, preview UI apps, and run the full test suite.
 
 ## Author & Credits
 <p align="left">

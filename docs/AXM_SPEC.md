@@ -1,4 +1,4 @@
-# AXM Language Specification (v3.1 — Verified Implementation)
+# AXM Language Specification (v4.0 — Verified Implementation)
 
 AXM (`.axm`) is an omni-domain, offline-first, zero-trust programming and hardware synthesis language unifying web UI, backend APIs, systems programming, GPU compute, AI tensors, and synthesizable RTL silicon under one canonical syntax.
 
@@ -135,4 +135,25 @@ Run via `npx tsx src/cli/axm.ts <command>` or `npm run axm -- <command>`:
 - **C11:** Real FIPS 180-4 SHA-256 (`axm_sha256_hex`), mutable stack buffers for `Secret<str>` literals and call-site arguments, hoisted closures, LIFO `defer`, and `"true"`/`"false"` boolean printing.
 - **Web:** Deduplicated `:root` CSS vars, typed unquoted signals, `<span data-axm-bind="..."></span>` live updates, and compiled `on_click` `.get()`/`.set()` handlers.
 - **WGSL & SystemVerilog:** Typed WGSL params/return types (`@builtin(global_invocation_id)` only on `@compute`/`@kernel`); inline `lhs = if cond { a } else { b }` SV ternary lowering.
-- **CLI & Ecosystem:** `axm repl`, `axm dev <file>`, `std/core.axm`, `std/math.axm`, `editors/vscode/axm.tmLanguage.json`, `.github/workflows/ci.yml`.
+- **CLI & Ecosystem:** `axm repl`, `axm dev <file>`, `axm check --strict-proofs`, `std/core.axm`, `std/math.axm`, `editors/vscode/axm.tmLanguage.json`, `.github/workflows/ci.yml`, `AGENTS.md`, `docs/AXM_SKILL.md`.
+
+## v4.0 Formal Proof Obligation Engine (`src/axm/proofs.ts`)
+- Every `require`, `ensure`, `invariant`, integer division/modulo, array index, and fixed-width arithmetic operation (`u8`..`u64`, `i8`..`i64`) emits a named `ProofObligation` (`PO-XXX:<kind>@<fn>:L<line>`) with `status: "proven" | "unproven" | "refuted"`, optional `interval`, `counterexample`, and code-focused `hint`.
+- `axm check --format=json` includes `proof_obligations[]` for machine-readable agent verification loops.
+- `axm check --strict-proofs` (also supported on `run` and `build`) fails compilation with exit code `1` on any `unproven` or `refuted` obligation.
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `AXM-ARITH-001` | `error` | Static division/modulo by zero, or unproven divisor under `--strict-proofs`. |
+| `AXM-PROOF-002` | `error` | Provably out-of-bounds array index (or unproven under `--strict-proofs`). |
+| `AXM-PROOF-003` | `error` | Provable fixed-width non-wrapping overflow (`+%`/`-%` remain allowed). |
+| `AXM-PROOF-004` | `error` | `ensure` postcondition contradicted by returned expression interval. |
+| `AXM-PROOF-005` | `error` | Missing loop `invariant` on `while` loop under `--strict-proofs`. |
+
+## Native Zero-Unsafe Rust Toolchain (`axm-lang/`)
+A 9-crate Cargo workspace (`edition = "2021"`, `unsafe_code = "forbid"`, zero external dependencies):
+- `axm-diag`, `axm-manifest`, `axm-lexer`, `axm-parser`, `axm-sema`
+- `axm-ir` (SSA IR, E-Graph equality saturation, CSE, DCE, constant-time crypto barriers)
+- `axm-crypto` (pure-Rust FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, RFC 5869 HKDF-SHA256, RFC 8439 ChaCha20-Poly1305 AEAD, `ct_eq`, drop-zeroizing `SecretBytes`)
+- `axm-codegen` (C11, Web HTML, WGSL, SystemVerilog RTL, pure-Rust execution VM)
+- `axm-cli` (`axm check`, `build`, `run`, `ir`, `bench`, `version`)

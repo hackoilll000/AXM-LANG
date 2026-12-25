@@ -116,12 +116,12 @@ function serializeDiagnostics(diags: Diagnostic[]) {
 function printUsage(): void {
   process.stdout.write(
     [
-      'AXM v3.1 Toolchain (axm)',
+      'AXM v4.0 Toolchain (axm)',
       '',
       'Usage:',
-      '  axm check <file.axm> [--toml=axm.toml] [--format=json|human]',
-      '  axm run <file.axm> [--toml=axm.toml] [--format=json|human]',
-      '  axm build <file.axm> --target=c11|web|sv|wgsl [--out=<file>] [--toml=axm.toml] [--format=json|human]',
+      '  axm check <file.axm> [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
+      '  axm run <file.axm> [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
+      '  axm build <file.axm> --target=c11|web|sv|wgsl [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
       '  axm fmt <file.axm> [--write] [--format=json|human]',
       '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
       '  axm repl',
@@ -142,7 +142,7 @@ function main(): void {
         JSON.stringify(
           {
             ok: true,
-            version: '3.1.0',
+            version: '4.0.0',
             commands: ['check', 'run', 'build', 'fmt', 'sim', 'repl', 'dev', 'test'],
           },
           null,
@@ -160,8 +160,10 @@ function main(): void {
       case 'check': {
         const file = readSourceFile(args.positionals[0]);
         const toml = loadToml(file.resolved, args.flags.toml);
+        const strictProofs = Boolean(args.flags['strict-proofs']);
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
+          strictProofs,
         });
         const errorCount = out.diagnostics.filter((d) => d.severity === 'error').length;
         const warnCount = out.diagnostics.filter((d) => d.severity === 'warning').length;
@@ -175,10 +177,12 @@ function main(): void {
                 command: 'check',
                 file: file.display,
                 manifest: toml.pathLabel,
+                strict_proofs: strictProofs,
                 compile_ms: Number(out.compileMs.toFixed(2)),
                 errors: errorCount,
                 warnings: warnCount,
                 proofs: proofCount,
+                proof_obligations: out.sema.proofObligations,
                 diagnostics: serializeDiagnostics(out.diagnostics),
                 capabilities_used: out.sema.capabilitiesUsed,
                 tainted_bindings: out.sema.taintedBindings,
@@ -195,7 +199,7 @@ function main(): void {
         } else {
           process.stdout.write(formatDiagnosticsHuman(out.diagnostics, file.source) + '\n');
           process.stdout.write(
-            `[axm check] ${file.display}: ${out.success ? 'OK' : 'FAILED'} (${errorCount} errors, ${warnCount} warnings, ${proofCount} proofs, ${out.compileMs.toFixed(2)}ms)\n`
+            `[axm check] ${file.display}: ${out.success ? 'OK' : 'FAILED'} (${errorCount} errors, ${warnCount} warnings, ${proofCount} proofs, ${out.sema.proofObligations.length} obligations, ${out.compileMs.toFixed(2)}ms)\n`
           );
         }
         process.exit(out.success ? 0 : 1);
@@ -206,6 +210,7 @@ function main(): void {
         const toml = loadToml(file.resolved, args.flags.toml);
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
+          strictProofs: Boolean(args.flags['strict-proofs']),
         });
         const ok = out.success && out.vm.haltedOk;
 
@@ -250,6 +255,7 @@ function main(): void {
         const target = rawTarget as BuildTarget;
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
+          strictProofs: Boolean(args.flags['strict-proofs']),
         });
 
         const artifactMap: Record<BuildTarget, string> = {
