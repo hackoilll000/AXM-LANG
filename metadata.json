@@ -1,0 +1,6 @@
+{
+  "name": "AXM Workbench",
+  "description": "Omni-domain compiler, formal security verifier, RTL simulator, and specification studio for the AXM universal programming and hardware synthesis language.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
