@@ -149,8 +149,141 @@ fn is_cap_allowed(p: AstPool, cap: str) -> bool {
   return false
 }
 
+fn is_zero_int_text(tx: str) -> bool {
+  let n: i64 = str_len(tx)
+  if n <= 0 { return false }
+  let mut i: i64 = 0
+  if n >= 2 && (str_starts_with(tx, "0x") || str_starts_with(tx, "0X") || str_starts_with(tx, "0b") || str_starts_with(tx, "0B") || str_starts_with(tx, "0o") || str_starts_with(tx, "0O")) {
+    i = 2
+  }
+  let mut saw_zero: bool = false
+  while i < n {
+    let ch: i64 = str_char_at(tx, i)
+    if ch == 48 {
+      saw_zero = true
+    } else {
+      if ch != 95 { return false }
+    }
+    i = i + 1
+  }
+  return saw_zero
+}
+
+fn is_zero_float_text(tx: str) -> bool {
+  let n: i64 = str_len(tx)
+  if n <= 0 { return false }
+  let mut saw_zero: bool = false
+  let mut i: i64 = 0
+  while i < n {
+    let ch: i64 = str_char_at(tx, i)
+    if ch == 101 || ch == 69 { break }
+    if ch == 48 {
+      saw_zero = true
+    } else {
+      if ch != 46 && ch != 95 { return false }
+    }
+    i = i + 1
+  }
+  return saw_zero
+}
+
+fn try_eval_const_i64(
+  p: AstPool, eid: i64, const_ok: HashMapStrI64, const_val: HashMapStrI64, out_ok: VecI64
+) -> i64 {
+  if eid < 0 {
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_int() {
+    let tx: str = vec_str_get(p.e_s1, eid)
+    if is_zero_int_text(tx) {
+      vec_i64_set(out_ok, 0, 1)
+      return 0
+    }
+    if str_starts_with(tx, "0x") || str_starts_with(tx, "0X") || str_starts_with(tx, "0b") || str_starts_with(tx, "0B") || str_starts_with(tx, "0o") || str_starts_with(tx, "0O") {
+      vec_i64_set(out_ok, 0, 0)
+      return 0
+    }
+    vec_i64_set(out_ok, 0, 1)
+    return str_to_i64(tx)
+  }
+  if k == ek_ident() {
+    let nm: str = vec_str_get(p.e_s1, eid)
+    if map_str_i64_has(const_ok, nm) && map_str_i64_get(const_ok, nm) != 0 {
+      vec_i64_set(out_ok, 0, 1)
+      return map_str_i64_get(const_val, nm)
+    }
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  if k == ek_cast() {
+    return try_eval_const_i64(p, vec_i64_get(p.e_a, eid), const_ok, const_val, out_ok)
+  }
+  if k == ek_unary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    if str_eq(op, "-") || str_eq(op, "+") {
+      let v: i64 = try_eval_const_i64(p, vec_i64_get(p.e_a, eid), const_ok, const_val, out_ok)
+      if vec_i64_get(out_ok, 0) != 0 {
+        if str_eq(op, "-") { return 0 - v }
+        return v
+      }
+    }
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  if k == ek_binary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let lv: i64 = try_eval_const_i64(p, vec_i64_get(p.e_a, eid), const_ok, const_val, out_ok)
+    if vec_i64_get(out_ok, 0) == 0 { return 0 }
+    let rv: i64 = try_eval_const_i64(p, vec_i64_get(p.e_b, eid), const_ok, const_val, out_ok)
+    if vec_i64_get(out_ok, 0) == 0 { return 0 }
+    if str_eq(op, "+") || str_eq(op, "+%") { vec_i64_set(out_ok, 0, 1); return lv + rv }
+    if str_eq(op, "-") || str_eq(op, "-%") { vec_i64_set(out_ok, 0, 1); return lv - rv }
+    if str_eq(op, "*") || str_eq(op, "*%") { vec_i64_set(out_ok, 0, 1); return lv * rv }
+    if str_eq(op, "/") && rv != 0 { vec_i64_set(out_ok, 0, 1); return lv / rv }
+    if str_eq(op, "%") && rv != 0 { vec_i64_set(out_ok, 0, 1); return lv % rv }
+    if str_eq(op, "<<") && rv >= 0 && rv < 62 { vec_i64_set(out_ok, 0, 1); return lv << rv }
+    if str_eq(op, ">>") && rv >= 0 && rv < 62 { vec_i64_set(out_ok, 0, 1); return lv >> rv }
+    if str_eq(op, "&") { vec_i64_set(out_ok, 0, 1); return lv & rv }
+    if str_eq(op, "|") { vec_i64_set(out_ok, 0, 1); return lv | rv }
+    if str_eq(op, "^") { vec_i64_set(out_ok, 0, 1); return lv ^ rv }
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  vec_i64_set(out_ok, 0, 0)
+  return 0
+}
+
+fn is_const_zero_divisor(
+  p: AstPool, eid: i64, const_ok: HashMapStrI64, const_val: HashMapStrI64
+) -> bool {
+  if eid < 0 { return false }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_float() {
+    return is_zero_float_text(vec_str_get(p.e_s1, eid))
+  }
+  if k == ek_unary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    if str_eq(op, "-") || str_eq(op, "+") {
+      return is_const_zero_divisor(p, vec_i64_get(p.e_a, eid), const_ok, const_val)
+    }
+    return false
+  }
+  if k == ek_cast() {
+    return is_const_zero_divisor(p, vec_i64_get(p.e_a, eid), const_ok, const_val)
+  }
+  let ok: VecI64 = vec_i64_new()
+  vec_i64_push(ok, 0)
+  let v: i64 = try_eval_const_i64(p, eid, const_ok, const_val, ok)
+  let is_ok: i64 = vec_i64_get(ok, 0)
+  vec_i64_free(ok)
+  return is_ok != 0 && v == 0
+}
+
 fn check_expr_sema(
-  p: AstPool, eid: i64, file: str, tainted: HashMapStrI64, taint_fns: HashMapStrI64
+  p: AstPool, eid: i64, file: str, tainted: HashMapStrI64, taint_fns: HashMapStrI64,
+  const_ok: HashMapStrI64, const_val: HashMapStrI64
 ) -> void {
   if eid < 0 { return }
   let k: i64 = vec_i64_get(p.e_kind, eid)
@@ -166,18 +299,23 @@ fn check_expr_sema(
         add_diag(p, "AXM-SEC-202", "Non-constant-time comparison on Secret value; use ct_eq(a, b).", file, ln, cl, 1)
       }
     }
-    check_expr_sema(p, l, file, tainted, taint_fns)
-    check_expr_sema(p, r, file, tainted, taint_fns)
+    if (str_eq(op, "/") || str_eq(op, "%")) && is_const_zero_divisor(p, r, const_ok, const_val) {
+      let mut dmsg: str = "Compile-time division by zero detected."
+      if str_eq(op, "%") { dmsg = "Compile-time modulo by zero detected." }
+      add_diag(p, "AXM-ARITH-001", dmsg, file, vec_i64_get(p.e_line, r), vec_i64_get(p.e_col, r), 1)
+    }
+    check_expr_sema(p, l, file, tainted, taint_fns, const_ok, const_val)
+    check_expr_sema(p, r, file, tainted, taint_fns, const_ok, const_val)
     return
   }
 
   if k == ek_unary() || k == ek_member() || k == ek_try() || k == ek_cast() {
-    check_expr_sema(p, vec_i64_get(p.e_a, eid), file, tainted, taint_fns)
+    check_expr_sema(p, vec_i64_get(p.e_a, eid), file, tainted, taint_fns, const_ok, const_val)
     return
   }
   if k == ek_index() {
-    check_expr_sema(p, vec_i64_get(p.e_a, eid), file, tainted, taint_fns)
-    check_expr_sema(p, vec_i64_get(p.e_b, eid), file, tainted, taint_fns)
+    check_expr_sema(p, vec_i64_get(p.e_a, eid), file, tainted, taint_fns, const_ok, const_val)
+    check_expr_sema(p, vec_i64_get(p.e_b, eid), file, tainted, taint_fns, const_ok, const_val)
     return
   }
 
@@ -198,7 +336,7 @@ fn check_expr_sema(
       if sink && expr_is_tainted(p, arg_e, tainted, taint_fns) {
         add_diag(p, "AXM-SEC-201", str_concat("Tainted Secret value flows into unsafe sink '", str_concat(cname, "' without sha256/encrypt/redact.")), file, ln, cl, 1)
       }
-      check_expr_sema(p, arg_e, file, tainted, taint_fns)
+      check_expr_sema(p, arg_e, file, tainted, taint_fns, const_ok, const_val)
     }
     return
   }
@@ -207,65 +345,116 @@ fn check_expr_sema(
     let start: i64 = vec_i64_get(p.e_b, eid)
     let cnt: i64 = vec_i64_get(p.e_c, eid)
     for i in 0..cnt {
-      check_expr_sema(p, vec_i64_get(p.list_idx, start + i), file, tainted, taint_fns)
+      check_expr_sema(p, vec_i64_get(p.list_idx, start + i), file, tainted, taint_fns, const_ok, const_val)
     }
     return
   }
 }
 
 fn check_stmts_sema(
-  p: AstPool, start: i64, cnt: i64, file: str, tainted: HashMapStrI64, taint_fns: HashMapStrI64
+  p: AstPool, start: i64, cnt: i64, file: str, tainted: HashMapStrI64, taint_fns: HashMapStrI64,
+  const_ok: HashMapStrI64, const_val: HashMapStrI64
 ) -> void {
+  let undo_n: VecStr = vec_str_new()
+  let undo_ok: VecI64 = vec_i64_new()
+  let undo_val: VecI64 = vec_i64_new()
+  let eval_ok: VecI64 = vec_i64_new()
+  vec_i64_push(eval_ok, 0)
+
   for i in 0..cnt {
     let sid: i64 = vec_i64_get(p.list_idx, start + i)
     let k: i64 = vec_i64_get(p.s_kind, sid)
     if k == sk_let() {
+      let is_mut: i64 = vec_i64_get(p.s_a, sid)
       let nm: str = vec_str_get(p.s_s1, sid)
       let ty: str = vec_str_get(p.s_s2, sid)
       let init_e: i64 = vec_i64_get(p.s_b, sid)
       if str_index_of(ty, "Secret<", 0) >= 0 || expr_is_tainted(p, init_e, tainted, taint_fns) {
         map_str_i64_set(tainted, nm, 1)
       }
-      check_expr_sema(p, init_e, file, tainted, taint_fns)
+      check_expr_sema(p, init_e, file, tainted, taint_fns, const_ok, const_val)
+      vec_str_push(undo_n, nm)
+      vec_i64_push(undo_ok, map_str_i64_get(const_ok, nm))
+      vec_i64_push(undo_val, map_str_i64_get(const_val, nm))
+      if is_mut == 0 {
+        let cv: i64 = try_eval_const_i64(p, init_e, const_ok, const_val, eval_ok)
+        if vec_i64_get(eval_ok, 0) != 0 {
+          map_str_i64_set(const_ok, nm, 1)
+          map_str_i64_set(const_val, nm, cv)
+        } else {
+          map_str_i64_set(const_ok, nm, 0)
+        }
+      } else {
+        map_str_i64_set(const_ok, nm, 0)
+      }
       continue
     }
     if k == sk_assign() {
       let lhs: i64 = vec_i64_get(p.s_a, sid)
       let rhs: i64 = vec_i64_get(p.s_b, sid)
-      if vec_i64_get(p.e_kind, lhs) == ek_ident() && expr_is_tainted(p, rhs, tainted, taint_fns) {
-        map_str_i64_set(tainted, vec_str_get(p.e_s1, lhs), 1)
+      let op: str = vec_str_get(p.s_s1, sid)
+      if str_eq(op, "/=") && is_const_zero_divisor(p, rhs, const_ok, const_val) {
+        add_diag(p, "AXM-ARITH-001", "Compile-time division by zero detected.", file, vec_i64_get(p.s_line, sid), vec_i64_get(p.s_col, sid), 1)
       }
-      check_expr_sema(p, rhs, file, tainted, taint_fns)
+      if vec_i64_get(p.e_kind, lhs) == ek_ident() {
+        let nm: str = vec_str_get(p.e_s1, lhs)
+        if expr_is_tainted(p, rhs, tainted, taint_fns) {
+          map_str_i64_set(tainted, nm, 1)
+        }
+        vec_str_push(undo_n, nm)
+        vec_i64_push(undo_ok, map_str_i64_get(const_ok, nm))
+        vec_i64_push(undo_val, map_str_i64_get(const_val, nm))
+        map_str_i64_set(const_ok, nm, 0)
+      }
+      check_expr_sema(p, lhs, file, tainted, taint_fns, const_ok, const_val)
+      check_expr_sema(p, rhs, file, tainted, taint_fns, const_ok, const_val)
       continue
     }
     if k == sk_return() || k == sk_expr() || k == sk_require() || k == sk_ensure() {
-      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns)
+      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns, const_ok, const_val)
       continue
     }
     if k == sk_if() {
-      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns)
-      check_stmts_sema(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, taint_fns)
-      check_stmts_sema(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, taint_fns)
+      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns, const_ok, const_val)
+      check_stmts_sema(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, taint_fns, const_ok, const_val)
+      check_stmts_sema(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, taint_fns, const_ok, const_val)
       continue
     }
     if k == sk_while() || k == sk_region() || k == sk_comptime() {
       if k == sk_while() {
-        check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns)
+        check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns, const_ok, const_val)
       }
-      check_stmts_sema(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, taint_fns)
+      check_stmts_sema(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, taint_fns, const_ok, const_val)
       continue
     }
     if k == sk_for() {
-      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns)
-      check_expr_sema(p, vec_i64_get(p.s_b, sid), file, tainted, taint_fns)
-      check_stmts_sema(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, taint_fns)
+      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns, const_ok, const_val)
+      check_expr_sema(p, vec_i64_get(p.s_b, sid), file, tainted, taint_fns, const_ok, const_val)
+      check_stmts_sema(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, taint_fns, const_ok, const_val)
       continue
     }
   }
+
+  let mut ui: i64 = vec_str_len(undo_n) - 1
+  while ui >= 0 {
+    let unm: str = vec_str_get(undo_n, ui)
+    map_str_i64_set(const_ok, unm, vec_i64_get(undo_ok, ui))
+    map_str_i64_set(const_val, unm, vec_i64_get(undo_val, ui))
+    ui = ui - 1
+  }
+  vec_str_free(undo_n)
+  vec_i64_free(undo_ok)
+  vec_i64_free(undo_val)
+  vec_i64_free(eval_ok)
 }
 
 pub fn analyze_semantics(p: AstPool) -> void {
   let taint_fns: HashMapStrI64 = map_str_i64_new()
+  let base_ok: HashMapStrI64 = map_str_i64_new()
+  let base_val: HashMapStrI64 = map_str_i64_new()
+  let c_ok: VecI64 = vec_i64_new()
+  vec_i64_push(c_ok, 0)
+
   let nd: i64 = vec_i64_len(p.d_kind)
   for di in 0..nd {
     if vec_i64_get(p.d_kind, di) == dk_fn() {
@@ -274,7 +463,16 @@ pub fn analyze_semantics(p: AstPool) -> void {
         map_str_i64_set(taint_fns, vec_str_get(p.d_s1, di), 1)
       }
     }
+    if vec_i64_get(p.d_kind, di) == dk_const() {
+      let cv: i64 = try_eval_const_i64(p, vec_i64_get(p.d_a, di), base_ok, base_val, c_ok)
+      if vec_i64_get(c_ok, 0) != 0 {
+        let cnm: str = vec_str_get(p.d_s1, di)
+        map_str_i64_set(base_ok, cnm, 1)
+        map_str_i64_set(base_val, cnm, cv)
+      }
+    }
   }
+  vec_i64_free(c_ok)
 
   for di in 0..nd {
     if vec_i64_get(p.d_kind, di) != dk_fn() { continue }
@@ -298,8 +496,10 @@ pub fn analyze_semantics(p: AstPool) -> void {
     }
     let bs: i64 = vec_i64_get(p.d_c, di)
     let bc: i64 = vec_i64_get(p.d_d, di)
-    check_stmts_sema(p, bs, bc, file, tainted, taint_fns)
+    check_stmts_sema(p, bs, bc, file, tainted, taint_fns, base_ok, base_val)
     map_str_i64_free(tainted)
   }
   map_str_i64_free(taint_fns)
+  map_str_i64_free(base_ok)
+  map_str_i64_free(base_val)
 }

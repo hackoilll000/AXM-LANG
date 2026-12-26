@@ -289,6 +289,13 @@ fn infer_type(ctx: CodegenCtx, eid: i64, locals: HashMapStrI64, local_c: VecStr)
     }
     return "int64_t"
   }
+  if k == ek_array() {
+    if vec_i64_get(p.e_c, eid) > 0 {
+      let et: str = infer_type(ctx, vec_i64_get(p.list_idx, vec_i64_get(p.e_b, eid)), locals, local_c)
+      return str_concat(c_storage(et), " *")
+    }
+    return "int64_t *"
+  }
   return "int64_t"
 }
 
@@ -639,10 +646,13 @@ fn render_expr(
         }
       }
 
-      if str_starts_with(nm, "region_alloc_") && reg_id >= 0 && cnt == 1 {
+      if str_starts_with(nm, "region_alloc_") && cnt == 1 {
         let cn: str = render_call_name(nm, "", ctx, reg_id)
         let s0: str = render_expr(ctx, vec_i64_get(p.list_idx, start), locals, local_c, pre, depth, cur_ret, reg_id)
-        return str_concat(cn, str_concat("(_axm_reg_", str_concat(i64_to_str(reg_id), str_concat(", (size_t)(", str_concat(s0, "))")))))
+        if reg_id >= 0 {
+          return str_concat(cn, str_concat("(_axm_reg_", str_concat(i64_to_str(reg_id), str_concat(", (size_t)(", str_concat(s0, "))")))))
+        }
+        return str_concat(cn, str_concat("(NULL, (size_t)(", str_concat(s0, "))")))
       }
 
       if str_eq(nm, "abs") && cnt == 1 {
@@ -797,7 +807,7 @@ fn emit_print(
 }
 
 fn try_emit_gemm_tile(
-  ctx: CodegenCtx, sid: i64, out: StrBuf, depth: i64, locals: HashMapStrI64, local_c: VecStr, fast_fn: i64
+  ctx: CodegenCtx, sid: i64, out: StrBuf, depth: i64, locals: HashMapStrI64, local_c: VecStr, fast_fn: i64, par_top: i64
 ) -> bool {
   if fast_fn == 0 { return false }
   let p: AstPool = ctx.p
@@ -843,7 +853,7 @@ fn try_emit_gemm_tile(
   strbuf_push(out, n_str)
   strbuf_push(out, ");\n")
 
-  if is_par != 0 {
+  if is_par != 0 || par_top != 0 {
     push_indent(out, depth)
     strbuf_push(out, "#ifdef _OPENMP\n")
     push_indent(out, depth)
@@ -1027,10 +1037,129 @@ fn try_emit_fused_pair(
   return true
 }
 
+fn stmt_has_compute_for(p: AstPool, start: i64, cnt: i64) -> bool {
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_for() {
+      if vec_i64_get(p.s_f, sid) != 0 { return true }
+      if stmt_has_compute_for(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid)) { return true }
+    }
+    if k == sk_if() {
+      if stmt_has_compute_for(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid)) { return true }
+      if stmt_has_compute_for(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid)) { return true }
+    }
+    if k == sk_while() || k == sk_region() || k == sk_comptime() {
+      if stmt_has_compute_for(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid)) { return true }
+    }
+  }
+  return false
+}
+
+fn stmt_can_omp(p: AstPool, start: i64, cnt: i64, top_level: i64) -> bool {
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_return() || k == sk_region() { return false }
+    if top_level != 0 && k == sk_break() { return false }
+    if k == sk_if() {
+      if !stmt_can_omp(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), top_level) { return false }
+      if !stmt_can_omp(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), top_level) { return false }
+    }
+    if k == sk_while() {
+      if !stmt_can_omp(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), 0) { return false }
+    }
+    if k == sk_for() {
+      if !stmt_can_omp(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), 0) { return false }
+    }
+  }
+  return true
+}
+
+fn collect_for_locals(p: AstPool, start: i64, cnt: i64, loop_locals: HashMapStrI64) -> void {
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_let() {
+      map_str_i64_set(loop_locals, vec_str_get(p.s_s1, sid), 1)
+    }
+    if k == sk_if() {
+      collect_for_locals(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), loop_locals)
+      collect_for_locals(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), loop_locals)
+    }
+    if k == sk_while() || k == sk_region() || k == sk_comptime() {
+      collect_for_locals(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), loop_locals)
+    }
+    if k == sk_for() {
+      map_str_i64_set(loop_locals, vec_str_get(p.s_s1, sid), 1)
+      collect_for_locals(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), loop_locals)
+    }
+  }
+}
+
+fn expr_has_ident_in_add(p: AstPool, eid: i64, nm: str) -> bool {
+  if eid < 0 { return false }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_ident() {
+    return str_eq(vec_str_get(p.e_s1, eid), nm)
+  }
+  if k == ek_binary() && str_eq(vec_str_get(p.e_s1, eid), "+") {
+    if expr_has_ident_in_add(p, vec_i64_get(p.e_a, eid), nm) { return true }
+    return expr_has_ident_in_add(p, vec_i64_get(p.e_b, eid), nm)
+  }
+  return false
+}
+
+fn collect_plus_reductions(
+  p: AstPool, start: i64, cnt: i64, iter_var: str,
+  locals: HashMapStrI64, local_c: VecStr, loop_locals: HashMapStrI64,
+  seen: HashMapStrI64, out: VecStr
+) -> void {
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_assign() {
+      let lhs: i64 = vec_i64_get(p.s_a, sid)
+      let rhs: i64 = vec_i64_get(p.s_b, sid)
+      let op: str = vec_str_get(p.s_s1, sid)
+      if vec_i64_get(p.e_kind, lhs) == ek_ident() {
+        let nm: str = vec_str_get(p.e_s1, lhs)
+        if !str_eq(nm, iter_var) && map_str_i64_has(locals, nm) && !map_str_i64_has(loop_locals, nm) && !map_str_i64_has(seen, nm) {
+          let ct: str = vec_str_get(local_c, map_str_i64_get(locals, nm))
+          if str_index_of(ct, "*", 0) < 0 {
+            let mut is_plus: bool = str_eq(op, "+=")
+            if !is_plus && str_eq(op, "=") && vec_i64_get(p.e_kind, rhs) == ek_binary() && str_eq(vec_str_get(p.e_s1, rhs), "+") {
+              if expr_has_ident_in_add(p, rhs, nm) { is_plus = true }
+            }
+            if is_plus {
+              map_str_i64_set(seen, nm, 1)
+              vec_str_push(out, nm)
+            }
+          }
+        }
+      }
+      continue
+    }
+    if k == sk_if() {
+      collect_plus_reductions(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), iter_var, locals, local_c, loop_locals, seen, out)
+      collect_plus_reductions(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), iter_var, locals, local_c, loop_locals, seen, out)
+      continue
+    }
+    if k == sk_while() || k == sk_region() || k == sk_comptime() {
+      collect_plus_reductions(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), iter_var, locals, local_c, loop_locals, seen, out)
+      continue
+    }
+    if k == sk_for() {
+      collect_plus_reductions(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), iter_var, locals, local_c, loop_locals, seen, out)
+      continue
+    }
+  }
+}
+
 fn emit_stmts(
   ctx: CodegenCtx, start: i64, cnt: i64, out: StrBuf, depth: i64,
   locals: HashMapStrI64, local_c: VecStr, cur_ret: str,
-  fast_fn: i64, reg_id: i64, sec_vars: VecStr, file: str
+  fast_fn: i64, par_top: i64, in_par: i64, reg_id: i64, sec_vars: VecStr, file: str
 ) -> void {
   let p: AstPool = ctx.p
   let mut i: i64 = 0
@@ -1048,9 +1177,15 @@ fn emit_stmts(
       strbuf_push(out, "\n")
     }
 
-    if fast_fn != 0 && k == sk_for() && try_emit_gemm_tile(ctx, sid, out, depth, locals, local_c, fast_fn) {
-      i = i + 1
-      continue
+    if fast_fn != 0 && k == sk_for() {
+      let mut par_gemm: i64 = 0
+      if in_par == 0 && par_top != 0 && !stmt_has_compute_for(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid)) {
+        par_gemm = 1
+      }
+      if try_emit_gemm_tile(ctx, sid, out, depth, locals, local_c, fast_fn, par_gemm) {
+        i = i + 1
+        continue
+      }
     }
 
     if fast_fn != 0 && (i + 1) < cnt {
@@ -1264,12 +1399,12 @@ fn emit_stmts(
       strbuf_push(out, "if (")
       strbuf_push(out, cond_s)
       strbuf_push(out, ") {\n")
-      emit_stmts(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, reg_id, sec_vars, file)
+      emit_stmts(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, par_top, in_par, reg_id, sec_vars, file)
       let ec: i64 = vec_i64_get(p.s_e, sid)
       if ec > 0 {
         push_indent(out, depth)
         strbuf_push(out, "} else {\n")
-        emit_stmts(ctx, vec_i64_get(p.s_d, sid), ec, out, depth + 1, locals, local_c, cur_ret, fast_fn, reg_id, sec_vars, file)
+        emit_stmts(ctx, vec_i64_get(p.s_d, sid), ec, out, depth + 1, locals, local_c, cur_ret, fast_fn, par_top, in_par, reg_id, sec_vars, file)
       }
       push_indent(out, depth)
       strbuf_push(out, "}\n")
@@ -1286,7 +1421,7 @@ fn emit_stmts(
       strbuf_push(out, "while (")
       strbuf_push(out, cond_s)
       strbuf_push(out, ") {\n")
-      emit_stmts(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, reg_id, sec_vars, file)
+      emit_stmts(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, 0, in_par, reg_id, sec_vars, file)
       push_indent(out, depth)
       strbuf_push(out, "}\n")
       i = i + 1
@@ -1295,27 +1430,58 @@ fn emit_stmts(
 
     if k == sk_for() {
       let iv: str = vec_str_get(p.s_s1, sid)
+      let fbs: i64 = vec_i64_get(p.s_d, sid)
+      let fbc: i64 = vec_i64_get(p.s_e, sid)
       let pre: StrBuf = strbuf_new()
       let st_s: str = render_expr(ctx, vec_i64_get(p.s_a, sid), locals, local_c, pre, depth, cur_ret, reg_id)
       let en_s: str = render_expr(ctx, vec_i64_get(p.s_b, sid), locals, local_c, pre, depth, cur_ret, reg_id)
       strbuf_push(out, strbuf_finish(pre))
       strbuf_free(pre)
-      set_local(locals, local_c, iv, "int64_t")
-      let mut cmp: str = "<"
-      if vec_i64_get(p.s_c, sid) != 0 { cmp = "<=" }
-      if vec_i64_get(p.s_f, sid) != 0 {
+
+      let mut do_par: i64 = 0
+      if in_par == 0 && (vec_i64_get(p.s_f, sid) != 0 || (par_top != 0 && !stmt_has_compute_for(p, fbs, fbc))) {
+        if stmt_can_omp(p, fbs, fbc, 1) {
+          do_par = 1
+        }
+      }
+
+      if do_par != 0 {
+        let loop_locals: HashMapStrI64 = map_str_i64_new()
+        let red_seen: HashMapStrI64 = map_str_i64_new()
+        let red_vars: VecStr = vec_str_new()
+        collect_for_locals(p, fbs, fbc, loop_locals)
+        collect_plus_reductions(p, fbs, fbc, iv, locals, local_c, loop_locals, red_seen, red_vars)
         push_indent(out, depth)
         strbuf_push(out, "#ifdef _OPENMP\n")
         push_indent(out, depth)
-        strbuf_push(out, "#pragma omp parallel for schedule(static)\n")
+        strbuf_push(out, "#pragma omp parallel for schedule(static)")
+        let rn: i64 = vec_str_len(red_vars)
+        if rn > 0 {
+          strbuf_push(out, " reduction(+:")
+          for ri in 0..rn {
+            if ri > 0 { strbuf_push(out, ",") }
+            strbuf_push(out, vec_str_get(red_vars, ri))
+          }
+          strbuf_push(out, ")")
+        }
+        strbuf_push(out, "\n")
         push_indent(out, depth)
         strbuf_push(out, "#endif\n")
+        map_str_i64_free(loop_locals)
+        map_str_i64_free(red_seen)
+        vec_str_free(red_vars)
       } else {
         if fast_fn != 0 {
           push_indent(out, depth)
           strbuf_push(out, "AXM_IVDEP\n")
         }
       }
+
+      set_local(locals, local_c, iv, "int64_t")
+      let mut cmp: str = "<"
+      if vec_i64_get(p.s_c, sid) != 0 { cmp = "<=" }
+      let mut next_in_par: i64 = in_par
+      if do_par != 0 { next_in_par = 1 }
       push_indent(out, depth)
       strbuf_push(out, "for (int64_t ")
       strbuf_push(out, iv)
@@ -1330,7 +1496,7 @@ fn emit_stmts(
       strbuf_push(out, "; ")
       strbuf_push(out, iv)
       strbuf_push(out, "++) {\n")
-      emit_stmts(ctx, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, reg_id, sec_vars, file)
+      emit_stmts(ctx, fbs, fbc, out, depth + 1, locals, local_c, cur_ret, fast_fn, 0, next_in_par, reg_id, sec_vars, file)
       push_indent(out, depth)
       strbuf_push(out, "}\n")
       i = i + 1
@@ -1345,7 +1511,7 @@ fn emit_stmts(
       strbuf_push(out, "AxmArena *_axm_reg_")
       strbuf_push_i64(out, rid)
       strbuf_push(out, " = axm_arena_create(65536);\n")
-      emit_stmts(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, rid, sec_vars, file)
+      emit_stmts(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, par_top, in_par, rid, sec_vars, file)
       push_indent(out, depth + 1)
       strbuf_push(out, "axm_arena_free(_axm_reg_")
       strbuf_push_i64(out, rid)
@@ -1452,11 +1618,11 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "static inline int32_t *axm_alloc_i32(size_t n) { return (int32_t *)axm_alloc_aligned64(n * sizeof(int32_t)); }\n")
     strbuf_push(hdr, "static inline uint8_t *axm_alloc_u8(size_t n) { return (uint8_t *)axm_alloc_aligned64(n); }\n")
   }
-  if str_index_of(body, "AxmArena", 0) >= 0 {
+  if str_index_of(body, "AxmArena", 0) >= 0 || str_index_of(body, "axm_arena_", 0) >= 0 {
     strbuf_push(hdr, "typedef struct AxmArena { uint8_t *base; size_t cap; size_t offset; struct AxmArena *cur; struct AxmArena *next; } AxmArena;\n")
     strbuf_push(hdr, "static inline AxmArena *axm_arena_create(size_t cap) {\n    AxmArena *a = (AxmArena *)malloc(sizeof(AxmArena));\n    if (!a) return NULL;\n    a->cap = cap > 256 ? cap : 256;\n    a->base = (uint8_t *)malloc(a->cap); a->offset = 0; a->next = NULL; a->cur = a;\n    return a;\n}\n")
     strbuf_push(hdr, "static inline AxmArena *axm_arena_new(size_t cap) { return axm_arena_create(cap); }\n")
-    strbuf_push(hdr, "static inline void *axm_arena_alloc_aligned(AxmArena *a, size_t size, size_t align) {\n    if (!a) return calloc(1, size ? size : 1);\n    if (size == 0) size = 1;\n    AxmArena *c = a->cur ? a->cur : a;\n    size_t off = (c->offset + align - 1) & ~(align - 1);\n    if (off + size > c->cap) {\n        size_t ncap = c->cap * 2; while (ncap < size + align) ncap *= 2;\n        AxmArena *n = axm_arena_create(ncap);\n        if (!n) return calloc(1, size);\n        c->next = n; a->cur = n; c = n; off = 0;\n    }\n    void *ptr = c->base + off; memset(ptr, 0, size); c->offset = off + size; return ptr;\n}\n")
+    strbuf_push(hdr, "static inline void *axm_arena_alloc_aligned(AxmArena *a, size_t size, size_t align) {\n    size_t sz = size > 0 ? size : 1;\n    if (!a) {\n#if defined(__unix__) || defined(__APPLE__)\n        size_t al = align < sizeof(void *) ? sizeof(void *) : align;\n        size_t asz = ((sz + al - 1) / al) * al;\n        void *hp = NULL;\n        if (posix_memalign(&hp, al, asz) == 0 && hp) { memset(hp, 0, sz); return hp; }\n#endif\n        return calloc(1, sz);\n    }\n    AxmArena *c = a->cur ? a->cur : a;\n    size_t off = (c->offset + align - 1) & ~(align - 1);\n    if (off + sz > c->cap) {\n        size_t ncap = c->cap * 2; while (ncap < sz + align) ncap *= 2;\n        AxmArena *n = axm_arena_create(ncap);\n        if (!n) {\n#if defined(__unix__) || defined(__APPLE__)\n            size_t al = align < sizeof(void *) ? sizeof(void *) : align;\n            size_t asz = ((sz + al - 1) / al) * al;\n            void *hp = NULL;\n            if (posix_memalign(&hp, al, asz) == 0 && hp) { memset(hp, 0, sz); return hp; }\n#endif\n            return calloc(1, sz);\n        }\n        c->next = n; a->cur = n; c = n; off = 0;\n    }\n    void *ptr = c->base + off; memset(ptr, 0, sz); c->offset = off + sz; return ptr;\n}\n")
     strbuf_push(hdr, "static inline double *axm_arena_alloc_f64(AxmArena *a, size_t n) { return (double *)axm_arena_alloc_aligned(a, n * sizeof(double), 64); }\n")
     strbuf_push(hdr, "static inline float *axm_arena_alloc_f32(AxmArena *a, size_t n) { return (float *)axm_arena_alloc_aligned(a, n * sizeof(float), 64); }\n")
     strbuf_push(hdr, "static inline int64_t *axm_arena_alloc_i64(AxmArena *a, size_t n) { return (int64_t *)axm_arena_alloc_aligned(a, n * sizeof(int64_t), 64); }\n")
@@ -1821,7 +1987,9 @@ pub fn emit_c11(p: AstPool, debug_mode: i64) -> str {
       soa_types: ctx.soa_types, soa_seen: ctx.soa_seen, slice_lens: fresh_slices,
       counters: ctx.counters, debug_mode: ctx.debug_mode,
     }
-    emit_stmts(ctx2, vec_i64_get(p.d_c, di), vec_i64_get(p.d_d, di), body_tmp, 1, locals, local_c, ret_c, fast_flag, -1, sec_vars, vec_str_get(p.d_file, di))
+    let mut par_fn_flag: i64 = 0
+    if (mask & 8) != 0 || (mask & 32) != 0 { par_fn_flag = 1 }
+    emit_stmts(ctx2, vec_i64_get(p.d_c, di), vec_i64_get(p.d_d, di), body_tmp, 1, locals, local_c, ret_c, fast_flag, par_fn_flag, 0, -1, sec_vars, vec_str_get(p.d_file, di))
     map_str_i64_free(fresh_slices)
     strbuf_push(fn_sb, strbuf_finish(body_tmp))
     strbuf_free(body_tmp)
