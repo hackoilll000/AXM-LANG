@@ -243,6 +243,199 @@ export function runEcosystemChecks(): Omit<TestCaseResult, 'id'>[] {
       const fmtOk = spawnSync(tsxBin, [cliPath, 'fmt', messy, '--check'], { encoding: 'utf8' });
       assert(fmtOk.status === 0, `expected fmt --check exit 0 after write, got ${fmtOk.status}`);
     });
+
+    // 6. v5.0 New Standard Library C11 -O3 -Wall -Wextra compilation checks
+    const fsNetToml = toml
+      .replace(/fs\.read\s*=\s*\[[^\]]*\]/g, 'fs.read = ["*"]')
+      .replace(/fs\.write\s*=\s*\[[^\]]*\]/g, 'fs.write = ["*"]')
+      .replace(/net\s*=\s*false/g, 'net = true');
+    for (const mod of ['arena.axm', 'vec.axm', 'map.axm', 'json.axm']) {
+      runCase('v5.0 Stdlib', `std/${mod} compiles warning-free C11`, () => {
+        const modPath = path.join(root, 'std', mod);
+        const src = fs.readFileSync(modPath, 'utf8');
+        const out = compileAxm(src, toml, `std/${mod}`, {
+          fileExists: makeExists(modPath),
+          readFile: makeReader(modPath),
+        });
+        assert(out.success, `compile failed: ${JSON.stringify(out.diagnostics)}`);
+        compileC11Clean(`std5_${mod}`, out.c11);
+      });
+    }
+    for (const mod of ['fs.axm', 'net.axm']) {
+      runCase('v5.0 Stdlib', `std/${mod} compiles warning-free C11 with explicit capability manifest`, () => {
+        const modPath = path.join(root, 'std', mod);
+        const src = fs.readFileSync(modPath, 'utf8');
+        const out = compileAxm(src, fsNetToml, `std/${mod}`, {
+          fileExists: makeExists(modPath),
+          readFile: makeReader(modPath),
+        });
+        assert(out.success, `compile failed: ${JSON.stringify(out.diagnostics)}`);
+        compileC11Clean(`std5_${mod}`, out.c11);
+      });
+    }
+
+    // 7. v5.0 Native Execution Checks (Arena, Vec, Map, JSON, Result, Generics, @parallel, FS round-trip)
+    const runNativeProg = (name: string, src: string, manifest: string, expectStdout: string, withOmp = false) => {
+      runCase('v5.0 Native', name, () => {
+        const out = compileAxm(src, manifest, `${name}.axm`);
+        assert(out.success, `compile failed: ${JSON.stringify(out.diagnostics)}`);
+        if (!cc) throw new Error('No C compiler found');
+        const safe = name.replace(/[^a-zA-Z0-9_]/g, '_');
+        const cPath = path.join(tmpDir, `${safe}.c`);
+        const binPath = path.join(tmpDir, safe);
+        fs.writeFileSync(cPath, out.c11, 'utf8');
+        const flags = ['-O3', '-std=c11', '-Wall', '-Wextra', cPath, '-o', binPath];
+        if (withOmp) flags.push('-fopenmp');
+        if (out.c11.includes('#include <math.h>')) flags.push('-lm');
+        const cRes = spawnSync(cc, flags, { encoding: 'utf8' });
+        assert(cRes.status === 0, `${cc} failed:\n${cRes.stderr}\n${out.c11}`);
+        assert(!cRes.stderr.trim(), `${cc} warnings:\n${cRes.stderr.trim()}`);
+        const rRes = spawnSync(binPath, [], { encoding: 'utf8' });
+        assert(rRes.status === 0, `run exited ${rRes.status}: ${rRes.stderr}`);
+        assert(rRes.stdout.trim() === expectStdout, `expected "${expectStdout}", got "${rRes.stdout.trim()}"`);
+        return rRes.stdout.trim();
+      });
+    };
+
+    runNativeProg(
+      'arena_bump_reset_reuse',
+      `pub fn main() -> i32 {
+  let a: Arena = arena_new(4096)
+  let x: [f64] = arena_alloc_f64(a, 4)
+  x[0] = 10.0
+  x[3] = 32.0
+  let used1: i64 = arena_used(a)
+  arena_reset(a)
+  let used2: i64 = arena_used(a)
+  let y: [i64] = arena_alloc_i64(a, 2)
+  y[0] = 7
+  let xsum: f64 = x[0] + x[3]
+  let y0: i64 = y[0]
+  io.print("sum={xsum} u1={used1} u2={used2} y={y0}")
+  arena_free(a)
+  return 0
+}`,
+      toml,
+      'sum=42 u1=32 u2=0 y=7'
+    );
+
+    runNativeProg(
+      'stack_array_and_inline_struct',
+      `struct Vec2 { x: i64, y: i64 }
+pub fn main() -> i32 {
+  let arr: [i32; 4] = [3, 4, 5, 6]
+  let p = Vec2 { x: arr[0], y: arr[3] }
+  let mid: i32 = arr[1] + arr[2]
+  let px: i64 = p.x
+  let py: i64 = p.y
+  io.print("px={px} py={py} sum={mid}")
+  return 0
+}`,
+      toml,
+      'px=3 py=6 sum=9'
+    );
+
+    runNativeProg(
+      'parallel_omp_reduction',
+      `pub fn main() -> i32 {
+  let mut sum: i64 = 0
+  let mut hi: i64 = 0
+  @parallel for i in 1..=1000 {
+    sum = sum + i
+    hi = max(hi, i)
+  }
+  io.print("sum={sum} hi={hi}")
+  return 0
+}`,
+      toml,
+      'sum=500500 hi=1000',
+      true
+    );
+
+    runNativeProg(
+      'vec_i64_f64_str_lifecycle',
+      `pub fn main() -> i32 {
+  let vi: VecI64 = vec_i64_with_capacity(8)
+  for i in 0..20 { vec_i64_push(vi, i * 2) }
+  let popped: i64 = vec_i64_pop(vi)
+  let vlen: i64 = vec_i64_len(vi)
+  let vf: VecF64 = vec_f64_new()
+  vec_f64_push(vf, 1.5)
+  vec_f64_push(vf, 2.5)
+  let fsum: f64 = vec_f64_get(vf, 0) + vec_f64_get(vf, 1)
+  let vs: VecStr = vec_str_new()
+  vec_str_push(vs, "axm")
+  vec_str_push(vs, "v5")
+  let s1: str = vec_str_get(vs, 1)
+  io.print("len={vlen} pop={popped} f={fsum} s={s1}")
+  vec_i64_free(vi)
+  vec_f64_free(vf)
+  vec_str_free(vs)
+  return 0
+}`,
+      toml,
+      'len=19 pop=38 f=4 s=v5'
+    );
+
+    runNativeProg(
+      'hashmap_str_and_i64_resize',
+      `pub fn main() -> i32 {
+  let ms: HashMapStrI64 = map_str_i64_new()
+  map_str_i64_set(ms, "alpha", 10)
+  map_str_i64_set(ms, "beta", 32)
+  let mi: HashMapI64 = map_i64_new()
+  for i in 0..64 { map_i64_set(mi, i, i * 3) }
+  let ssum: i64 = map_str_i64_get(ms, "alpha") + map_str_i64_get(ms, "beta")
+  let has_b: bool = map_str_i64_has(ms, "beta")
+  let val40: i64 = map_i64_get(mi, 40)
+  let mlen: i64 = map_i64_len(mi)
+  io.print("s={ssum} has={has_b} i40={val40} mlen={mlen}")
+  map_str_i64_free(ms)
+  map_i64_free(mi)
+  return 0
+}`,
+      toml,
+      's=42 has=true i40=120 mlen=64'
+    );
+
+    runNativeProg(
+      'generics_result_json_native',
+      `fn clamp_val<T>(x: T, lo: T, hi: T) -> T {
+  if x < lo { return lo }
+  if x > hi { return hi }
+  return x
+}
+pub fn main() -> i32 {
+  let a = clamp_val(15, 0, 10)
+  let b = clamp_val(2.5, 0.0, 1.0)
+  let okr: ResultI64 = result_ok_i64(42)
+  let errr: ResultI64 = result_err_i64("fail")
+  let r1: i64 = result_unwrap_i64(okr, 0)
+  let r2: i64 = result_unwrap_i64(errr, 9)
+  let js: str = "{\\"name\\":\\"axm\\",\\"ver\\":5}"
+  let jname: str = json_get_str(js, "name")
+  let jver: i64 = json_get_i64(js, "ver")
+  io.print("a={a} b={b} r1={r1} r2={r2} name={jname} ver={jver}")
+  return 0
+}`,
+      toml,
+      'a=10 b=1 r1=42 r2=9 name=axm ver=5'
+    );
+
+    const tempIoFile = path.join(tmpDir, 'io_test.txt').replace(/\\/g, '/');
+    runNativeProg(
+      'fs_write_exists_size_read_roundtrip',
+      `pub fn main() -> i32 uses fs.read, fs.write {
+  let ok: bool = fs.write_file("${tempIoFile}", "AXM-V5-OK")
+  let ex: bool = fs.exists("${tempIoFile}")
+  let sz: i64 = fs.file_size("${tempIoFile}")
+  let body: str = fs.read_file("${tempIoFile}")
+  io.print("ok={ok} ex={ex} sz={sz} body={body}")
+  return 0
+}`,
+      fsNetToml,
+      'ok=true ex=true sz=9 body=AXM-V5-OK'
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

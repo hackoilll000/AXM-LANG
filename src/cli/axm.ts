@@ -23,8 +23,14 @@ import { runEcosystemChecks } from './ecosystem_checks';
 type OutputFormat = 'human' | 'json';
 type BuildTarget = 'c11' | 'native' | 'web' | 'sv' | 'wgsl';
 
-function detectCCompiler(): string | null {
-  for (const cc of ['gcc', 'clang']) {
+function detectCCompiler(preferred?: string): string | null {
+  const candidates =
+    preferred === 'clang'
+      ? ['clang', 'gcc']
+      : preferred === 'gcc'
+        ? ['gcc', 'clang']
+        : ['clang', 'gcc'];
+  for (const cc of candidates) {
     try {
       execFileSync(cc, ['--version'], { stdio: 'ignore' });
       return cc;
@@ -33,6 +39,36 @@ function detectCCompiler(): string | null {
     }
   }
   return null;
+}
+
+function supportsOpenMP(cc: string): boolean {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-omp-'));
+  const cFile = path.join(tmpDir, 't.c');
+  const binFile = path.join(tmpDir, 't');
+  try {
+    fs.writeFileSync(cFile, '#include <omp.h>\nint main(void){return omp_get_max_threads()>0?0:1;}\n', 'utf8');
+    const res = spawnSync(cc, ['-fopenmp', cFile, '-o', binFile], { stdio: 'ignore' });
+    return res.status === 0;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function supportsFlag(cc: string, flag: string): boolean {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-flg-'));
+  const cFile = path.join(tmpDir, 't.c');
+  const binFile = path.join(tmpDir, 't');
+  try {
+    fs.writeFileSync(cFile, 'int main(void){return 0;}\n', 'utf8');
+    const res = spawnSync(cc, [flag, cFile, '-o', binFile], { stdio: 'ignore' });
+    return res.status === 0;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 interface ParsedArgs {
@@ -151,13 +187,13 @@ function serializeDiagnostics(diags: Diagnostic[]) {
 function printUsage(): void {
   process.stdout.write(
     [
-      'AXM v4.1 Toolchain (axm)',
+      'AXM v5.0 Toolchain (axm)',
       '',
       'Usage:',
       '  axm new <project_name>',
       '  axm check <file.axm> [--json] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
-      '  axm run <file.axm> [--native] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
-      '  axm build <file.axm> --target=c11|native|web|sv|wgsl [--release] [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
+      '  axm run <file.axm> [--native] [--cc=auto|clang|gcc] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
+      '  axm build <file.axm> --target=c11|native|web|sv|wgsl [--release] [--cc=auto|clang|gcc] [--arch=native] [--portable] [--fast-math] [--pgo] [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
       '  axm fmt <file.axm> [--check] [--write] [--format=json|human]',
       '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
       '  axm bench [--format=json|human]',
@@ -179,7 +215,7 @@ function main(): void {
         JSON.stringify(
           {
             ok: true,
-            version: '4.1.0',
+            version: '5.0.0',
             commands: ['new', 'check', 'run', 'build', 'fmt', 'sim', 'bench', 'repl', 'dev', 'test'],
           },
           null,
@@ -336,15 +372,20 @@ axm fmt main.axm --check
         });
 
         if (args.flags.native && out.success) {
-          const cc = detectCCompiler();
+          const requestedCc = typeof args.flags.cc === 'string' ? args.flags.cc.toLowerCase() : undefined;
+          const cc = detectCCompiler(requestedCc);
           if (!cc) {
-            emitError(format, 'No C compiler (gcc or clang) found in PATH for --native.');
+            emitError(format, 'No C compiler (clang or gcc) found in PATH for --native.');
           }
           const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-run-'));
           const cFile = path.join(tmpDir, 'prog.c');
           const binFile = path.join(tmpDir, 'prog');
           const ccFlags = ['-O2', '-std=c11', '-Wall', '-Wextra', cFile, '-o', binFile];
           if (out.c11.includes('#include <math.h>')) ccFlags.push('-lm');
+          if (out.c11.includes('#pragma omp')) {
+            if (supportsOpenMP(cc)) ccFlags.push('-fopenmp');
+          }
+          if (out.c11.includes('#include <pthread.h>')) ccFlags.push('-pthread');
           try {
             fs.writeFileSync(cFile, out.c11, 'utf8');
             const ccRes = spawnSync(cc, ccFlags, { encoding: 'utf8' });
@@ -429,23 +470,55 @@ axm fmt main.axm --check
             process.exit(1);
           }
 
-          const cc = detectCCompiler();
-          if (!cc) {
-            emitError(format, 'No C compiler (gcc or clang) found in PATH for --target=native.');
+          const requestedCc = typeof args.flags.cc === 'string' ? args.flags.cc.toLowerCase() : 'auto';
+          if (requestedCc !== 'auto' && requestedCc !== 'gcc' && requestedCc !== 'clang') {
+            emitError(format, `Unsupported C compiler '${requestedCc}'. Expected 'auto', 'clang', or 'gcc'.`);
           }
+          const cc = detectCCompiler(requestedCc === 'auto' ? undefined : requestedCc);
+          if (!cc) {
+            emitError(format, 'No C compiler (clang or gcc) found in PATH for --target=native.');
+          }
+          const portable = Boolean(args.flags.portable);
+          const arch = typeof args.flags.arch === 'string' ? args.flags.arch : 'native';
+          const fastMath = Boolean(args.flags['fast-math']);
+          const usePgo = Boolean(args.flags.pgo);
           const stem = path.basename(file.resolved, path.extname(file.resolved));
           const outPath = typeof args.flags.out === 'string' ? path.resolve(args.flags.out) : path.resolve(stem);
           const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-native-'));
           const cFile = path.join(tmpDir, `${stem}.c`);
-          const ccFlags = release
-            ? ['-O3', '-march=native', '-flto', '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath]
-            : ['-O1', '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath];
-          if (out.c11.includes('#include <math.h>')) ccFlags.push('-lm');
+          const baseFlags: string[] = release
+            ? ['-O3', '-flto', '-funroll-loops', '-fomit-frame-pointer']
+            : ['-O1'];
+          if (release && !portable) {
+            baseFlags.push(`-march=${arch}`);
+            if (supportsFlag(cc, `-mtune=${arch}`)) baseFlags.push(`-mtune=${arch}`);
+          }
+          if (release && supportsFlag(cc, '-fno-plt')) baseFlags.push('-fno-plt');
+          if (fastMath) baseFlags.push('-ffast-math', '-fno-math-errno');
+          const linkFlags: string[] = [];
+          if (out.c11.includes('#include <math.h>')) linkFlags.push('-lm');
+          if (out.c11.includes('#pragma omp') && supportsOpenMP(cc)) linkFlags.push('-fopenmp');
+          if (out.c11.includes('#include <pthread.h>')) linkFlags.push('-pthread');
+          const ccFlags = [...baseFlags, '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath, ...linkFlags];
 
           try {
             fs.mkdirSync(path.dirname(outPath), { recursive: true });
             fs.writeFileSync(cFile, out.c11, 'utf8');
-            const ccRes = spawnSync(cc, ccFlags, { encoding: 'utf8' });
+            let ccRes;
+            if (usePgo && release) {
+              const pgoDir = path.join(tmpDir, 'pgo');
+              fs.mkdirSync(pgoDir, { recursive: true });
+              const genFlags = [...baseFlags, `-fprofile-generate=${pgoDir}`, '-std=c11', cFile, '-o', outPath, ...linkFlags];
+              const gRes = spawnSync(cc, genFlags, { encoding: 'utf8' });
+              if (gRes.status !== 0) {
+                emitError(format, `${cc} PGO pass 1 failed (${gRes.status}):\n${gRes.stderr || gRes.stdout}`, 1);
+              }
+              spawnSync(outPath, [], { stdio: 'ignore' });
+              const useFlags = [...baseFlags, `-fprofile-use=${pgoDir}`, '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath, ...linkFlags];
+              ccRes = spawnSync(cc, useFlags, { encoding: 'utf8' });
+            } else {
+              ccRes = spawnSync(cc, ccFlags, { encoding: 'utf8' });
+            }
             if (ccRes.status !== 0) {
               emitError(format, `${cc} failed (${ccRes.status}):\n${ccRes.stderr || ccRes.stdout}`, 1);
             }
@@ -460,8 +533,11 @@ axm fmt main.axm --check
                     file: file.display,
                     target,
                     release,
+                    portable,
+                    pgo: usePgo && release,
+                    fast_math: fastMath,
                     compiler: cc,
-                    flags: ccFlags.slice(0, -3),
+                    flags: ccFlags.slice(0, -3 - linkFlags.length),
                     out_file: outPath,
                     binary_bytes: binSize,
                     c11_bytes: Buffer.byteLength(out.c11, 'utf8'),
@@ -476,7 +552,7 @@ axm fmt main.axm --check
             } else {
               if (warnings) process.stderr.write(warnings + '\n');
               process.stdout.write(
-                `[axm build] Built native${release ? ' (--release)' : ''} binary via ${cc} -> ${outPath} (${binSize} bytes, c11 ${Buffer.byteLength(out.c11, 'utf8')} bytes)\n`
+                `[axm build] Built native${release ? ' (--release)' : ''}${usePgo && release ? ' (--pgo)' : ''} binary via ${cc} -> ${outPath} (${binSize} bytes, c11 ${Buffer.byteLength(out.c11, 'utf8')} bytes)\n`
               );
             }
           } finally {

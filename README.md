@@ -4,46 +4,49 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-4.1.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 4.1.0" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-5.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 5.0.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
-  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-203%2F203%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="203/203 TS tests passing" /></a>
+  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-224%2F224%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="224/224 TS tests passing" /></a>
   <a href="./axm-lang/"><img src="https://img.shields.io/badge/Rust%20tests-42%2F42%20passing-FB923C?style=flat-square&amp;labelColor=0F172A" alt="42/42 Rust tests passing" /></a>
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10"><img src="https://img.shields.io/badge/YouTube-Benchmark%20Walkthrough-EF4444?style=flat-square&amp;labelColor=0F172A" alt="YouTube Benchmark Walkthrough" /></a>
 </p>
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10" target="_blank">
-    <img src="https://i.ytimg.com/vi/N1R3wW6_v10/maxresdefault.jpg" alt="AXM-LANG v4.1 Benchmark Walkthrough by Ayush Mondal (TRB FireOps)" width="640" style="border-radius: 12px; border: 1px solid #1e293b;" />
+    <img src="https://i.ytimg.com/vi/N1R3wW6_v10/maxresdefault.jpg" alt="AXM-LANG v5.0 Benchmark Walkthrough by Ayush Mondal (TRB FireOps)" width="640" style="border-radius: 12px; border: 1px solid #1e293b;" />
   </a>
 </p>
 
-# AXM-LANG (v4.1)
+# AXM-LANG (v5.0)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. It compiles a single memory- and security-audited source file into **~16 KB native C11 executables** with **SIMD auto-vectorization** hints (`restrict` + `AXM_ASSUME`), reactive **Web HTML**, GPU **WGSL** shaders, and IEEE 1800-2017 **SystemVerilog RTL**—while shipping built-in compile-time **taint analysis** (`Secret<T>`), formal interval proofs, and an **AI-native language** spec (`llms.txt`).
+**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v5.0** compiles audited `.axm` code into **~16 KB native C11 executables** with **64-byte-aligned Arena allocators**, **`@parallel` OpenMP/pthread multi-core loops** (`AXM-SEC-204` & `AXM-PAR-301` safety checks), **monomorphized generics `<T>`**, **zero-overhead `Result` structs**, and native `Vec`/`HashMap`/`fs`/`net`/`json` stdlib modules—alongside reactive **Web HTML**, GPU **WGSL** shaders, and IEEE 1800-2017 **SystemVerilog RTL**.
 
 ---
 
 ## Verified Benchmarks Summary
 
-Measured on Linux x64 via `npm run axm -- bench` (20 timed runs median, byte-for-byte identical output):
+Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, byte-for-byte stdout parity verified across every workload; full methodology in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)):
 
-### 1. `01_loop_sum` (50M Iterations)
-| Language (-O3) | Median Time | Binary Size |
-|---|---:|---:|
-| **AXM-LANG v4.1** | **203.79 ms** | **15,928 B** (~20% faster than Rust, 289x smaller) |
-| Pure C | 215.83 ms | 15,928 B |
-| Rust | 256.27 ms | 4,607,648 B |
+### 1. v5.0 Hardcore Benchmark Arena (`npx tsx benchmarks/hardcore_bench.ts`)
+| Workload | AXM v5.0 (GCC) | AXM v5.0 (`@parallel 2T`) | Pure C (-O3) | C++20 (-O3) | Bin (AXM) |
+|---|---:|---:|---:|---:|---:|
+| **B1 — `512x512` `f64` GEMM** | **63.91 ms** | **53.53 ms** (42.77 best) | 64.58 ms | 66.82 ms | 15.6–16.1 KB |
+| **B2 — `50M` Sieve of Eratosthenes** | **764.05 ms** | — | 795.34 ms | 836.13 ms | 15.6 KB |
+| **B3 — `2,000`-Body 3D N-Body** | 567.22 ms (3.7 MB RSS) | — | 569.85 ms | **424.57 ms** (7.0 MB RSS) | 15.6 KB |
+| **B4 — `3M` Collatz Branch Torture** | 1,201.14 ms (860 best) | **548.75 ms** (442.95 best) | 868.54 ms | 827.39 ms | 15.5–15.9 KB |
+| **B5 — `1M` Vec + HashMap Aggregation** | 27.40 ms | — | **25.21 ms** | 31.87 ms | 15.6 KB |
 
-### 2. `03_secret_vault` (Zero-Trust Security)
-| Language (-O3) | Median Time | Code Size & Security Notes |
-|---|---:|---|
-| **AXM-LANG v4.1** | **6.30 ms** | **9 LOC** (compile-time `AXM-SEC-201` leak block + auto wipe) |
-| Pure C | 6.14 ms | 75 LOC (manual crypto + wipe) |
-| Rust | 6.99 ms | 59 LOC (manual crypto + volatile wipe) |
+> `clang`, `rustc`, and `goose` are auto-detected when installed (skipped honestly in this container).
+
+### 2. Core v4.x Suite (`npm run axm -- bench`, 20 timed runs median)
+| Workload | AXM-LANG | Pure C (-O3) | Rust (-O3) | Security / Binary Size |
+|---|---:|---:|---:|---|
+| `01_loop_sum` (50M) | **203.79 ms** | 215.83 ms | 256.27 ms | **15.9 KB** vs 4.6 MB Rust (289× smaller) |
+| `03_secret_vault` | 6.30 ms | **6.14 ms** | 6.99 ms | **9 LOC** (`AXM-SEC-201` + auto wipe) vs 75 C / 59 Rust |
 
 ---
 

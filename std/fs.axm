@@ -1,0 +1,18 @@
+/// AXM Standard Library — fs module (v5.0.0)
+/// Capability-gated native C11 File I/O wrappers (requires fs.read / fs.write in axm.toml).
+
+pub fn file_exists(path: str) -> bool uses fs.read {
+  return fs.exists(path)
+}
+
+pub fn file_size_bytes(path: str) -> i64 uses fs.read {
+  return fs.file_size(path)
+}
+
+pub fn read_text_file(path: str) -> str uses fs.read {
+  return fs.read_file(path)
+}
+
+pub fn write_text_file(path: str, content: str) -> bool uses fs.write {
+  return fs.write_file(path, content)
+}

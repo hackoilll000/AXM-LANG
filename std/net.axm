@@ -1,0 +1,30 @@
+/// AXM Standard Library — net module (v5.0.0)
+/// Capability-gated native POSIX TCP socket & HTTP/1.0 GET wrappers (requires net = true in axm.toml).
+
+pub fn tcp_listen_port(port: i32) -> i32 uses net {
+  return net.tcp_listen(port)
+}
+
+pub fn tcp_accept_client(listen_fd: i32) -> i32 uses net {
+  return net.tcp_accept(listen_fd)
+}
+
+pub fn tcp_connect_host(host: str, port: i32) -> i32 uses net {
+  return net.tcp_connect(host, port)
+}
+
+pub fn tcp_send_str(fd: i32, data: str) -> i32 uses net {
+  return net.send(fd, data)
+}
+
+pub fn tcp_recv_str(fd: i32, max_bytes: i64) -> str uses net {
+  return net.recv(fd, max_bytes)
+}
+
+pub fn tcp_close_fd(fd: i32) -> i32 uses net {
+  return net.tcp_close(fd)
+}
+
+pub fn http_get_text(host: str, port: i32, req_path: str) -> str uses net {
+  return net.http_get(host, port, req_path)
+}

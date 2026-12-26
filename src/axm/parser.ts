@@ -141,6 +141,7 @@ export interface AstDecl {
   refinement?: string;
   shaderStage?: string;
   params?: Array<{ name: string; typeText: string }>;
+  typeParams?: string[];
   returnType?: string;
   capabilities?: string[];
   contracts?: Array<{ kind: 'require' | 'ensure' | 'invariant' | 'prove'; expr: string; span: Span }>;
@@ -390,6 +391,17 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       const hasKernel = attrs.some((a) => a.name === 'kernel');
       if (kw === 'fn') advance();
       const nameTok = peek().kind === 'IDENT' || peek().kind === 'KEYWORD' ? advance() : tok;
+      const typeParams: string[] = [];
+      if (peek().lexeme === '<') {
+        advance();
+        while (!isEof() && peek().lexeme !== '>') {
+          const tp = advance();
+          if (tp.lexeme !== ',' && tp.lexeme !== '>') {
+            typeParams.push(tp.lexeme);
+          }
+        }
+        if (peek().lexeme === '>') advance();
+      }
       const params: Array<{ name: string; typeText: string }> = [];
       if (peek().lexeme === '(') {
         const openP = advance();
@@ -489,6 +501,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         bodyTokens,
         span: makeSpan(file, tok.span.line, tok.span.column, tok.span.offset, endSpan.offset + endSpan.length - tok.span.offset),
         params,
+        typeParams: typeParams.length > 0 ? typeParams : undefined,
         returnType,
         capabilities,
         contracts,
@@ -801,7 +814,15 @@ function parseStmtList(
       if (peek()?.lexeme === ':') {
         advance();
         const typeToks: string[] = [];
-        while (pos < filtered.length && peek()!.lexeme !== '=' && peek()!.lexeme !== ';' && peek()!.span.line === nameTok.span.line) {
+        let bracketDepth = 0;
+        let angleDepth = 0;
+        while (pos < filtered.length && peek()!.span.line === nameTok.span.line) {
+          const lx = peek()!.lexeme;
+          if (bracketDepth === 0 && angleDepth === 0 && (lx === '=' || lx === ';')) break;
+          if (lx === '[') bracketDepth++;
+          else if (lx === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+          else if (lx === '<') angleDepth++;
+          else if (lx === '>') angleDepth = Math.max(0, angleDepth - 1);
           typeToks.push(advance()!.lexeme);
         }
         typeText = typeToks.join('').trim() || undefined;
@@ -954,10 +975,17 @@ function parseStmtList(
       continue;
     }
 
-    // Handle `for x in iter { ... }` / `par_for x in iter { ... }`
-    if (tok.lexeme === 'for' || tok.lexeme === 'par_for') {
+    // Handle `@parallel for x in iter { ... }` / `for x in iter { ... }` / `par_for x in iter { ... }`
+    let attrParallel = false;
+    if (tok.lexeme === '@' && peek(1)?.lexeme === 'parallel' && peek(2)?.lexeme === 'for') {
+      advance(); // @
+      advance(); // parallel
+      attrParallel = true;
+    }
+    const loopTok = peek();
+    if (loopTok && (loopTok.lexeme === 'for' || loopTok.lexeme === 'par_for')) {
       const startTok = advance()!;
-      const isParallel = startTok.lexeme === 'par_for';
+      const isParallel = attrParallel || startTok.lexeme === 'par_for';
       const iterTok = peek();
       const iterVar = iterTok ? advance()!.lexeme : '_';
       if (peek()?.lexeme === 'in') advance();

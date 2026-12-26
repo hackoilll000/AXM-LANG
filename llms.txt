@@ -1,28 +1,26 @@
-# AXM-LANG v4.1 — LLM Quick Index
-> Zero-trust, omni-domain systems & hardware language compiling to C11/native, VM, Web HTML, WGSL, and SystemVerilog RTL. Creator: AYUSH MONDAL (YT: TRB FIREOPS). License: Apache-2.0.
+# AXM-LANG v5.0 — LLM Quick Index
+> Zero-trust systems & hardware language compiling to C11/native (64B Arena, @parallel OpenMP/pthread, generics), VM, Web, WGSL, SystemVerilog RTL. Creator: AYUSH MONDAL (YT: TRB FIREOPS). Apache-2.0.
 
 ## Single Source of Truth (Read First)
-- [Language Spec (LLM Edition, <3.5k tokens)](docs/AXM_LLM_SPEC.md): Exact verified syntax, types, builtins, Supported vs. Not Yet Supported matrix, Top 15 AI Mistakes & 1-Line Fixes.
-- [Formal EBNF Grammar](docs/axm_grammar.ebnf): Exact grammar matching `src/axm/lexer.ts` and `src/axm/parser.ts`.
-- [Agent Workflow & Iron Rules](AGENTS.md): Contract-first rules and verification gates.
-- [Remediation Skill Guide](docs/AXM_SKILL.md): Diagnostic codes and code-first fixes.
+- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified syntax, types, builtins, matrix, Top 15 AI Mistakes.
+- [Formal EBNF Grammar](docs/axm_grammar.ebnf): Matches `src/axm/lexer.ts` and `src/axm/parser.ts`.
+- [Agent Workflow](AGENTS.md): Contract-first rules & verification gates.
+- [Remediation Guide](docs/AXM_SKILL.md): Diagnostic codes & fixes.
 
 ## Standard Library (`std/`)
-- [std/core.axm](std/core.axm): `identity_i64`, `unwrap_or_i64`, `clamp_i64`, `is_even`, `abs_i64`.
-- [std/math.axm](std/math.axm): `PI`, `TAU`, `square`, `cube`, `min_i64`, `max_i64`, `gcd`, `factorial`.
-- [std/str.axm](std/str.axm): `string_length`, `string_is_empty`, `string_eq`, `string_starts_with`, `string_ends_with`, `string_or_default`, `redact_label`.
-- [std/anim.axm](std/anim.axm): `clamp`, `lerp`, `smoothstep`, `vec2_dot`, `vec3_dot`.
-- [std/buf.axm](std/buf.axm): `buf_alloc_f64/f32/i32/u8`, `buf_sum_f64/i32`, `buf_free_f64/f32/i32/u8`.
+- `core.axm`, `math.axm`, `str.axm`, `anim.axm`, `buf.axm` (64B-aligned)
+- `arena.axm`: 64B bump-pointer `Arena` (`arena_new`, `arena_alloc_*`, `arena_reset`, `arena_free`)
+- `vec.axm`: `VecI64`, `VecF64`, `VecStr` (`new`, `with_capacity`, `push`, `pop`, `get`, `set`, `len`, `free`)
+- `map.axm`: FNV-1a `HashMapStrI64`, SplitMix64 `HashMapI64` (`new`, `set`, `get`, `has`, `len`, `free`)
+- `fs.axm`: `fs.read_file`, `fs.write_file`, `fs.exists`, `fs.file_size` (`fs.read`/`fs.write` gated)
+- `net.axm`: `net.tcp_listen/accept/connect/send/recv/tcp_close/http_get` (`net` gated)
+- `json.axm`: `json_get_str`, `json_get_i64`, `json_has_key`
 
-## Verified Cookbook & Examples
-- [20-Example Cookbook](examples/cookbook/README.md): Minimal tested `.axm` patterns (`01_`–`20_`), including negative `AXM-SEC-201` security test.
-- [Benchmarks](docs/BENCHMARKS.md): Reproducible AXM vs Pure C vs Rust numbers (`npm run axm -- bench`).
+## Examples & Benchmarks
+- [20-Example Cookbook](examples/cookbook/README.md) · [Benchmarks](docs/BENCHMARKS.md) (`npx tsx benchmarks/hardcore_bench.ts`)
 
 ## Fast CLI Loop
-- Scaffold: `npm run axm -- new <project_name>`
-- Verify JSON: `npm run axm -- check <file.axm> --json`
-- Strict proofs: `npm run axm -- check <file.axm> --strict-proofs --format=json`
-- Run (VM / native): `npm run axm -- run <file.axm>` or `--native`
-- Build native: `npm run axm -- build <file.axm> --target=native --release --out=<bin>`
-- Format check: `npm run axm -- fmt <file.axm> --check`
-- Full test gate: `npm run axm -- test`
+- Check: `npm run axm -- check <f.axm> --json` (`--strict-proofs`)
+- Run: `npm run axm -- run <f.axm> [--native] [--cc=auto|clang|gcc]`
+- Build: `npm run axm -- build <f.axm> --target=native --release [--portable] [--fast-math] [--pgo] --out=<bin>`
+- Test: `npm run axm -- test` (224/224 passing)

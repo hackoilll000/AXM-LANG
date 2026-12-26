@@ -1194,6 +1194,80 @@ fn dot(a: [f64], b: [f64], n: i32) -> f64 {
     assert(out.c11.includes('axm_triple'), 'expected imported triple function in C11');
   });
 
+  // --- v5.0 APEX SYSTEMS & ZERO-ALLOCATION ENGINE TESTS ---
+  t('v5.0 Codegen', '@fast emits AXM_IVDEP & 64B aligned alloc; plain code tree-shakes them', () => {
+    const fastMod = compileAxm(
+      '@fast\nfn sum_buf(a: [f64], n: i32) -> f64 {\n  require n > 0\n  let mut s: f64 = 0.0\n  for i in 0..n { s = s + a[i] }\n  return s\n}',
+      noNetToml,
+      'fast5.axm'
+    );
+    assert(fastMod.success, `unexpected fast fail: ${JSON.stringify(fastMod.diagnostics)}`);
+    assert(fastMod.c11.includes('AXM_IVDEP') && fastMod.c11.includes('AXM_LIKELY') && fastMod.c11.includes('interleave(enable)'), 'expected AXM_IVDEP, AXM_LIKELY, and Clang interleave pragma');
+    const plain = compileAxm('fn add(a: i32, b: i32) -> i32 { return a + b }', noNetToml, 'plain5.axm');
+    assert(!plain.c11.includes('AXM_IVDEP') && !plain.c11.includes('AXM_LIKELY') && !plain.c11.includes('AxmArena'), 'expected unused v5.0 macros/shims tree-shaken');
+  });
+
+  t('v5.0 Memory', 'fixed stack array [f64; 4] compiles to contiguous C11 array with zero malloc', () => {
+    const out = compileAxm('fn f() -> f64 {\n  let v: [f64; 4] = [1.0, 2.0, 3.0, 4.0]\n  return v[0] + v[3]\n}', noNetToml, 'stack_arr.axm');
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('double v[4] = { 1.0, 2.0, 3.0, 4.0 };'), `expected contiguous stack array in C11:\n${out.c11}`);
+    assert(!out.c11.includes('calloc(') && !out.c11.includes('malloc('), 'expected zero heap allocation');
+  });
+
+  t('v5.0 Parallel', 'par_for and @parallel for emit OpenMP reduction(+/min/max)', () => {
+    const out = compileAxm(
+      'fn par_stats(n: i32) -> i64 {\n  let mut total: i64 = 0\n  let mut hi: i64 = 0\n  @parallel for i in 0..n {\n    total = total + i\n    hi = max(hi, i)\n  }\n  return total + hi\n}',
+      noNetToml,
+      'par5.axm'
+    );
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('#pragma omp parallel for schedule(static)') && out.c11.includes('reduction(+:total)') && out.c11.includes('reduction(max:hi)'), `expected OpenMP reduction pragmas:\n${out.c11}`);
+  });
+
+  t('v5.0 Security', 'AXM-SEC-204 blocks unsynchronized write to shared Secret<T> in par_for', () => {
+    const bad = compileAxm(
+      'fn leak(key: Secret<str>, n: i32) -> i32 {\n  par_for i in 0..n {\n    key = "overwrite"\n  }\n  return 0\n}',
+      noNetToml,
+      'par_sec.axm'
+    );
+    assert(!bad.success && bad.diagnostics.some((d) => d.code === 'AXM-SEC-204'), `expected AXM-SEC-204, got ${JSON.stringify(bad.diagnostics)}`);
+  });
+
+  t('v5.0 Safety', 'AXM-PAR-301 blocks non-reduction outer scalar write in @parallel for', () => {
+    const bad = compileAxm(
+      'fn race(n: i32) -> i32 {\n  let mut last: i32 = 0\n  @parallel for i in 0..n {\n    last = i\n  }\n  return last\n}',
+      noNetToml,
+      'par_race.axm'
+    );
+    assert(!bad.success && bad.diagnostics.some((d) => d.code === 'AXM-PAR-301'), `expected AXM-PAR-301, got ${JSON.stringify(bad.diagnostics)}`);
+  });
+
+  t('v5.0 Generics', 'generic fn clamp_val<T> monomorphizes into distinct C11 specializations', () => {
+    const out = compileAxm(
+      'fn clamp_val<T>(x: T, lo: T, hi: T) -> T {\n  if x < lo { return lo }\n  if x > hi { return hi }\n  return x\n}\npub fn main() -> i32 {\n  let a = clamp_val(15, 0, 10)\n  let b = clamp_val(2.5, 0.0, 1.0)\n  io.print("{a} {b}")\n  return 0\n}',
+      noNetToml,
+      'gen5.axm'
+    );
+    assert(out.success, `unexpected generic fail: ${JSON.stringify(out.diagnostics)}`);
+    assert((out.c11.includes('axm_clamp_val__i32') || out.c11.includes('axm_clamp_val__i64')) && out.c11.includes('axm_clamp_val__f64'), `expected monomorphized C11 functions:\n${out.c11}`);
+  });
+
+  t('v5.0 Capabilities', 'fs.* and net.* fail with AXM-CAP-102 when disabled in axm.toml', () => {
+    const fsDenied = compileAxm('fn f() -> bool {\n  return fs.exists("a.txt")\n}', noNetToml.replace('fs.read = ["./vault"]', 'fs.read = []'), 'fs_bad.axm');
+    assert(!fsDenied.success && fsDenied.diagnostics.some((d) => d.code === 'AXM-CAP-102'), 'expected AXM-CAP-102 for fs.exists');
+    const netDenied = compileAxm('fn f() -> i32 {\n  return net.tcp_connect("127.0.0.1", 80)\n}', noNetToml, 'net_bad.axm');
+    assert(!netDenied.success && netDenied.diagnostics.some((d) => d.code === 'AXM-CAP-102'), 'expected AXM-CAP-102 for net.tcp_connect');
+  });
+
+  t('v5.0 Stdlib', 'ResultI64 and JSON shims emit cleanly and tree-shake when unused', () => {
+    const out = compileAxm(
+      'fn f() -> i64 {\n  let r: ResultI64 = result_ok_i64(42)\n  let j: i64 = json_get_i64("{\\"n\\":7}", "n")\n  return result_unwrap_i64(r, 0) + j\n}',
+      noNetToml,
+      'res_json.axm'
+    );
+    assert(out.success && out.c11.includes('AxmResultI64') && out.c11.includes('axm_json_get_i64'), 'expected ResultI64 and JSON shims');
+  });
+
   return cases.map((tc, idx) => {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {

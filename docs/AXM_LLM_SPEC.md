@@ -1,8 +1,8 @@
-# AXM-LANG v4.1 — LLM Specification (Single-File Reference)
+# AXM-LANG v5.0 — LLM Specification (Single-File Reference)
 
 **Creator:** AYUSH MONDAL (`YT: TRB FIREOPS`) · **License:** Apache-2.0 · **Grammar:** [`docs/axm_grammar.ebnf`](./axm_grammar.ebnf)
 
-Write valid, warning-free AXM v4.1 on the **first try**. Every rule below matches the live compiler (`src/axm/`).
+Write valid, warning-free AXM v5.0 on the **first try**. Every rule below matches the live compiler (`src/axm/`).
 
 ---
 
@@ -107,7 +107,12 @@ fn guarded(x: i32) -> i32 {
 - **I/O:** `io.print(x)`, `print(x)`, `println(x)`
 - **Math:** `abs(x)`, `min(a, b)`, `max(a, b)`, `sqrt(x)`, `floor(x)`, `ceil(x)`
 - **Strings:** `str_len(s)`, `len(s)`, `str_eq(a, b)`, `str_starts_with(s, prefix)`, `str_ends_with(s, suffix)`
-- **Buffers (tree-shaken):** `alloc_f64(n)`, `alloc_f32(n)`, `alloc_i32(n)`, `alloc_u8(n)`, `free_buf(ptr)`
+- **Buffers (64B-aligned, tree-shaken):** `alloc_f64(n)`, `alloc_f32(n)`, `alloc_i32(n)`, `alloc_u8(n)`, `free_buf(ptr)`
+- **Arena (v5.0, 64B bump-pointer):** `arena_new(bytes)`, `arena_alloc_f64/f32/i64/i32/u8(a, n)`, `arena_used(a)`, `arena_reset(a)`, `arena_free(a)`
+- **Collections (v5.0):** `vec_i64/f64/str_{new,with_capacity,push,pop,get,set,len,reserve,free}`, `map_str_i64_*` (FNV-1a), `map_i64_*` (SplitMix64)
+- **Native I/O & JSON (v5.0):** `fs.exists/file_size/read_file/write_file` (`fs.read`/`fs.write` gated), `net.tcp_listen/accept/connect/send/recv/tcp_close/http_get` (`net` gated), `json_get_str/get_i64/has_key`
+- **Zero-Overhead Result (v5.0):** `ResultI64`/`ResultF64`/`ResultStr` (`result_ok_*`, `result_err_*`, `result_is_ok_*`, `result_unwrap_*`)
+- **Parallelism & Safety (v5.0):** `@parallel for i in 0..n` / `par_for` (OpenMP `+`/`min`/`max` reductions + pthread fallback); `AXM-SEC-204` forbids shared `Secret<T>` writes; `AXM-PAR-301` forbids non-reduction outer scalar races.
 - **Crypto & Security (requires `uses crypto`):** `encrypt(s, "ML_KEM_1024")`, `seal(s, alg)`, `sha256(s)`, `blake3(s)`, `sha3(s)`, `hash(s)`, `redact(s)`, `mask(s)`, `ct_eq(a, b)`
 - **GPU/VM-only:** `Tensor.matmul(a, b)` (VM; emits `AXM-GEN-001` in C11), `await` (VM; emits `AXM-GEN-001` in C11).
 
@@ -118,13 +123,13 @@ fn guarded(x: i32) -> i32 {
 |---|---|---|---|---|
 | Functions, recursion, `let`/`let mut`, narrow ints (`u8`..`i64`, `f32`, `f64`) | Yes | Yes | Partial | Stable |
 | `if/else`, `while`, `for a..b`, `for a..=b`, `break`, `continue`, `match` | Yes | Yes | Partial | Stable |
-| Struct literals & field access, fixed arrays, `@fast` `restrict`, `require` | Yes | Yes | N/A | Stable |
-| `Secret<T>`, `AXM-SEC-201/202/203`, `axm_secure_zero`, `sha256`, `ct_eq` | Yes | Yes | N/A | Stable |
-| `std/core`, `std/math`, `std/str`, `std/anim`, `std/buf` imports | Yes | Yes | N/A | Stable |
-| Typed `alloc_*` / `free_buf` (heap buffers) | Partial | Yes | N/A | Stable (C11) |
+| Stack fixed arrays `[T; N]`, inline structs, `@fast` `restrict`, `AXM_IVDEP`, `require` | Yes | Yes | N/A | Stable |
+| `@parallel for` / `par_for`, OpenMP reductions, `AXM-SEC-204`, `AXM-PAR-301` | Partial | Yes | WGSL | Stable |
+| Generic functions `fn f<T>(x: T) -> T` (monomorphized C11) | Partial | Yes | N/A | Stable (v5.0) |
+| `Secret<T>`, `AXM-SEC-201/202/203/204`, `axm_secure_zero`, `sha256`, `ct_eq` | Yes | Yes | N/A | Stable |
+| `std/core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `fs`, `net`, `json` | Partial | Yes | N/A | Stable (v5.0) |
 | `async fn` / `await` | Yes | **No (`AXM-GEN-001`)** | No | VM-only |
 | `Tensor.matmul(a, b)` | Yes | **No (`AXM-GEN-001`)** | WGSL target | VM-only |
-| Generic functions `fn f<T>(x: T)` | **No** | **No** | **No** | Not yet supported |
 | Full dependent-type theorem proving (Lean/Coq/AnTT) | Interval prover | Interval prover | N/A | Partial |
 | Automatic string concatenation via `+` in C11 | Yes | **No** | Web | Use `io.print("a={x}")` |
 | `println!("...")` Rust macros | **No** | **No** | **No** | Use `io.print("...")` |

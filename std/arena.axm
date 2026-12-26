@@ -1,0 +1,45 @@
+/// AXM Standard Library — arena module (v5.0.0)
+/// Zero-allocation 64-byte-aligned bump-pointer Arena Allocator.
+/// Compiles to O(1) pointer increments and O(1) bulk reset in C11.
+
+pub fn make_arena(bytes: i64) -> Arena {
+  require bytes > 0
+  return arena_new(bytes)
+}
+
+pub fn alloc_f64_from(a: Arena, n: i64) -> [f64] {
+  require n > 0
+  return arena_alloc_f64(a, n)
+}
+
+pub fn alloc_f32_from(a: Arena, n: i64) -> [f32] {
+  require n > 0
+  return arena_alloc_f32(a, n)
+}
+
+pub fn alloc_i64_from(a: Arena, n: i64) -> [i64] {
+  require n > 0
+  return arena_alloc_i64(a, n)
+}
+
+pub fn alloc_i32_from(a: Arena, n: i64) -> [i32] {
+  require n > 0
+  return arena_alloc_i32(a, n)
+}
+
+pub fn alloc_u8_from(a: Arena, n: i64) -> [u8] {
+  require n > 0
+  return arena_alloc_u8(a, n)
+}
+
+pub fn used_bytes(a: Arena) -> i64 {
+  return arena_used(a)
+}
+
+pub fn reset_arena(a: Arena) {
+  arena_reset(a)
+}
+
+pub fn destroy_arena(a: Arena) {
+  arena_free(a)
+}

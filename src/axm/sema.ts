@@ -24,9 +24,9 @@ export interface SemaReport {
 }
 
 const CALL_CAPABILITY_MAP: Array<{ pattern: RegExp; cap: string; label: string }> = [
-  { pattern: /\b(http\.|fetch\(|net\.|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
-  { pattern: /\b(fs\.read|read_file\(|std\.fs\.read)/gi, cap: 'fs.read', label: 'Filesystem read' },
-  { pattern: /\b(fs\.write|write_file\(|std\.fs\.write|std\.vault\.commit)/gi, cap: 'fs.write', label: 'Filesystem write' },
+  { pattern: /\b(http\.|fetch\(|net\.|net_tcp_connect\(|net_tcp_listen\(|net_tcp_accept\(|net_send\(|net_recv\(|net_http_get\(|net_tcp_close\(|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
+  { pattern: /\b(fs\.read|fs\.exists|fs\.file_size|read_file\(|fs_read_file\(|fs_exists\(|fs_file_size\(|std\.fs\.read)/gi, cap: 'fs.read', label: 'Filesystem read' },
+  { pattern: /\b(fs\.write|write_file\(|fs_write_file\(|std\.fs\.write|std\.vault\.commit)/gi, cap: 'fs.write', label: 'Filesystem write' },
   { pattern: /\b(std\.sys\.env|env\.get\()/gi, cap: 'env', label: 'Environment variable read' },
   { pattern: /\b(ML_KEM_1024|ML_DSA_87|SLH_DSA|AES_256_GCM|ChaCha20|encrypt\(|decrypt\(|argon2|blake3|std\.crypto)/gi, cap: 'crypto', label: 'Cryptographic primitive' },
   { pattern: /\b(std\.sys\.settings|set_brightness|battery_level)/gi, cap: 'sys.settings', label: 'OS settings control' },
@@ -288,6 +288,92 @@ export function analyzeSemantics(
           },
         });
       }
+    }
+  }
+
+  // 3a-par. AXM-SEC-204 & AXM-PAR-301: Parallel region Secret<T> and data-race safety
+  const isSafeParallelReduction = (target: string, op: string, value: import('./parser').Expr): boolean => {
+    if (op === '+=') return true;
+    if (op === '=') {
+      if (value.kind === 'binary' && (value.op === '+' || value.op === '+%')) {
+        if ((value.left.kind === 'ident' && value.left.name === target) || (value.right.kind === 'ident' && value.right.name === target)) {
+          return true;
+        }
+      }
+      if (
+        value.kind === 'call' &&
+        value.callee.kind === 'ident' &&
+        (value.callee.name === 'min' || value.callee.name === 'max') &&
+        value.args.length === 2 &&
+        ((value.args[0].kind === 'ident' && value.args[0].name === target) ||
+          (value.args[1].kind === 'ident' && value.args[1].name === target))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const checkParallelSecretWrites = (
+    stmts: Stmt[],
+    fnName: string,
+    fnIsParallel: boolean,
+    inParLoop: boolean,
+    outerLocals: Set<string>,
+    fnOuterBindings: Set<string>
+  ) => {
+    const loopLocals = new Set<string>(outerLocals);
+    for (const st of stmts) {
+      if (st.kind === 'let') {
+        if (inParLoop || fnIsParallel) {
+          // declared inside the parallel region -> thread-private
+          loopLocals.add(st.name);
+        } else {
+          fnOuterBindings.add(st.name);
+        }
+      } else if (st.kind === 'assign') {
+        if (inParLoop) {
+          const root = st.target.split(/[.[]/)[0];
+          const isShared = !loopLocals.has(root);
+          const isSecretTarget = taintedBindings.has(root) || taintedBindings.has(st.target);
+          if (isShared && isSecretTarget) {
+            diagnostics.push({
+              code: 'AXM-SEC-204',
+              severity: 'error',
+              span: st.span,
+              message: `Unsynchronized write to shared Secret<T> binding '${root}' inside @parallel / par_for block in '${fnName}'.`,
+              securityTrace: [
+                `shared secret binding: '${root}' declared outside parallel region`,
+                `unsynchronized mutation at line ${st.span.line}: ${st.target} ${st.op} ...`,
+              ],
+              hint: `Copy into a thread-local variable inside the par_for body or move the Secret<T> write outside the @parallel region.`,
+            });
+          } else if (isShared && st.target === root && fnOuterBindings.has(root) && !isSafeParallelReduction(root, st.op, st.value)) {
+            diagnostics.push({
+              code: 'AXM-PAR-301',
+              severity: 'error',
+              span: st.span,
+              message: `Data race: unsynchronized write to outer mutable variable '${root}' inside @parallel / par_for block in '${fnName}'.`,
+              hint: `Use an associative reduction (${root} = ${root} + ..., ${root} += ..., min(${root}, ...), max(${root}, ...)), write to a disjoint array slot out[i], or keep '${root}' thread-local inside the loop.`,
+            });
+          }
+        }
+      } else if (st.kind === 'for') {
+        const nextPar = inParLoop || st.isParallel || fnIsParallel;
+        const innerLocals = nextPar && !inParLoop ? new Set<string>([st.iterVar]) : new Set<string>([...loopLocals, st.iterVar]);
+        checkParallelSecretWrites(st.body, fnName, false, nextPar, innerLocals, new Set(fnOuterBindings));
+      } else if (st.kind === 'if') {
+        checkParallelSecretWrites(st.thenBody, fnName, false, inParLoop, new Set(loopLocals), new Set(fnOuterBindings));
+        checkParallelSecretWrites(st.elseBody, fnName, false, inParLoop, new Set(loopLocals), new Set(fnOuterBindings));
+      } else if (st.kind === 'while') {
+        checkParallelSecretWrites(st.body, fnName, false, inParLoop, new Set(loopLocals), new Set(fnOuterBindings));
+      }
+    }
+  };
+  for (const d of ast.decls) {
+    if (d.kind === 'fn' && d.bodyStmts) {
+      const fnIsParallel = (d.attrs ?? []).some((a) => a.name === 'parallel');
+      const outerBindings = new Set<string>((d.params ?? []).map((p) => p.name));
+      checkParallelSecretWrites(d.bodyStmts, d.name, fnIsParallel, false, new Set(), outerBindings);
     }
   }
 
@@ -795,6 +881,20 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'set_brightness', 'battery_level', 'assert', 'panic', 'format', 'parse_int', 'parse_float', 'str', 'i32', 'i64', 'u32', 'u64', 'f32', 'f64',
   'alloc_f64', 'alloc_f32', 'alloc_i32', 'alloc_u8', 'free_buf',
   'str_len', 'str_eq', 'str_starts_with', 'str_ends_with',
+  'arena_new', 'arena_alloc_f64', 'arena_alloc_f32', 'arena_alloc_i64', 'arena_alloc_i32', 'arena_alloc_u8', 'arena_reset', 'arena_used', 'arena_free',
+  'par_threads',
+  'vec_i64_new', 'vec_i64_with_capacity', 'vec_i64_push', 'vec_i64_pop', 'vec_i64_get', 'vec_i64_set', 'vec_i64_len', 'vec_i64_reserve', 'vec_i64_free',
+  'vec_f64_new', 'vec_f64_with_capacity', 'vec_f64_push', 'vec_f64_pop', 'vec_f64_get', 'vec_f64_set', 'vec_f64_len', 'vec_f64_reserve', 'vec_f64_free',
+  'vec_str_new', 'vec_str_with_capacity', 'vec_str_push', 'vec_str_pop', 'vec_str_get', 'vec_str_len', 'vec_str_reserve', 'vec_str_free',
+  'map_str_i64_new', 'map_str_i64_set', 'map_str_i64_get', 'map_str_i64_has', 'map_str_i64_len', 'map_str_i64_free',
+  'map_i64_new', 'map_i64_set', 'map_i64_get', 'map_i64_has', 'map_i64_len', 'map_i64_free',
+  'fs_read_file', 'fs_write_file', 'fs_exists', 'fs_file_size',
+  'net_tcp_listen', 'net_tcp_accept', 'net_tcp_connect', 'net_send', 'net_recv', 'net_tcp_close', 'net_http_get',
+  'json_get_str', 'json_get_i64', 'json_has_key',
+  'result_ok_i64', 'result_err_i64', 'result_is_ok_i64', 'result_unwrap_i64',
+  'result_ok_f64', 'result_err_f64', 'result_is_ok_f64', 'result_unwrap_f64',
+  'result_ok_str', 'result_err_str', 'result_is_ok_str', 'result_unwrap_str',
+  'Arena', 'VecI64', 'VecF64', 'VecStr', 'HashMapStrI64', 'HashMapI64', 'ResultI64', 'ResultF64', 'ResultStr',
 ]);
 
 function findClosestSymbol(target: string, scope: Set<string>, globals: Set<string>): string | null {

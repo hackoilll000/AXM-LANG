@@ -1,0 +1,16 @@
+/// AXM Standard Library — map module (v5.0.0)
+/// Open-addressed FNV-1a HashMapStrI64 and SplitMix64 HashMapI64 (zero external dependencies).
+
+pub fn mstr_new() -> HashMapStrI64 { return map_str_i64_new() }
+pub fn mstr_set(m: HashMapStrI64, key: str, val: i64) { map_str_i64_set(m, key, val) }
+pub fn mstr_get(m: HashMapStrI64, key: str) -> i64 { return map_str_i64_get(m, key) }
+pub fn mstr_has(m: HashMapStrI64, key: str) -> bool { return map_str_i64_has(m, key) }
+pub fn mstr_len(m: HashMapStrI64) -> i64 { return map_str_i64_len(m) }
+pub fn mstr_free(m: HashMapStrI64) { map_str_i64_free(m) }
+
+pub fn mi64_new() -> HashMapI64 { return map_i64_new() }
+pub fn mi64_set(m: HashMapI64, key: i64, val: i64) { map_i64_set(m, key, val) }
+pub fn mi64_get(m: HashMapI64, key: i64) -> i64 { return map_i64_get(m, key) }
+pub fn mi64_has(m: HashMapI64, key: i64) -> bool { return map_i64_has(m, key) }
+pub fn mi64_len(m: HashMapI64) -> i64 { return map_i64_len(m) }
+pub fn mi64_free(m: HashMapI64) { map_i64_free(m) }

@@ -1,0 +1,31 @@
+/// AXM Standard Library — vec module (v5.0.0)
+/// Native C11-backed contiguous dynamic arrays: VecI64, VecF64, VecStr.
+
+pub fn vi64_new() -> VecI64 { return vec_i64_new() }
+pub fn vi64_with_cap(cap: i64) -> VecI64 { return vec_i64_with_capacity(cap) }
+pub fn vi64_push(v: VecI64, x: i64) { vec_i64_push(v, x) }
+pub fn vi64_pop(v: VecI64) -> i64 { return vec_i64_pop(v) }
+pub fn vi64_get(v: VecI64, i: i64) -> i64 { return vec_i64_get(v, i) }
+pub fn vi64_set(v: VecI64, i: i64, x: i64) { vec_i64_set(v, i, x) }
+pub fn vi64_len(v: VecI64) -> i64 { return vec_i64_len(v) }
+pub fn vi64_reserve(v: VecI64, n: i64) { vec_i64_reserve(v, n) }
+pub fn vi64_free(v: VecI64) { vec_i64_free(v) }
+
+pub fn vf64_new() -> VecF64 { return vec_f64_new() }
+pub fn vf64_with_cap(cap: i64) -> VecF64 { return vec_f64_with_capacity(cap) }
+pub fn vf64_push(v: VecF64, x: f64) { vec_f64_push(v, x) }
+pub fn vf64_pop(v: VecF64) -> f64 { return vec_f64_pop(v) }
+pub fn vf64_get(v: VecF64, i: i64) -> f64 { return vec_f64_get(v, i) }
+pub fn vf64_set(v: VecF64, i: i64, x: f64) { vec_f64_set(v, i, x) }
+pub fn vf64_len(v: VecF64) -> i64 { return vec_f64_len(v) }
+pub fn vf64_reserve(v: VecF64, n: i64) { vec_f64_reserve(v, n) }
+pub fn vf64_free(v: VecF64) { vec_f64_free(v) }
+
+pub fn vstr_new() -> VecStr { return vec_str_new() }
+pub fn vstr_with_cap(cap: i64) -> VecStr { return vec_str_with_capacity(cap) }
+pub fn vstr_push(v: VecStr, x: str) { vec_str_push(v, x) }
+pub fn vstr_pop(v: VecStr) -> str { return vec_str_pop(v) }
+pub fn vstr_get(v: VecStr, i: i64) -> str { return vec_str_get(v, i) }
+pub fn vstr_len(v: VecStr) -> i64 { return vec_str_len(v) }
+pub fn vstr_reserve(v: VecStr, n: i64) { vec_str_reserve(v, n) }
+pub fn vstr_free(v: VecStr) { vec_str_free(v) }
