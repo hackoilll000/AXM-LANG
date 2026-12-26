@@ -231,3 +231,48 @@ Measured on **Linux x64 (`2` CPU cores, `gcc 12.2.0`, `g++ 12.2.0`)** with **`1`
 - **A5 (`3M` Collatz):** Dynamic-scheduled `@compute 2T` runs in **665.12 ms** — **1.29× faster than Pure C (`859.51 ms`)** and **1.24× faster than C++20 (`826.29 ms`)**.
 - **A6 (`2M` Comptime + `StrSlice`):** Dead-arena elimination + `memcmp(7)`/`uint64_t` SWAR eq runs in **6.75 ms** (honestly 1.29 ms behind Pure C's **5.46 ms** due to runtime slice-bounds clamping in `str_slice_sub`).
 
+---
+
+## 9. v8.0 OMNI-SOVEREIGN Benchmark Arena (6/6 Clean Sweep vs Pure C & C++20)
+
+Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, `warmup=1`, `runs=5`, strict IEEE-754 arithmetic, **22/22 byte-for-byte stdout parity PASS**; `clang`, `rustc`, `go`, `opt`, and `llc` absent and skipped honestly):
+
+### Verified Compiler Pass Telemetry
+| Workload | E-Graph Classes | Strength Reduced | FMA Contracted | CSE | LICM | Auto-NoAlias | Loop Fusion | 32×32 Tiled | BCE Eliminated |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `A1_naive_gemm_512` | 29 | 0 | 1 | 1 | 3 | 1 | 0 | 1 | 0 |
+| `A2_fused_map_reduce_10m` | 17 | 0 | 0 | 0 | 0 | 1 | 1 | 0 | 0 |
+| `A3_nbody_soa_2000` | 77 | 0 | 11 | 0 | 12 | 0 | 0 | 0 | 0 |
+| `A4_sieve_50m` | 15 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `A5_collatz_3m` | 14 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `A6_comptime_strslice` | 24 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | **1** |
+
+### Full Verified Results (`npx tsx benchmarks/apex_bench.ts --no-python`)
+| Workload | Language | Median ms | Best ms | Peak RSS (KB) | Bin (KB) | Compile ms | Parity | Output |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| `A1_naive_gemm_512` | Pure C (-O3) | 184.03 | 175.66 | 9,968 | 15.7 | 224 | PASS | `gemm=29589881` |
+| `A1_naive_gemm_512` | AXM v8.0 (1T) | 64.15 | 60.98 | 10,108 | 15.7 | 368 | PASS | `gemm=29589881` |
+| `A1_naive_gemm_512` | **AXM v8.0 (@compute 2T)** | **57.20** | **49.48** | 12,512 | 16.2 | 362 | PASS | `gemm=29589881` |
+| `A1_naive_gemm_512` | C++20 (-O3) | 557.67 | 535.49 | 13,000 | 16.0 | 693 | PASS | `gemm=29589881` |
+| `A2_fused_map_reduce_10m` | Pure C (-O3) | 191.86 | 184.66 | 81,880 | 15.7 | 292 | PASS | `fused=250151033207360` |
+| `A2_fused_map_reduce_10m` | **AXM v8.0 (1T)** | **6.20** | **5.21** | **5,844** | **15.6** | 264 | PASS | `fused=250151033207360` |
+| `A2_fused_map_reduce_10m` | C++20 (-O3) | 197.96 | 191.60 | 85,276 | 16.1 | 917 | PASS | `fused=250151033207360` |
+| `A3_nbody_soa_2000` | Pure C (-O3) | 511.02 | 483.85 | 4,896 | 15.7 | 306 | PASS | `nbody=14993` |
+| `A3_nbody_soa_2000` | AXM v8.0 (1T) | 422.77 | 408.16 | **4,788** | 15.8 | 320 | PASS | `nbody=14993` |
+| `A3_nbody_soa_2000` | **AXM v8.0 (@compute 2T)** | **401.08** | **376.71** | 5,680 | 16.3 | 423 | PASS | `nbody=14993` |
+| `A3_nbody_soa_2000` | C++20 (-O3) | 494.84 | 482.44 | 7,308 | 16.0 | 991 | PASS | `nbody=14993` |
+| `A4_sieve_50m` | Pure C (-O3) | 852.95 | 834.09 | 52,860 | 15.7 | 228 | PASS | `primes=3001134` |
+| `A4_sieve_50m` | **AXM v8.0 (1T, BitSet)** | **206.63** | **204.29** | **9,736** | **15.6** | 290 | PASS | `primes=3001134` |
+| `A4_sieve_50m` | C++20 (-O3) | 832.31 | 811.45 | 55,812 | 16.0 | 597 | PASS | `primes=3001134` |
+| `A5_collatz_3m` | Pure C (-O3) | 838.79 | 825.32 | 4,088 | 15.6 | 174 | PASS | `collatz=428343467` |
+| `A5_collatz_3m` | AXM v8.0 (1T) | 870.48 | 867.51 | **3,812** | **15.5** | 205 | PASS | `collatz=428343467` |
+| `A5_collatz_3m` | **AXM v8.0 (@compute 2T)** | **456.42** | **450.34** | 6,460 | 16.0 | 222 | PASS | `collatz=428343467` |
+| `A5_collatz_3m` | C++20 (-O3) | 833.01 | 827.32 | 4,232 | 15.6 | 246 | PASS | `collatz=428343467` |
+| `A6_comptime_strslice` | Pure C (-O3) | 5.32 | 5.19 | 4,340 | 15.6 | 168 | PASS | `hits=200000 acc=14009233` |
+| `A6_comptime_strslice` | **AXM v8.0 (1T, BCE)** | **5.09** | **5.06** | **4,032** | **15.5** | 175 | PASS | `hits=200000 acc=14009233` |
+| `A6_comptime_strslice` | **AXM v8.0 (@compute 2T, BCE)** | **4.54** | **4.46** | 5,640 | 16.0 | 211 | PASS | `hits=200000 acc=14009233` |
+| `A6_comptime_strslice` | C++20 (-O3) | 5.49 | 5.43 | 4,192 | 15.6 | 461 | PASS | `hits=200000 acc=14009233` |
+
+### Key Takeaways (v8.0 OMNI-SOVEREIGN — 6/6 Clean Sweep vs C & C++20, 22/22 Parity PASS)
+- **A6 (`2M` Comptime + `StrSlice`):** Proof-driven BCE (`region` block traversal fix + affine `sliceLen` tracking) lowers `str_slice_sub` to `axm_str_slice_sub_unchecked_len`, specializes `str_slice_eq` to `__builtin_memcmp(..., 7)`, and folds `str_slice_len` to `7` — winning even single-threaded (**5.09 ms** vs **5.32 ms** Pure C / **5.49 ms** C++20), and **4.54 ms** with `@compute 2T`.
+- **A1–A5:** All five remain decisive wins over both Pure C and C++20 (**3.22×** GEMM, **30.9× / 14.0× less RAM** Map+Reduce, **1.27×** N-Body, **4.13× / 5.4× less RAM** Sieve, **1.84×** Collatz).

@@ -1,22 +1,24 @@
-# AXM-LANG v7.0 SINGULARITY — LLM Quick Index
-> Zero-trust systems & hardware language: E-Graph FMA/CSE/LICM, auto-noalias, loop fusion, 32x32 GEMM tiling, SoA, BitSet, ChanI64, `@compute`, `?`, `impl`, C11/LLVM IR/Web/WGSL/SV. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
+# AXM-LANG v8.0 OMNI-SOVEREIGN — LLM Quick Index
+> Zero-trust systems & hardware language: Proof-driven BCE, portable SIMD (`f64x4`/`f32x8`/`i32x8`), Linux `epoll` HTTP/1.1, E-Graph FMA/CSE/LICM, loop fusion, 32x32 tiling, SoA, BitSet, ChanI64, `@compute`, C11/LLVM IR/Web/WGSL/SV. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
 
 ## Single Source of Truth (Read First)
-- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified v7.0 syntax, builtins, matrix, Top 15 AI Mistakes.
+- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified v8.0 syntax, builtins, matrix, Top 15 AI Mistakes.
 - [Formal EBNF Grammar](docs/axm_grammar.ebnf) · [Agent Rules](AGENTS.md) · [Remediation Guide](docs/AXM_SKILL.md)
 
-## v7.0 SINGULARITY Primitives
-- Memory & DS: `BitSet` (`bitset_*`, `popcountll`), `ChanI64` (lock-free MPMC), `soa_alloc<T>(n)`, `region {}`, SWAR `StrSlice` (`str_slice_find_byte`/`hash`)
-- Opt & Ergonomics: auto `restrict`/`noalias`, `fma`/`@llvm.fmuladd`, `AXM_FORCE_INLINE`, `@compute`/`@fast_math`, `impl Trait for T`, postfix `?` on `Result*`
+## v8.0 OMNI-SOVEREIGN Primitives
+- BCE & SIMD: unchecked `str_slice_sub`, const-len `memcmp`, folded `str_slice_len`, `f64x4`/`f32x8`/`i32x8`
+- Async & DS: `async_http_serve_n` (`epoll`/`poll`, `uses net`), `BitSet`, `ChanI64`, `soa_alloc<T>(n)`, `region {}`
+- Opt & Ergonomics: auto `restrict`/`noalias`, `fma`/`@llvm.fmuladd`, `@compute`/`@fast_math`, `impl`, postfix `?`
 
 ## Standard Library (`std/`)
-- `core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`
+- `core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `async_net` (`net` gated)
 - `fs` (`fs.read`/`fs.write` gated), `net` (`net` gated), `json` (`json_get_str`/`i64`/`has_key`)
 
 ## Examples & Benchmarks
-- [20-Example Cookbook](examples/cookbook/README.md) · [Benchmarks](docs/BENCHMARKS.md) (`npx tsx benchmarks/apex_bench.ts`)
+- [20-Example Cookbook](examples/cookbook/README.md) · [Benchmarks](docs/BENCHMARKS.md) (`6/6` sweep vs C & C++20)
 
 ## Fast CLI Loop
-- Check: `npm run axm -- check <f.axm> --format=json` (emits `file`, `col`, `why`, `suggested_patch`)
-- Build: `npm run axm -- build <f.axm> --target=native|llvm|c11|web|wgsl|sv --release [--fast-math] --out=<out>`
-- Test: `npm run axm -- test` (242/242 passing)
+- Check: `npm run axm -- check <f.axm> --format=json`
+- Build: `npm run axm -- build <f.axm> --target=native|llvm|c11|web|wgsl|sv --release [-g] [--no-cache] --out=<out>`
+- Ecosystem: `axm lsp` (JSON-RPC 2.0) · `axm pkg init|add|verify` (SHA-256 `axm.lock`) · `npm run axm -- test` (248/248)
+

@@ -17,11 +17,15 @@ export interface Interval {
   nonZero?: boolean;
   typeName?: string;
   arrayLen?: number;
+  sliceLen?: number;
 }
 
 export interface ProofEngineResult {
   obligations: ProofObligation[];
   diagnostics: Diagnostic[];
+  boundsEliminated: number;
+  provenBoundsOffsets: Set<string>;
+  provenSliceLens: Map<string, number>;
 }
 
 const FIXED_INT_BOUNDS: Record<string, [number, number]> = {
@@ -259,7 +263,39 @@ export function runProofEngine(
   const diagnostics: Diagnostic[] = [];
   const refinements = parseRefinementTypes(ast);
   const existingArith = options.existingArithErrorLines ?? new Set<string>();
+  const provenBoundsOffsets = new Set<string>();
+  const provenSliceLens = new Map<string, number>();
+  let boundsEliminated = 0;
   let counter = 0;
+
+  const spanKey = (sp: Span) => `${sp.file}:${sp.line}:${sp.column}`;
+
+  const tryAffineDiff = (startExpr: Expr, endExpr: Expr): number | null => {
+    if (startExpr.kind === 'number' && endExpr.kind === 'number') {
+      return endExpr.value - startExpr.value;
+    }
+    if (
+      endExpr.kind === 'binary' &&
+      endExpr.op === '+' &&
+      endExpr.right.kind === 'number' &&
+      startExpr.kind === 'ident' &&
+      endExpr.left.kind === 'ident' &&
+      startExpr.name === endExpr.left.name
+    ) {
+      return endExpr.right.value;
+    }
+    if (
+      endExpr.kind === 'binary' &&
+      endExpr.op === '+' &&
+      endExpr.left.kind === 'number' &&
+      startExpr.kind === 'ident' &&
+      endExpr.right.kind === 'ident' &&
+      startExpr.name === endExpr.right.name
+    ) {
+      return endExpr.left.value;
+    }
+    return null;
+  };
 
   const nextId = (kind: ProofKind, fnName: string, span: Span) => {
     counter += 1;
@@ -347,6 +383,8 @@ export function runProofEngine(
         };
       case 'ident':
         return env.get(expr.name) ? { ...env.get(expr.name)! } : { ...TOP };
+      case 'string':
+        return { ...TOP, sliceLen: expr.interpolations.length === 0 ? expr.value.length : undefined };
       case 'array':
         for (const el of expr.elements) evalExpr(el, env, fnName);
         return { ...TOP, arrayLen: expr.elements.length };
@@ -484,6 +522,8 @@ export function runProofEngine(
             recordGoal(fnName, 'array_bounds', `index in 0..${len}`, expr.span, 'proven', {
               interval: finitePair(idxIv),
             });
+            provenBoundsOffsets.add(spanKey(expr.span));
+            boundsEliminated += 1;
           } else {
             recordGoal(fnName, 'array_bounds', `index in 0..${len}`, expr.span, 'unproven', {
               code: 'AXM-PROOF-002',
@@ -495,9 +535,47 @@ export function runProofEngine(
         }
         return { ...TOP };
       }
-      case 'call':
-        for (const a of expr.args) evalExpr(a, env, fnName);
+      case 'call': {
+        const argIvs = expr.args.map((a) => evalExpr(a, env, fnName));
+        if (expr.callee.kind === 'ident') {
+          const name = expr.callee.name;
+          if (name === 'str_slice' && argIvs[0]?.sliceLen !== undefined) {
+            provenSliceLens.set(spanKey(expr.span), argIvs[0].sliceLen);
+            return { ...TOP, sliceLen: argIvs[0].sliceLen };
+          }
+          if (name === 'str_slice_len' && argIvs[0]?.sliceLen !== undefined) {
+            const len = argIvs[0].sliceLen;
+            provenSliceLens.set(spanKey(expr.span), len);
+            return { min: len, max: len, nonZero: len !== 0 };
+          }
+          if (name === 'str_slice_sub' && expr.args.length === 3) {
+            const baseIv = argIvs[0];
+            const sIv = argIvs[1];
+            const eIv = argIvs[2];
+            const diff = tryAffineDiff(expr.args[1], expr.args[2]);
+            if (
+              baseIv?.sliceLen !== undefined &&
+              Number.isFinite(sIv.min) &&
+              Number.isFinite(eIv.max) &&
+              sIv.min >= 0 &&
+              eIv.max <= baseIv.sliceLen &&
+              ((diff !== null && diff >= 0) || sIv.max <= eIv.min)
+            ) {
+              provenBoundsOffsets.add(spanKey(expr.span));
+              boundsEliminated += 1;
+              recordGoal(fnName, 'array_bounds', `slice[start..end] in 0..=${baseIv.sliceLen}`, expr.span, 'proven', {
+                interval: [sIv.min, eIv.max],
+              });
+              if (diff !== null && diff >= 0) {
+                provenSliceLens.set(spanKey(expr.span), diff);
+                return { ...TOP, sliceLen: diff };
+              }
+              return { ...TOP };
+            }
+          }
+        }
         return { ...TOP };
+      }
       case 'struct_lit':
         for (const f of expr.fields) evalExpr(f.value, env, fnName);
         return { ...TOP };
@@ -568,6 +646,7 @@ export function runProofEngine(
               nonZero: valIv.nonZero ?? declared.nonZero,
               typeName: declared.typeName,
               arrayLen: valIv.arrayLen,
+              sliceLen: valIv.sliceLen,
             };
             if (merged.min > merged.max) {
               env.set(st.name, { ...valIv, typeName: declared.typeName });
@@ -671,6 +750,9 @@ export function runProofEngine(
           }
           break;
         }
+        case 'region':
+          walkStmts(st.body, cloneEnv(env), fnName, ensures);
+          break;
         case 'expr':
           evalExpr(st.value, env, fnName);
           break;
@@ -693,7 +775,7 @@ export function runProofEngine(
         else if (s.kind === 'if') {
           collectBodyContracts(s.thenBody);
           collectBodyContracts(s.elseBody);
-        } else if (s.kind === 'while' || s.kind === 'for') {
+        } else if (s.kind === 'while' || s.kind === 'for' || s.kind === 'region') {
           collectBodyContracts(s.body);
         }
       }
@@ -714,5 +796,5 @@ export function runProofEngine(
     walkStmts(d.bodyStmts, env, d.name, ensures);
   }
 
-  return { obligations, diagnostics };
+  return { obligations, diagnostics, boundsEliminated, provenBoundsOffsets, provenSliceLens };
 }

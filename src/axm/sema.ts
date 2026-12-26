@@ -20,11 +20,14 @@ export interface SemaReport {
   taintedBindings: string[];
   verifiedContracts: number;
   hardwareChecks: number;
+  boundsEliminated: number;
+  provenBoundsOffsets: Set<string>;
+  provenSliceLens: Map<string, number>;
   passed: boolean;
 }
 
 const CALL_CAPABILITY_MAP: Array<{ pattern: RegExp; cap: string; label: string }> = [
-  { pattern: /\b(http\.|fetch\(|net\.|net_tcp_connect\(|net_tcp_listen\(|net_tcp_accept\(|net_send\(|net_recv\(|net_http_get\(|net_tcp_close\(|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
+  { pattern: /\b(http\.|fetch\(|net\.|net_tcp_connect\(|net_tcp_listen\(|net_tcp_accept\(|net_send\(|net_recv\(|net_http_get\(|net_tcp_close\(|async_http_serve\(|async_http_serve_n\(|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
   { pattern: /\b(fs\.read|fs\.exists|fs\.file_size|read_file\(|fs_read_file\(|fs_exists\(|fs_file_size\(|std\.fs\.read)/gi, cap: 'fs.read', label: 'Filesystem read' },
   { pattern: /\b(fs\.write|write_file\(|fs_write_file\(|std\.fs\.write|std\.vault\.commit)/gi, cap: 'fs.write', label: 'Filesystem write' },
   { pattern: /\b(std\.sys\.env|env\.get\()/gi, cap: 'env', label: 'Environment variable read' },
@@ -855,7 +858,7 @@ export function analyzeSemantics(
       .map((d) => `${d.span.file}:${d.span.line}`)
   );
   const proofRes = options.isExpandedAudit
-    ? { obligations: [], diagnostics: [] }
+    ? { obligations: [], diagnostics: [], boundsEliminated: 0, provenBoundsOffsets: new Set<string>(), provenSliceLens: new Map<string, number>() }
     : runProofEngine(ast, {
         strictProofs: options.strictProofs,
         existingArithErrorLines: existingArithLines,
@@ -870,6 +873,9 @@ export function analyzeSemantics(
     taintedBindings: Array.from(taintedBindings).sort(),
     verifiedContracts,
     hardwareChecks,
+    boundsEliminated: proofRes.boundsEliminated,
+    provenBoundsOffsets: proofRes.provenBoundsOffsets,
+    provenSliceLens: proofRes.provenSliceLens,
     passed: !hasError,
   };
 }
@@ -902,6 +908,10 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'StrSlice', 'str_slice', 'str_slice_sub', 'str_slice_eq', 'str_slice_len', 'str_slice_find_byte', 'str_slice_hash',
   'BitSet', 'bitset_new', 'bitset_fill', 'bitset_get', 'bitset_set', 'bitset_clear', 'bitset_popcount', 'bitset_popcount_range', 'bitset_free',
   'ChanI64', 'chan_i64_new', 'chan_i64_try_send', 'chan_i64_try_recv', 'chan_i64_len', 'chan_i64_free',
+  'f64x4', 'f64x4_splat', 'f64x4_load', 'f64x4_store', 'f64x4_add', 'f64x4_mul', 'f64x4_fma', 'f64x4_sqrt', 'f64x4_hsum',
+  'f32x8', 'f32x8_splat', 'f32x8_load', 'f32x8_store', 'f32x8_add', 'f32x8_mul', 'f32x8_fma', 'f32x8_sqrt', 'f32x8_hsum',
+  'i32x8', 'i32x8_splat', 'i32x8_load', 'i32x8_store', 'i32x8_add', 'i32x8_mul', 'i32x8_hsum',
+  'async_http_serve', 'async_http_serve_n',
   'soa_alloc', 'soa_free',
   'region_alloc_f64', 'region_alloc_f32', 'region_alloc_i64', 'region_alloc_i32', 'region_alloc_u8',
   'fma', 'fmaf', 'select',

@@ -131,8 +131,9 @@ fn guarded(x: i32) -> i32 {
 | Generic functions `fn f<T>(x: T) -> T` (monomorphized C11) | Partial | Yes | N/A | Stable (v5.0) |
 | `soa_alloc<T>`, `region { }`, `StrSlice`, `comptime fn`/`{ }`, `--target=llvm` | Partial | Yes | N/A | Stable (v6.0) |
 | `BitSet`, `ChanI64`, SWAR `StrSlice`, `?` Result try, `impl` static dispatch, auto-`noalias`, FMA/LICM/CSE | Partial | Yes | N/A | Stable (v7.0) |
+| Proof-driven BCE (`str_slice_sub`), `f64x4`/`f32x8`/`i32x8` SIMD, `epoll` `async_http_serve_n`, `.axm-cache`, `axm lsp`, `axm pkg`, `-g` `#line` | Partial | Yes | N/A | Stable (v8.0) |
 | `Secret<T>`, `AXM-SEC-201/202/203/204`, `axm_secure_zero`, `sha256`, `ct_eq` | Yes | Yes | N/A | Stable |
-| `std/core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `fs`, `net`, `json` | Partial | Yes | N/A | Stable (v7.0) |
+| `std/core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `async_net`, `fs`, `net`, `json` | Partial | Yes | N/A | Stable (v8.0) |
 | `async fn` / `await` | Yes | **No (`AXM-GEN-001`)** | No | VM-only |
 | `Tensor.matmul(a, b)` | Yes | **No (`AXM-GEN-001`)** | WGSL target | VM-only |
 | Full dependent-type theorem proving (Lean/Coq/AnTT) | Interval prover | Interval prover | N/A | Partial |

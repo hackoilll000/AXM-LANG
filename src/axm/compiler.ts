@@ -24,6 +24,7 @@ export interface CompileOptions {
   readFile?: (path: string) => string | null;
   strictProofs?: boolean;
   fastMath?: boolean;
+  debug?: boolean;
 }
 
 export interface CompileOutput {
@@ -110,8 +111,13 @@ export function compileAxm(
     strictProofs: options.strictProofs,
   });
   const ir = buildAndOptimizeIr(resolvedAst);
+  ir.stats.boundsEliminated = sema.boundsEliminated;
 
-  const c11Res = emitC11WithDiagnostics(resolvedAst, ir);
+  const c11Res = emitC11WithDiagnostics(resolvedAst, ir, {
+    debug: options.debug,
+    provenBoundsOffsets: sema.provenBoundsOffsets,
+    provenSliceLens: sema.provenSliceLens,
+  });
 
   const allDiagnostics: Diagnostic[] = [
     ...manifestRes.diagnostics,

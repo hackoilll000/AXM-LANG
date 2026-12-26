@@ -624,6 +624,211 @@ pub fn main() -> i32 {
       'dot=24576',
       true
     );
+
+    // ------------------------------------------------------------------
+    // v8.0 OMNI-SOVEREIGN Verification Suite
+    // ------------------------------------------------------------------
+    runCase('v8.0 BCE', 'Proof-driven BCE eliminates str_slice_sub bounds, specializes memcmp, folds len', () => {
+      const src = `pub fn main() -> i32 {
+  let base: StrSlice = str_slice("AXM-LANG-APEX-V6-ZERO-COPY-SLICE")
+  let needle: StrSlice = str_slice("APEX-V6")
+  let mut hits: i64 = 0
+  let mut acc: i64 = 0
+  region {
+    let n: i32 = 100
+    for i in 0..n {
+      let off: i64 = i % 10
+      let sub: StrSlice = str_slice_sub(base, off, off + 7)
+      if str_slice_eq(sub, needle) {
+        hits = hits + 1
+      }
+      acc = acc + str_slice_len(sub)
+    }
+  }
+  io.print("hits={hits} acc={acc}")
+  return 0
+}`;
+      const out = compileAxm(src, toml, 'v8_bce.axm');
+      assert(out.success, `compile failed: ${JSON.stringify(out.diagnostics)}`);
+      assert((out.ir.stats.boundsEliminated ?? 0) >= 1, `expected boundsEliminated >= 1, got ${out.ir.stats.boundsEliminated}`);
+      assert(out.c11.includes('axm_str_slice_sub_unchecked_len('), 'expected axm_str_slice_sub_unchecked_len');
+      assert(out.c11.includes('axm_str_slice_eq_n('), 'expected constant-length axm_str_slice_eq_n');
+      assert(out.c11.includes('((int64_t)7)'), 'expected constant-folded str_slice_len to ((int64_t)7)');
+      const bin = compileC11Clean('v8_bce', out.c11);
+      const runRes = spawnSync(bin, [], { encoding: 'utf8' });
+      assert(runRes.status === 0, `binary failed: ${runRes.stderr}`);
+      assert(runRes.stdout.trim() === 'hits=10 acc=700', `unexpected stdout: ${runRes.stdout}`);
+      return `boundsEliminated=${out.ir.stats.boundsEliminated} hits=10 acc=700`;
+    });
+
+    runNativeProg(
+      'v8_simd_vectors_native',
+      `pub fn main() -> i32 {
+  let n: i32 = 8
+  let af: [f64] = alloc_f64(n)
+  let bf: [f64] = alloc_f64(n)
+  let as: [f32] = alloc_f32(n)
+  let bs: [f32] = alloc_f32(n)
+  let ai: [i32] = alloc_i32(n)
+  let bi: [i32] = alloc_i32(n)
+  for i in 0..n {
+    af[i] = 2.0
+    bf[i] = 3.0
+    as[i] = 1.5
+    bs[i] = 2.0
+    ai[i] = 4
+    bi[i] = 5
+  }
+  let vd: f64x4 = f64x4_fma(f64x4_load(af, 0), f64x4_load(bf, 0), f64x4_splat(1.0))
+  let sd: f64 = f64x4_hsum(vd)
+  let vf: f32x8 = f32x8_fma(f32x8_load(as, 0), f32x8_load(bs, 0), f32x8_splat(0.5))
+  let sf: f32 = f32x8_hsum(vf)
+  let vi: i32x8 = i32x8_mul(i32x8_load(ai, 0), i32x8_load(bi, 0))
+  let si: i32 = i32x8_hsum(i32x8_add(vi, i32x8_splat(1)))
+  let sq: f64 = f64x4_hsum(f64x4_sqrt(f64x4_splat(9.0)))
+  free_buf(af)
+  free_buf(bf)
+  free_buf(as)
+  free_buf(bs)
+  free_buf(ai)
+  free_buf(bi)
+  io.print("sd={sd} sf={sf} si={si} sq={sq}")
+  return 0
+}`,
+      toml,
+      'sd=28 sf=28 si=168 sq=12'
+    );
+
+    runCase('v8.0 AsyncNet', 'std/async_net.axm capability gate + real epoll HTTP/1.1 loopback (<50KB binary)', () => {
+      const denied = compileAxm(
+        'fn bad() -> i32 { return async_http_serve_n(19876, 1, "NO") }',
+        toml,
+        'denied_net.axm'
+      );
+      assert(!denied.success && denied.diagnostics.some((d) => d.code.startsWith('AXM-')), 'expected capability denial without uses net');
+      const netSrc = `pub fn main() -> i32 uses net {
+  let served: i32 = async_http_serve_n(19877, 4, "AXM-V8-OK")
+  io.print("served={served}")
+  return 0
+}`;
+      const okOut = compileAxm(netSrc, fsNetToml, 'v8_epoll.axm');
+      assert(okOut.success, `async_net compile failed: ${JSON.stringify(okOut.diagnostics)}`);
+      const bin = compileC11Clean('v8_epoll', okOut.c11);
+      const binBytes = fs.statSync(bin).size;
+      assert(binBytes < 50 * 1024, `expected binary < 50 KB, got ${binBytes} bytes`);
+      const driver = `
+const { spawn } = require('node:child_process');
+const http = require('node:http');
+const srv = spawn(${JSON.stringify(bin)}, [], { stdio: ['ignore', 'pipe', 'pipe'] });
+let out = '';
+srv.stdout.on('data', (d) => out += d.toString());
+const getOnce = () => new Promise((resolve, reject) => {
+  const req = http.get('http://127.0.0.1:19877/', (res) => {
+    let body = '';
+    res.on('data', (c) => body += c.toString());
+    res.on('end', () => resolve({ status: res.statusCode, body }));
+  });
+  req.on('error', reject);
+});
+setTimeout(async () => {
+  try {
+    const res = await Promise.all([getOnce(), getOnce(), getOnce(), getOnce()]);
+    srv.on('close', (code) => {
+      const ok = code === 0 && res.every((r) => r.status === 200 && r.body === 'AXM-V8-OK') && out.trim() === 'served=4';
+      if (!ok) { console.error(JSON.stringify({ code, res, out })); process.exit(1); }
+      console.log('ok:' + out.trim());
+    });
+  } catch (e) {
+    srv.kill();
+    console.error(String(e));
+    process.exit(1);
+  }
+}, 150);
+`;
+      const drvRes = spawnSync(process.execPath, ['-e', driver], { encoding: 'utf8', timeout: 8000 });
+      assert(drvRes.status === 0, `epoll loopback test failed: ${drvRes.stderr || drvRes.stdout}`);
+      return `${drvRes.stdout.trim()} (${(binBytes / 1024).toFixed(1)} KB)`;
+    });
+
+    runCase('v8.0 Ecosystem', '--debug emits #line directives and .axm-cache speeds up rebuilds', () => {
+      const src = `pub fn main() -> i32 {\n  let x: i64 = 42\n  io.print("x={x}")\n  return 0\n}\n`;
+      const f = path.join(tmpDir, 'v8_dbg.axm');
+      const binOut = path.join(tmpDir, 'v8_dbg_bin');
+      fs.writeFileSync(f, src, 'utf8');
+      const dbgCompile = compileAxm(src, toml, 'v8_dbg.axm', { debug: true });
+      assert(dbgCompile.success && dbgCompile.c11.includes('#line 2 "v8_dbg.axm"'), 'expected #line directive under debug:true');
+
+      const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
+      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const b1 = spawnSync(tsxBin, [cliPath, 'build', f, '--target=native', '--release', '--debug', `--out=${binOut}`, '--format=json'], { encoding: 'utf8' });
+      assert(b1.status === 0, `first build failed: ${b1.stderr || b1.stdout}`);
+      const j1 = JSON.parse(b1.stdout);
+      assert(j1.ok === true && j1.debug === true, `unexpected build1 json: ${b1.stdout}`);
+
+      const b2 = spawnSync(tsxBin, [cliPath, 'build', f, '--target=native', '--release', '--debug', `--out=${binOut}`, '--format=json'], { encoding: 'utf8' });
+      assert(b2.status === 0, `cached build failed: ${b2.stderr || b2.stdout}`);
+      const j2 = JSON.parse(b2.stdout);
+      assert(j2.ok === true && j2.cache_hit === true, `expected cache_hit=true on second build: ${b2.stdout}`);
+      return `cache_hit=true (${j2.elapsed_ms}ms), #line verified`;
+    });
+
+    runCase('v8.0 LSP', 'axm lsp responds to initialize, didOpen, publishDiagnostics, hover, completion, shutdown', () => {
+      const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
+      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const frame = (obj: unknown) => {
+        const b = Buffer.from(JSON.stringify(obj), 'utf8');
+        return `Content-Length: ${b.length}\r\n\r\n${b.toString('utf8')}`;
+      };
+      const input =
+        frame({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) +
+        frame({ jsonrpc: '2.0', method: 'initialized', params: {} }) +
+        frame({
+          jsonrpc: '2.0',
+          method: 'textDocument/didOpen',
+          params: {
+            textDocument: {
+              uri: 'file:///tmp/test.axm',
+              languageId: 'axm',
+              version: 1,
+              text: 'fn f(secret: Secret<str>) -> i32 {\n  io.print(secret)\n  return 0\n}\n',
+            },
+          },
+        }) +
+        frame({ jsonrpc: '2.0', id: 2, method: 'textDocument/hover', params: { textDocument: { uri: 'file:///tmp/test.axm' }, position: { line: 0, character: 14 } } }) +
+        frame({ jsonrpc: '2.0', id: 3, method: 'textDocument/completion', params: { textDocument: { uri: 'file:///tmp/test.axm' }, position: { line: 0, character: 0 } } }) +
+        frame({ jsonrpc: '2.0', id: 4, method: 'shutdown', params: null }) +
+        frame({ jsonrpc: '2.0', method: 'exit', params: null });
+
+      const res = spawnSync(tsxBin, [cliPath, 'lsp'], { input, encoding: 'utf8', timeout: 8000 });
+      assert(res.status === 0, `lsp exited ${res.status}: ${res.stderr}`);
+      assert(res.stdout.includes('axm-lsp'), 'missing axm-lsp initialize response');
+      assert(res.stdout.includes('AXM-SEC-201'), 'missing publishDiagnostics AXM-SEC-201');
+      assert(res.stdout.includes('Zero-trust tainted secret'), 'missing hover doc for Secret');
+      assert(res.stdout.includes('f64x4_fma'), 'missing SIMD completion item');
+      return 'initialize+didOpen+hover+completion+shutdown OK';
+    });
+
+    runCase('v8.0 Pkg', 'axm pkg init/add/verify writes deterministic SHA-256 lockfile and audits capabilities', () => {
+      const pkgDir = path.join(tmpDir, 'v8_pkg');
+      const depFile = path.join(pkgDir, 'net_mod.axm');
+      fs.mkdirSync(pkgDir, { recursive: true });
+      fs.writeFileSync(depFile, 'pub fn ping() -> i32 uses net {\n  return async_http_serve_n(19900, 1, "ok")\n}\n', 'utf8');
+      const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
+      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const rInit = spawnSync(tsxBin, [cliPath, 'pkg', 'init', `--dir=${pkgDir}`, '--format=json'], { encoding: 'utf8' });
+      assert(rInit.status === 0, `pkg init failed: ${rInit.stderr || rInit.stdout}`);
+      const rAdd = spawnSync(tsxBin, [cliPath, 'pkg', 'add', depFile, `--dir=${pkgDir}`, '--format=json'], { encoding: 'utf8' });
+      assert(rAdd.status === 0, `pkg add failed: ${rAdd.stderr || rAdd.stdout}`);
+      const jAdd = JSON.parse(rAdd.stdout);
+      assert(Array.isArray(jAdd.capabilities) && jAdd.capabilities.includes('net'), `expected net capability audit: ${rAdd.stdout}`);
+      const rVer = spawnSync(tsxBin, [cliPath, 'pkg', 'verify', `--dir=${pkgDir}`, '--format=json'], { encoding: 'utf8' });
+      assert(rVer.status === 0, `pkg verify failed: ${rVer.stderr || rVer.stdout}`);
+      // Tamper detection
+      fs.writeFileSync(depFile, 'pub fn ping() -> i32 { return 999 }\n', 'utf8');
+      const rBad = spawnSync(tsxBin, [cliPath, 'pkg', 'verify', `--dir=${pkgDir}`, '--format=json'], { encoding: 'utf8' });
+      assert(rBad.status === 1, `expected pkg verify exit 1 on tampered file, got ${rBad.status}`);
+      return `sha256=${String(jAdd.sha256).slice(0, 12)}… caps=[${jAdd.capabilities.join(',')}] tamper=caught`;
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

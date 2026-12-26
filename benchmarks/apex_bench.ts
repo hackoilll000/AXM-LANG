@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * AXM-LANG v7.0 SINGULARITY — Multi-Language & Compiler-Breakthrough Benchmark Arena
+ * AXM-LANG v8.0 OMNI-SOVEREIGN — Multi-Language & Compiler-Breakthrough Benchmark Arena
  * Creator: AYUSH MONDAL (YT: TRB FIREOPS) · License: Apache-2.0
  *
  * Compares REAL compiled binaries (and Python 3) across 6 heavyweight workloads:
@@ -809,6 +809,31 @@ pub fn main() -> i32 {
   io.print("hits={hits} acc={acc}")
   return 0
 }`,
+    axmComputeSrc: `comptime fn hash_seed(n: i64) -> i64 {
+  return (n * 31 + 17) * 7
+}
+pub fn main() -> i32 {
+  let seed: i64 = hash_seed(42)
+  let base: StrSlice = str_slice("AXM-LANG-APEX-V6-ZERO-COPY-SLICE")
+  let needle: StrSlice = str_slice("APEX-V6")
+  let mut hits: i64 = 0
+  let mut acc: i64 = seed
+  region {
+    let n: i32 = 2000000
+    @compute
+    for i in 0..n {
+      let off: i64 = i % 10
+      let sub: StrSlice = str_slice_sub(base, off, off + 7)
+      if str_slice_eq(sub, needle) {
+        hits = hits + 1
+      }
+      acc = acc + str_slice_len(sub)
+    }
+  }
+  io.print("hits={hits} acc={acc}")
+  return 0
+}`,
+    needsOmpAxm: true,
     cSrc: `#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -956,7 +981,7 @@ function main(): void {
         results.push(r);
       }
 
-      // 2. AXM v7.0 (single-core GCC)
+      // 2. AXM v8.0 (single-core GCC)
       if (gccVer) {
         const t0 = performance.now();
         const compiled = compileAxm(w.axmSrc, toml, `${w.id}.axm`);
@@ -973,6 +998,7 @@ function main(): void {
             autoNoalias: s.autoNoalias ?? 0,
             fusionsApplied: s.fusionsApplied ?? 0,
             loopsTiled: s.loopsTiled ?? 0,
+            boundsEliminated: s.boundsEliminated ?? 0,
           },
         });
         const cFile = path.join(tmpDir, `${w.id}_axm_gcc.c`);
@@ -982,10 +1008,10 @@ function main(): void {
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('gcc', flags);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, 'AXM v7.0 (1T)', [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, 'AXM v8.0 (1T)', [bin], bin, compileMs, expectedOut));
       }
 
-      // 3. AXM v7.0 (@compute multi-core OpenMP; adds -ffast-math when @fast_math present)
+      // 3. AXM v8.0 (@compute multi-core OpenMP; adds -ffast-math when @fast_math present)
       if (gccVer && w.axmComputeSrc && w.needsOmpAxm) {
         const t0 = performance.now();
         const isFastMath = w.axmComputeSrc.includes('@fast_math');
@@ -999,11 +1025,11 @@ function main(): void {
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('gcc', flags);
         const compileMs = performance.now() - t0;
-        const label = isFastMath ? `AXM v7.0 (@compute+@fast_math ${cores}T)` : `AXM v7.0 (@compute ${cores}T)`;
+        const label = isFastMath ? `AXM v8.0 (@compute+@fast_math ${cores}T)` : `AXM v8.0 (@compute ${cores}T)`;
         results.push(benchBin(w.id, label, [bin], bin, compileMs, expectedOut));
       }
 
-      // 4. AXM v7.0 (Clang auto-detected)
+      // 4. AXM v8.0 (Clang auto-detected)
       if (clangVer) {
         const t0 = performance.now();
         const compiled = compileAxm(w.axmSrc, toml, `${w.id}_clang.axm`);
@@ -1014,7 +1040,7 @@ function main(): void {
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('clang', flags);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, 'AXM v7.0 (Clang)', [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, 'AXM v8.0 (Clang)', [bin], bin, compileMs, expectedOut));
       }
 
       // 5. C++20 (g++ -O3 -march=native -flto)
@@ -1080,9 +1106,9 @@ function main(): void {
         ) + '\n'
       );
     } else {
-      console.log(`AXM-LANG v7.0 SINGULARITY Benchmark Arena (${process.platform}/${process.arch}, ${cores} cores, warmup=${WARMUP}, runs=${RUNS})`);
+      console.log(`AXM-LANG v8.0 OMNI-SOVEREIGN Benchmark Arena (${process.platform}/${process.arch}, ${cores} cores, warmup=${WARMUP}, runs=${RUNS})`);
       console.log(`Toolchains: gcc=${gccVer ?? 'missing'} | g++=${gppVer ?? 'missing'} | clang=${clangVer ?? 'missing'} | rustc=${rustVer ?? 'missing'} | go=${goVer ?? 'missing'} | python3=${skipPython ? 'skipped (--no-python)' : (pyVer ?? 'missing')}\n`);
-      console.log('### AXM v7.0 Verified Compiler Pass Telemetry');
+      console.log('### AXM v8.0 Verified Compiler Pass Telemetry');
       for (const rep of irReports) {
         console.log(`- ${rep.id}: ${JSON.stringify(rep.stats)}`);
       }

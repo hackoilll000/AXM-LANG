@@ -6,6 +6,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -19,6 +20,9 @@ import { parseAxm } from '../axm/parser';
 import { simulateAlu8, simulateChipAst, simulateRiscV } from '../axm/hwSim';
 import { runAllAxmTests } from '../axm/tests';
 import { runEcosystemChecks } from './ecosystem_checks';
+import { startAxmLsp } from './lsp';
+
+const AXM_VERSION = '8.0.0';
 
 type OutputFormat = 'human' | 'json';
 type BuildTarget = 'c11' | 'llvm' | 'native' | 'web' | 'sv' | 'wgsl';
@@ -92,6 +96,8 @@ function parseArgs(argv: string[]): ParsedArgs {
       }
     } else if (raw === '-h') {
       flags.help = true;
+    } else if (raw === '-g') {
+      flags.debug = true;
     } else if (!command) {
       command = raw;
     } else {
@@ -187,15 +193,17 @@ function serializeDiagnostics(diags: Diagnostic[]) {
 function printUsage(): void {
   process.stdout.write(
     [
-      'AXM v7.0 SINGULARITY Toolchain (axm)',
+      'AXM v8.0 OMNI-SOVEREIGN Toolchain (axm)',
       '',
       'Usage:',
       '  axm new <project_name>',
       '  axm check <file.axm> [--json] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
       '  axm run <file.axm> [--native] [--cc=auto|clang|gcc] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
-      '  axm build <file.axm> --target=c11|llvm|native|web|sv|wgsl [--release] [--cc=auto|clang|gcc] [--arch=native] [--portable] [--fast-math] [--pgo|--auto-pgo] [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
+      '  axm build <file.axm> --target=c11|llvm|native|web|sv|wgsl [--release] [-g|--debug] [--no-cache] [--cc=auto|clang|gcc] [--arch=native] [--portable] [--fast-math] [--pgo|--auto-pgo] [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
       '  axm fmt <file.axm> [--check] [--write] [--format=json|human]',
       '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
+      '  axm pkg <init|add|verify> [path] [--dir=<project>] [--format=json|human]',
+      '  axm lsp',
       '  axm bench [--format=json|human]',
       '  axm repl',
       '  axm dev <file.axm> [--port=3001] [--toml=axm.toml]',
@@ -215,8 +223,8 @@ function main(): void {
         JSON.stringify(
           {
             ok: true,
-            version: '7.0.0',
-            commands: ['new', 'check', 'run', 'build', 'fmt', 'sim', 'bench', 'repl', 'dev', 'test'],
+            version: AXM_VERSION,
+            commands: ['new', 'check', 'run', 'build', 'fmt', 'sim', 'pkg', 'lsp', 'bench', 'repl', 'dev', 'test'],
           },
           null,
           2
@@ -442,11 +450,15 @@ axm fmt main.axm --check
         const target = rawTarget as BuildTarget;
         const release = Boolean(args.flags.release);
         const fastMath = Boolean(args.flags['fast-math']);
+        const debug = Boolean(args.flags.debug);
+        const noCache = Boolean(args.flags['no-cache']);
+        const buildStartMs = performance.now();
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
           readFile: makeFileReader(file.resolved),
           strictProofs: Boolean(args.flags['strict-proofs']),
           fastMath,
+          debug,
         });
 
         if (target === 'native') {
@@ -488,8 +500,10 @@ axm fmt main.axm --check
           const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-native-'));
           const cFile = path.join(tmpDir, `${stem}.c`);
           const baseFlags: string[] = release
-            ? ['-O3', '-flto', '-funroll-loops', '-fomit-frame-pointer']
-            : ['-O1'];
+            ? ['-O3', '-flto', '-funroll-loops', ...(debug ? ['-g'] : ['-fomit-frame-pointer'])]
+            : debug
+              ? ['-O1', '-g']
+              : ['-O1'];
           if (release && !portable) {
             baseFlags.push(`-march=${arch}`);
             if (supportsFlag(cc, `-mtune=${arch}`)) baseFlags.push(`-mtune=${arch}`);
@@ -503,29 +517,57 @@ axm fmt main.axm --check
           if (out.c11.includes('#include <pthread.h>')) linkFlags.push('-pthread');
           const ccFlags = [...baseFlags, '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath, ...linkFlags];
 
+          const cacheDir = path.resolve('.axm-cache');
+          const cacheKey = crypto
+            .createHash('sha256')
+            .update(AXM_VERSION)
+            .update('\0')
+            .update(file.source)
+            .update('\0')
+            .update(toml.content)
+            .update('\0')
+            .update(cc)
+            .update('\0')
+            .update([...baseFlags, ...linkFlags, usePgo ? 'pgo' : 'nopgo', debug ? 'dbg' : 'nodbg'].join(' '))
+            .digest('hex');
+          const cachedBin = path.join(cacheDir, cacheKey);
+
           try {
             fs.mkdirSync(path.dirname(outPath), { recursive: true });
-            fs.writeFileSync(cFile, out.c11, 'utf8');
-            let ccRes;
-            if (usePgo && release) {
-              const pgoDir = path.join(tmpDir, 'pgo');
-              fs.mkdirSync(pgoDir, { recursive: true });
-              const genFlags = [...baseFlags, `-fprofile-generate=${pgoDir}`, '-std=c11', cFile, '-o', outPath, ...linkFlags];
-              const gRes = spawnSync(cc, genFlags, { encoding: 'utf8' });
-              if (gRes.status !== 0) {
-                emitError(format, `${cc} PGO pass 1 failed (${gRes.status}):\n${gRes.stderr || gRes.stdout}`, 1);
-              }
-              spawnSync(outPath, [], { stdio: 'ignore' });
-              const useFlags = [...baseFlags, `-fprofile-use=${pgoDir}`, '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath, ...linkFlags];
-              ccRes = spawnSync(cc, useFlags, { encoding: 'utf8' });
+            let cacheHit = false;
+            let warnings = '';
+            if (!noCache && fs.existsSync(cachedBin)) {
+              fs.copyFileSync(cachedBin, outPath);
+              fs.chmodSync(outPath, 0o755);
+              cacheHit = true;
             } else {
-              ccRes = spawnSync(cc, ccFlags, { encoding: 'utf8' });
-            }
-            if (ccRes.status !== 0) {
-              emitError(format, `${cc} failed (${ccRes.status}):\n${ccRes.stderr || ccRes.stdout}`, 1);
+              fs.writeFileSync(cFile, out.c11, 'utf8');
+              let ccRes;
+              if (usePgo && release) {
+                const pgoDir = path.join(tmpDir, 'pgo');
+                fs.mkdirSync(pgoDir, { recursive: true });
+                const genFlags = [...baseFlags, `-fprofile-generate=${pgoDir}`, '-std=c11', cFile, '-o', outPath, ...linkFlags];
+                const gRes = spawnSync(cc, genFlags, { encoding: 'utf8' });
+                if (gRes.status !== 0) {
+                  emitError(format, `${cc} PGO pass 1 failed (${gRes.status}):\n${gRes.stderr || gRes.stdout}`, 1);
+                }
+                spawnSync(outPath, [], { stdio: 'ignore' });
+                const useFlags = [...baseFlags, `-fprofile-use=${pgoDir}`, '-std=c11', '-Wall', '-Wextra', cFile, '-o', outPath, ...linkFlags];
+                ccRes = spawnSync(cc, useFlags, { encoding: 'utf8' });
+              } else {
+                ccRes = spawnSync(cc, ccFlags, { encoding: 'utf8' });
+              }
+              if (ccRes.status !== 0) {
+                emitError(format, `${cc} failed (${ccRes.status}):\n${ccRes.stderr || ccRes.stdout}`, 1);
+              }
+              warnings = (ccRes.stderr || '').trim();
+              if (!noCache) {
+                fs.mkdirSync(cacheDir, { recursive: true });
+                fs.copyFileSync(outPath, cachedBin);
+              }
             }
             const binSize = fs.statSync(outPath).size;
-            const warnings = (ccRes.stderr || '').trim();
+            const elapsedMs = Number((performance.now() - buildStartMs).toFixed(2));
             if (format === 'json') {
               process.stdout.write(
                 JSON.stringify(
@@ -535,9 +577,13 @@ axm fmt main.axm --check
                     file: file.display,
                     target,
                     release,
+                    debug,
                     portable,
                     pgo: usePgo && release,
                     fast_math: fastMath,
+                    cache_hit: cacheHit,
+                    cache_key: cacheKey.slice(0, 16),
+                    elapsed_ms: elapsedMs,
                     compiler: cc,
                     flags: ccFlags.slice(0, -3 - linkFlags.length),
                     out_file: outPath,
@@ -554,7 +600,7 @@ axm fmt main.axm --check
             } else {
               if (warnings) process.stderr.write(warnings + '\n');
               process.stdout.write(
-                `[axm build] Built native${release ? ' (--release)' : ''}${usePgo && release ? ' (--pgo)' : ''} binary via ${cc} -> ${outPath} (${binSize} bytes, c11 ${Buffer.byteLength(out.c11, 'utf8')} bytes)\n`
+                `[axm build] Built native${release ? ' (--release)' : ''}${debug ? ' (--debug)' : ''}${usePgo && release ? ' (--pgo)' : ''}${cacheHit ? ' [CACHE HIT]' : ''} via ${cc} -> ${outPath} (${binSize} bytes, c11 ${Buffer.byteLength(out.c11, 'utf8')} bytes, ${elapsedMs}ms)\n`
               );
             }
           } finally {
@@ -804,6 +850,112 @@ axm fmt main.axm --check
           process.stdout.write(`[axm dev] Serving ${file.display} at http://localhost:${port} (watching for changes)\n`);
         });
         return;
+      }
+
+      case 'lsp': {
+        startAxmLsp();
+        return;
+      }
+
+      case 'pkg': {
+        const sub = args.positionals[0];
+        const pkgDir = typeof args.flags.dir === 'string' ? path.resolve(args.flags.dir) : process.cwd();
+        const lockPath = path.join(pkgDir, 'axm.lock');
+        interface LockDep {
+          name: string;
+          path: string;
+          sha256: string;
+          capabilities: string[];
+        }
+        interface LockFile {
+          version: string;
+          algorithm: 'sha256';
+          dependencies: LockDep[];
+        }
+        const readLock = (): LockFile => {
+          if (!fs.existsSync(lockPath)) return { version: AXM_VERSION, algorithm: 'sha256', dependencies: [] };
+          return JSON.parse(fs.readFileSync(lockPath, 'utf8')) as LockFile;
+        };
+        const writeLock = (lock: LockFile) => {
+          const sorted: LockFile = {
+            version: AXM_VERSION,
+            algorithm: 'sha256',
+            dependencies: [...lock.dependencies].sort((a, b) => a.name.localeCompare(b.name)),
+          };
+          fs.mkdirSync(pkgDir, { recursive: true });
+          fs.writeFileSync(lockPath, JSON.stringify(sorted, null, 2) + '\n', 'utf8');
+        };
+        const auditCaps = (src: string): string[] => {
+          const caps = new Set<string>();
+          for (const m of src.matchAll(/\buses\s+([A-Za-z0-9_.,\s]+)/g)) {
+            for (const c of m[1].split(',').map((s) => s.trim()).filter(Boolean)) {
+              const token = c.split(/\s+/)[0];
+              if (['fs', 'net', 'crypto', 'gpu', 'hw.mmio', 'ffi'].includes(token)) caps.add(token);
+            }
+          }
+          if (/\b(?:async_http_serve|net_tcp_|net_http_)/.test(src)) caps.add('net');
+          if (/\b(?:fs_read|fs_write|fs_exists)/.test(src)) caps.add('fs');
+          if (/\b(?:sha256_hex|blake3|encrypt|decrypt)/.test(src)) caps.add('crypto');
+          return Array.from(caps).sort();
+        };
+
+        if (sub === 'init') {
+          const lock = readLock();
+          writeLock(lock);
+          if (format === 'json') {
+            process.stdout.write(JSON.stringify({ ok: true, command: 'pkg init', lockfile: lockPath, dependencies: lock.dependencies.length }, null, 2) + '\n');
+          } else {
+            process.stdout.write(`[axm pkg] Initialized deterministic ${lockPath}\n`);
+          }
+          process.exit(0);
+        }
+
+        if (sub === 'add') {
+          const depPathArg = args.positionals[1];
+          if (!depPathArg) emitError(format, 'Usage: axm pkg add <file.axm> [--dir=<project>]');
+          const resolvedDep = path.resolve(depPathArg);
+          if (!fs.existsSync(resolvedDep)) emitError(format, `Dependency file not found: ${depPathArg}`, 1);
+          const src = fs.readFileSync(resolvedDep, 'utf8');
+          const sha256 = crypto.createHash('sha256').update(src).digest('hex');
+          const name = path.basename(resolvedDep, path.extname(resolvedDep));
+          const caps = auditCaps(src);
+          const relPath = path.relative(pkgDir, resolvedDep).replace(/\\/g, '/');
+          const lock = readLock();
+          const filtered = lock.dependencies.filter((d) => d.name !== name);
+          filtered.push({ name, path: relPath, sha256, capabilities: caps });
+          writeLock({ ...lock, dependencies: filtered });
+          if (format === 'json') {
+            process.stdout.write(JSON.stringify({ ok: true, command: 'pkg add', name, sha256, capabilities: caps, lockfile: lockPath }, null, 2) + '\n');
+          } else {
+            process.stdout.write(`[axm pkg] Locked ${name} (sha256:${sha256.slice(0, 16)}…, caps: ${caps.length > 0 ? caps.join(', ') : 'none'})\n`);
+          }
+          process.exit(0);
+        }
+
+        if (sub === 'verify') {
+          if (!fs.existsSync(lockPath)) emitError(format, `Lockfile not found: ${lockPath}`, 1);
+          const lock = readLock();
+          const mismatches: Array<{ name: string; expected: string; actual: string }> = [];
+          for (const dep of lock.dependencies) {
+            const depFile = path.resolve(pkgDir, dep.path);
+            if (!fs.existsSync(depFile)) {
+              mismatches.push({ name: dep.name, expected: dep.sha256, actual: 'MISSING' });
+              continue;
+            }
+            const actual = crypto.createHash('sha256').update(fs.readFileSync(depFile, 'utf8')).digest('hex');
+            if (actual !== dep.sha256) mismatches.push({ name: dep.name, expected: dep.sha256, actual });
+          }
+          const ok = mismatches.length === 0;
+          if (format === 'json') {
+            process.stdout.write(JSON.stringify({ ok, command: 'pkg verify', checked: lock.dependencies.length, mismatches }, null, 2) + '\n');
+          } else {
+            process.stdout.write(ok ? `[axm pkg] Verified ${lock.dependencies.length} dependencies (SHA-256 OK)\n` : `[axm pkg] FAILED: ${mismatches.length} integrity mismatch(es)\n`);
+          }
+          process.exit(ok ? 0 : 1);
+        }
+
+        emitError(format, 'Usage: axm pkg <init|add|verify> [file.axm] [--dir=<project>]');
+        break;
       }
 
       case 'bench': {

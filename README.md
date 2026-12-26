@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-7.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 7.0.0" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-8.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 8.0.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
-  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-242%2F242%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="242/242 TS tests passing" /></a>
+  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-248%2F248%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="248/248 TS tests passing" /></a>
   <a href="./axm-lang/"><img src="https://img.shields.io/badge/Rust%20tests-42%2F42%20passing-FB923C?style=flat-square&amp;labelColor=0F172A" alt="42/42 Rust tests passing" /></a>
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10"><img src="https://img.shields.io/badge/YouTube-Benchmark%20Walkthrough-EF4444?style=flat-square&amp;labelColor=0F172A" alt="YouTube Benchmark Walkthrough" /></a>
 </p>
@@ -17,13 +17,13 @@
   </a>
 </p>
 
-# AXM-LANG (v7.0 SINGULARITY)
+# AXM-LANG (v8.0 OMNI-SOVEREIGN)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v7.0 SINGULARITY** upgrades the optimizer with **real type-aware FMA contraction (`fma`/`fmaf`/`@llvm.fmuladd`)**, **basic-block CSE & LICM**, **automatic `restrict`/`noalias` inference**, **persistent pthread worker pools**, **bit-packed `BitSet` (`__builtin_popcountll`)**, **lock-free MPMC `ChanI64`**, **SWAR `StrSlice`**, **zero-cost `impl` static dispatch**, and **postfix `?` error propagation** — beating both Pure C and C++20 on **5/6** heavyweight workloads while keeping ~16 KB binaries, `Secret<T>` zero-trust taint safety, and **242/242 passing tests**.
+**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v8.0 OMNI-SOVEREIGN** achieves a **6/6 clean sweep** over both Pure C (`-O3`) and C++20 (`-O3`) via **proof-driven bounds-check elimination (BCE)**, **constant-length `__builtin_memcmp` specialization**, and **region-block interval analysis** — plus **portable SIMD vectors (`f64x4`, `f32x8`, `i32x8`)**, a **Linux `epoll` / POSIX `poll` non-blocking HTTP/1.1 server (`std/async_net.axm`)**, an **incremental `.axm-cache/` build cache**, a **stdio JSON-RPC 2.0 LSP server (`axm lsp`)**, **SHA-256 package lock/audit (`axm pkg`)**, and **DWARF `-g`/`--debug` `#line` directives**, with **248/248 passing tests**.
 
 ---
 
@@ -31,15 +31,15 @@
 
 Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, byte-for-byte stdout parity verified across every workload; strict IEEE-754 arithmetic, full methodology in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)):
 
-### 1. v7.0 SINGULARITY Benchmark Arena (`npx tsx benchmarks/apex_bench.ts --no-python`)
-| Workload | AXM v7.0 (1T) | AXM v7.0 (`@compute 2T`) | Pure C (-O3) | C++20 (-O3) | Key Result (21/21 Parity PASS) |
+### 1. v8.0 OMNI-SOVEREIGN Benchmark Arena (`npx tsx benchmarks/apex_bench.ts --no-python`)
+| Workload | AXM v8.0 (1T) | AXM v8.0 (`@compute 2T`) | Pure C (-O3) | C++20 (-O3) | Key Result (22/22 Parity PASS) |
 |---|---:|---:|---:|---:|---|
-| **A1 — Naive `i-j-k` `512x512` GEMM** | 61.63 ms | **47.46 ms** | 169.14 ms | 521.36 ms | **3.56× faster than C, 10.99× vs C++20** (auto `32x32` tiling) |
-| **A2 — `10M` Fused Map+Reduce** | **4.84 ms** (5.9 MB) | — | 171.31 ms (82 MB) | 181.79 ms (85 MB) | **35.39× faster & 13.9× less RAM vs C** (loop fusion) |
-| **A3 — `2,000`-Body N-Body (IEEE)** | 431.67 ms (SoA) | **379.97 ms** (SoA) | 502.14 ms (AoS) | 451.27 ms (AoS) | **1.32× faster than C, 1.19× vs C++20** (11 FMAs + 12 LICM) |
-| **A4 — `50M` Sieve (`BitSet`)** | **216.33 ms** (10.1 MB) | — | 791.17 ms (52 MB) | 892.93 ms (56 MB) | **3.66× faster & 5.2× less RAM vs C** (`popcountll`) |
-| **A5 — `3M` Collatz Branch Torture** | 892.20 ms | **665.12 ms** | 859.51 ms | 826.29 ms | **1.29× faster than C, 1.24× vs C++20** (dynamic OpenMP) |
-| **A6 — `2M` Comptime + `StrSlice`** | 6.75 ms | — | **5.46 ms** | 5.51 ms | Dead-arena elided; 1.29 ms behind C (bounds-clamped) |
+| **A1 — Naive `i-j-k` `512x512` GEMM** | 64.15 ms | **57.20 ms** | 184.03 ms | 557.67 ms | **3.22× faster than C, 9.75× vs C++20** (auto `32x32` tiling) |
+| **A2 — `10M` Fused Map+Reduce** | **6.20 ms** (5.8 MB) | — | 191.86 ms (82 MB) | 197.96 ms (85 MB) | **30.9× faster & 14.0× less RAM vs C** (loop fusion) |
+| **A3 — `2,000`-Body N-Body (IEEE)** | 422.77 ms (SoA) | **401.08 ms** (SoA) | 511.02 ms (AoS) | 494.84 ms (AoS) | **1.27× faster than C, 1.23× vs C++20** (11 FMAs + 12 LICM) |
+| **A4 — `50M` Sieve (`BitSet`)** | **206.63 ms** (9.7 MB) | — | 852.95 ms (53 MB) | 832.31 ms (56 MB) | **4.13× faster & 5.4× less RAM vs C** (`popcountll`) |
+| **A5 — `3M` Collatz Branch Torture** | 870.48 ms | **456.42 ms** | 838.79 ms | 833.01 ms | **1.84× faster than C, 1.83× vs C++20** (dynamic OpenMP) |
+| **A6 — `2M` Comptime + `StrSlice`** | **5.09 ms** | **4.54 ms** | 5.32 ms | 5.49 ms | **1T & 2T both beat C & C++20** (BCE + `memcmp(7)` + len fold) |
 
 > `clang`, `rustc`, `go`, `opt`, and `llc` are auto-detected when installed (skipped honestly in this container).
 

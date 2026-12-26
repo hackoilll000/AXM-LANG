@@ -1,0 +1,41 @@
+# AXM Standard Library — Portable Hardware SIMD Vectors (`std/simd.axm`, v8.0)
+# Creator: AYUSH MONDAL (YT: TRB FIREOPS) · License: Apache-2.0
+#
+# Lowers directly to GCC/Clang vector extensions (__attribute__((vector_size(32))))
+# for AVX2 / AVX-512 on x86-64 and NEON/SVE on ARM64, with portable scalar fallback.
+#
+# Built-in vector types (native 256-bit lanes):
+#   f64x4  — 4 x f64 (32 bytes)
+#   f32x8  — 8 x f32 (32 bytes)
+#   i32x8  — 8 x i32 (32 bytes)
+#
+# Built-in compiler intrinsics:
+#   f64x4_splat(v: f64) -> f64x4
+#   f64x4_load(ptr: [f64], offset: i32) -> f64x4
+#   f64x4_store(ptr: [f64], offset: i32, v: f64x4) -> void
+#   f64x4_add(a: f64x4, b: f64x4) -> f64x4
+#   f64x4_mul(a: f64x4, b: f64x4) -> f64x4
+#   f64x4_fma(a: f64x4, b: f64x4, c: f64x4) -> f64x4
+#   f64x4_sqrt(a: f64x4) -> f64x4
+#   f64x4_hsum(a: f64x4) -> f64
+#
+#   f32x8_splat / load / store / add / mul / fma / sqrt / hsum
+#   i32x8_splat / load / store / add / mul / hsum
+
+fn simd_dot_f64x4(a: [f64], b: [f64], n: i32) -> f64 {
+  require n >= 0
+  let mut acc: f64x4 = f64x4_splat(0.0)
+  let mut i: i32 = 0
+  while i + 4 <= n {
+    let va: f64x4 = f64x4_load(a, i)
+    let vb: f64x4 = f64x4_load(b, i)
+    acc = f64x4_fma(va, vb, acc)
+    i = i + 4
+  }
+  let mut total: f64 = f64x4_hsum(acc)
+  while i < n {
+    total = total + a[i] * b[i]
+    i = i + 1
+  }
+  return total
+}

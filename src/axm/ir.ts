@@ -44,6 +44,7 @@ export interface IrResult {
     fusionsApplied?: number;
     loopsTiled?: number;
     autoNoalias?: number;
+    boundsEliminated?: number;
   };
 }
 

@@ -1,0 +1,18 @@
+# AXM Standard Library — Non-Blocking epoll/poll Async HTTP Server (`std/async_net.axm`, v8.0)
+# Creator: AYUSH MONDAL (YT: TRB FIREOPS) · License: Apache-2.0
+#
+# Zero-GC, zero-dependency concurrent TCP/HTTP/1.1 server runtime backed by Linux epoll
+# with automatic portable POSIX poll fallback on macOS/BSD.
+# Capability-gated: callers MUST declare `uses net` and enable `net = true` in axm.toml.
+#
+# Built-in runtime intrinsics:
+#   async_http_serve(port: i32, body: str) -> i32
+#     Binds 127.0.0.1:<port> non-blocking and serves concurrent HTTP/1.1 requests forever.
+#
+#   async_http_serve_n(port: i32, max_reqs: i32, body: str) -> i32
+#     Deterministic loopback mode: serves `max_reqs` concurrent HTTP/1.1 GET requests
+#     and exits cleanly returning the exact number of responses flushed.
+
+fn serve_health_n(port: i32, max_reqs: i32) -> i32 uses net {
+  return async_http_serve_n(port, max_reqs, "AXM-V8-OK")
+}
