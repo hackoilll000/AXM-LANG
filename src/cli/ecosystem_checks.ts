@@ -10,6 +10,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -828,6 +829,102 @@ setTimeout(async () => {
       const rBad = spawnSync(tsxBin, [cliPath, 'pkg', 'verify', `--dir=${pkgDir}`, '--format=json'], { encoding: 'utf8' });
       assert(rBad.status === 1, `expected pkg verify exit 1 on tampered file, got ${rBad.status}`);
       return `sha256=${String(jAdd.sha256).slice(0, 12)}… caps=[${jAdd.capabilities.join(',')}] tamper=caught`;
+    });
+
+    // ------------------------------------------------------------------
+    // v9.0 SOVEREIGN SELF-HOST Runtime & Sys Verification
+    // ------------------------------------------------------------------
+    runCase('v9.0 Runtime', 'std/sys.axm + StrBuf + str_* helpers + sys_argc/argv + sys.proc capability gate', () => {
+      const sysModPath = path.join(root, 'std', 'sys.axm');
+      assert(fs.existsSync(sysModPath), 'missing std/sys.axm');
+      const sysDenied = compileAxm('pub fn main() -> i32 { return sys_exec("true") }', toml, 'denied_sys.axm');
+      assert(!sysDenied.success && sysDenied.diagnostics.some((d) => d.code.startsWith('AXM-')), 'expected sys.proc capability denial');
+
+      const sysToml = fsNetToml.replace('net = true', 'net = true\nsys.proc = true');
+      const sysProg = `import "std/sys"
+pub fn main() -> i32 uses sys.proc {
+  let sb: StrBuf = strbuf_new()
+  strbuf_push(sb, "AXM")
+  strbuf_push_char(sb, 45)
+  strbuf_push_i64(sb, 9)
+  let built: str = strbuf_finish(sb)
+  let ch: i64 = str_char_at(built, 3)
+  let sub: str = str_substr(built, 0, 3)
+  let idx: i64 = str_index_of(built, "9", 0)
+  let joined: str = str_concat(sub, "-OK")
+  let n_args: i64 = argc()
+  let a1: str = argv(1)
+  let d: str = path_dir("compiler_axm/main.axm")
+  let pj: str = path_join(d, "lexer.axm")
+  let rc: i64 = exec("true")
+  strbuf_free(sb)
+  io.print("built={built} ch={ch} idx={idx} joined={joined} nargs={n_args} a1={a1} pj={pj} rc={rc}")
+  return 0
+}`;
+      const sysOut = compileAxm(sysProg, sysToml, 'v9_sys_test.axm', {
+        fileExists: makeExists(path.join(root, 'v9_sys_test.axm')),
+        readFile: makeReader(path.join(root, 'v9_sys_test.axm')),
+      });
+      assert(sysOut.success, `sys test compile failed: ${JSON.stringify(sysOut.diagnostics)}`);
+      const bin = compileC11Clean('v9_sys_test', sysOut.c11);
+      const runRes = spawnSync(bin, ['hello-v9'], { encoding: 'utf8' });
+      assert(runRes.status === 0, `sys test run failed: ${runRes.stderr}`);
+      const expected = 'built=AXM-9 ch=45 idx=4 joined=AXM-OK nargs=2 a1=hello-v9 pj=compiler_axm/lexer.axm rc=0';
+      assert(runRes.stdout.trim() === expected, `expected "${expected}", got "${runRes.stdout.trim()}"`);
+      return expected;
+    });
+
+    runCase('v9.0 Self-Host', 'Pure AXM compiler_axm/ achieves 3-stage bit-exact bootstrap (stage2.c === stage3.c) & Secret enforcement', () => {
+      const compilerDir = path.join(root, 'compiler_axm');
+      const requiredFiles = ['axm.toml', 'ast.axm', 'lexer.axm', 'parser.axm', 'sema.axm', 'opt.axm', 'codegen_c11.axm', 'main.axm'];
+      for (const rf of requiredFiles) {
+        assert(fs.existsSync(path.join(compilerDir, rf)), `missing compiler_axm/${rf}`);
+      }
+      const mainPath = path.join(compilerDir, 'main.axm');
+      const mainSrc = fs.readFileSync(mainPath, 'utf8');
+      const shToml = fs.readFileSync(path.join(compilerDir, 'axm.toml'), 'utf8');
+      const stage0 = compileAxm(mainSrc, shToml, 'compiler_axm/main.axm', {
+        fileExists: makeExists(mainPath),
+        readFile: makeReader(mainPath),
+      });
+      assert(stage0.success, `Stage-0 compile of compiler_axm/main.axm failed: ${JSON.stringify(stage0.diagnostics)}`);
+
+      if (!cc) return 'skipped (no gcc/clang)';
+      const shDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-v9-sh-'));
+      try {
+        const s1c = path.join(shDir, 'stage1.c');
+        const s1bin = path.join(shDir, 'axmc_stage1');
+        const s2c = path.join(shDir, 'stage2.c');
+        const s2bin = path.join(shDir, 'axmc_stage2');
+        const s3c = path.join(shDir, 'stage3.c');
+        const s3bin = path.join(shDir, 'axmc_stage3');
+
+        fs.writeFileSync(s1c, stage0.c11, 'utf8');
+        execFileSync(cc, ['-std=c11', '-O2', s1c, '-o', s1bin, ...(stage0.c11.includes('sqrt(') ? ['-lm'] : [])], { stdio: 'pipe' });
+
+        const r12 = spawnSync(s1bin, ['build', mainPath, `--emit-c=${s2c}`, `--out=${s2bin}`], { encoding: 'utf8', timeout: 30000 });
+        assert(r12.status === 0, `Stage1->Stage2 failed: ${r12.stderr || r12.stdout}`);
+
+        const r23 = spawnSync(s2bin, ['build', mainPath, `--emit-c=${s3c}`, `--out=${s3bin}`], { encoding: 'utf8', timeout: 30000 });
+        assert(r23.status === 0, `Stage2->Stage3 failed: ${r23.stderr || r23.stdout}`);
+
+        const h2 = crypto.createHash('sha256').update(fs.readFileSync(s2c)).digest('hex');
+        const h3 = crypto.createHash('sha256').update(fs.readFileSync(s3c)).digest('hex');
+        assert(h2 === h3, `Stage-2 != Stage-3 fixed point (${h2} vs ${h3})`);
+
+        const ver = spawnSync(s2bin, ['version'], { encoding: 'utf8' });
+        assert(ver.status === 0 && ver.stdout.includes('axmc 9.0.0'), `unexpected axmc version output: ${ver.stdout}`);
+
+        const neg = spawnSync(s2bin, ['check', path.join(cookbookDir, '08_secret_leak_rejected.axm')], { encoding: 'utf8' });
+        assert(neg.status !== 0 && (neg.stdout + neg.stderr).includes('AXM-SEC-201'), 'axmc_stage2 must block Secret leak with AXM-SEC-201');
+
+        const pos = spawnSync(s2bin, ['run', path.join(cookbookDir, '01_hello_world.axm')], { encoding: 'utf8' });
+        assert(pos.status === 0 && pos.stdout.trim() === 'Hello, AXM! v=41', `axmc_stage2 run 01_hello_world failed: ${pos.stdout} ${pos.stderr}`);
+
+        return `sha256=${h2.slice(0, 16)}… fixed-point=EXACT`;
+      } finally {
+        fs.rmSync(shDir, { recursive: true, force: true });
+      }
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -1,8 +1,8 @@
-# AXM-LANG v6.0 APEX — LLM Specification (Single-File Reference)
+# AXM-LANG v9.0 SOVEREIGN SELF-HOST — LLM Specification (Single-File Reference)
 
 **Creator:** AYUSH MONDAL (`YT: TRB FIREOPS`) · **License:** Apache-2.0 · **Grammar:** [`docs/axm_grammar.ebnf`](./axm_grammar.ebnf)
 
-Write valid, warning-free AXM v6.0 on the **first try**. Every rule below matches the live compiler (`src/axm/`).
+Write valid, warning-free AXM v9.0 on the **first try**. Every rule below matches both Stage-0 (`src/axm/`) and the self-hosted native compiler (`compiler_axm/`).
 
 ---
 
@@ -116,6 +116,7 @@ fn guarded(x: i32) -> i32 {
 - **v6.0 APEX Memory & Zero-Copy:** `soa_alloc<Struct>(n)` / `soa_free(p)` (64B-aligned contiguous SoA arrays), `region { let a = region_alloc_f64/f32/i64/i32/u8(n) }` (auto-growing O(1) bump-pointer arena freed on scope exit), `StrSlice` (`str_slice`, `str_slice_sub`, `str_slice_len`, `str_slice_eq`).
 - **v6.0 APEX Compile-Time & SuperOpt:** `comptime fn` and `comptime { ... }` evaluate at compile time into `.rodata`/folded constants; E-Graph equality saturation (`fma`, power-of-2 strength reduction, CSE), automatic producer-consumer loop fusion, and `32x32` cache-aware GEMM tiling (`ijk`/`ikj` -> `ii-kk-jj-i-k-j`).
 - **v6.0 LLVM IR & AI Diagnostics:** `--target=llvm` emits `.ll` IR (`noalias align 64`, `inbounds`, `nsw`/`nuw`, `!llvm.loop.vectorize.enable`); `--auto-pgo` enables profile-guided optimization; `axm check --format=json` emits `file`, `line`, `col`, `code`, `why`, and `suggested_patch`.
+- **v9.0 Self-Hosting, OS & String Runtime (`std/sys.axm`):** `StrBuf` (`strbuf_new`, `strbuf_with_capacity`, `strbuf_push`, `strbuf_push_char`, `strbuf_push_i64`, `strbuf_clear`, `strbuf_finish`, `strbuf_free`), `str_char_at`, `str_substr`, `str_concat`, `str_index_of`, `i64_to_str`, `char_to_str`, `str_to_i64`, `sys_argc`, `sys_argv`, `sys_exec`, `sys_tmp_path`, `sys_remove_file`, `sys_path_dir`, `sys_path_join`, `sys_time_ms` (`sys_exec`/`sys_remove_file` require `uses sys.proc` + `sys.proc = true` in `axm.toml`).
 - **Crypto & Security (requires `uses crypto`):** `encrypt(s, "ML_KEM_1024")`, `seal(s, alg)`, `sha256(s)`, `blake3(s)`, `sha3(s)`, `hash(s)`, `redact(s)`, `mask(s)`, `ct_eq(a, b)`
 - **GPU/VM-only:** `Tensor.matmul(a, b)` (VM; emits `AXM-GEN-001` in C11), `await` (VM; emits `AXM-GEN-001` in C11).
 
@@ -132,8 +133,9 @@ fn guarded(x: i32) -> i32 {
 | `soa_alloc<T>`, `region { }`, `StrSlice`, `comptime fn`/`{ }`, `--target=llvm` | Partial | Yes | N/A | Stable (v6.0) |
 | `BitSet`, `ChanI64`, SWAR `StrSlice`, `?` Result try, `impl` static dispatch, auto-`noalias`, FMA/LICM/CSE | Partial | Yes | N/A | Stable (v7.0) |
 | Proof-driven BCE (`str_slice_sub`), `f64x4`/`f32x8`/`i32x8` SIMD, `epoll` `async_http_serve_n`, `.axm-cache`, `axm lsp`, `axm pkg`, `-g` `#line` | Partial | Yes | N/A | Stable (v8.0) |
+| Self-hosted `axmc` (`compiler_axm/`), 3-stage bit-exact bootstrap, `std/sys`, `StrBuf`, `sys.proc` gate | N/A | Yes | N/A | Stable (v9.0) |
 | `Secret<T>`, `AXM-SEC-201/202/203/204`, `axm_secure_zero`, `sha256`, `ct_eq` | Yes | Yes | N/A | Stable |
-| `std/core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `async_net`, `fs`, `net`, `json` | Partial | Yes | N/A | Stable (v8.0) |
+| `std/core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `async_net`, `fs`, `net`, `json`, `sys` | Partial | Yes | N/A | Stable (v9.0) |
 | `async fn` / `await` | Yes | **No (`AXM-GEN-001`)** | No | VM-only |
 | `Tensor.matmul(a, b)` | Yes | **No (`AXM-GEN-001`)** | WGSL target | VM-only |
 | Full dependent-type theorem proving (Lean/Coq/AnTT) | Interval prover | Interval prover | N/A | Partial |

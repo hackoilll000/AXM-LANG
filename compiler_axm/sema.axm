@@ -1,0 +1,305 @@
+/// AXM-LANG v9.0 Self-Hosted Compiler — Semantic, Taint, Capability & Proof Analyzer
+/// Enforces zero-trust Secret<T> tracking (AXM-SEC-201/202), @unsafe policy (AXM-SEC-001),
+/// and capability gates (AXM-CAP-001).
+
+import "ast"
+
+fn is_sanitizer_name(name: str) -> bool {
+  if str_eq(name, "sha256") || str_eq(name, "blake3") || str_eq(name, "sha3") { return true }
+  if str_eq(name, "encrypt") || str_eq(name, "seal") || str_eq(name, "hash") { return true }
+  if str_eq(name, "redact") || str_eq(name, "zeroize") || str_eq(name, "mask") || str_eq(name, "ct_eq") { return true }
+  return false
+}
+
+fn is_sink_call(callee: str) -> bool {
+  if str_eq(callee, "io.print") || str_eq(callee, "println") || str_eq(callee, "print") { return true }
+  if str_eq(callee, "sys_eprintln") || str_eq(callee, "sys_eprint") || str_eq(callee, "sys_print_raw") { return true }
+  if str_eq(callee, "fs.write_file") || str_eq(callee, "fs_write_file") { return true }
+  if str_eq(callee, "net.send") || str_eq(callee, "net_send") || str_eq(callee, "http.post") || str_eq(callee, "net.http_get") { return true }
+  if str_eq(callee, "log.info") || str_eq(callee, "log.debug") { return true }
+  return false
+}
+
+fn call_name_str(p: AstPool, callee_eid: i64) -> str {
+  if callee_eid < 0 { return "" }
+  let k: i64 = vec_i64_get(p.e_kind, callee_eid)
+  if k == ek_ident() {
+    return vec_str_get(p.e_s1, callee_eid)
+  }
+  if k == ek_member() {
+    let obj_e: i64 = vec_i64_get(p.e_a, callee_eid)
+    let prop: str = vec_str_get(p.e_s1, callee_eid)
+    if vec_i64_get(p.e_kind, obj_e) == ek_ident() {
+      return str_concat(vec_str_get(p.e_s1, obj_e), str_concat(".", prop))
+    }
+    return prop
+  }
+  return ""
+}
+
+fn str_has_tainted_interp(s: str, tainted: HashMapStrI64) -> bool {
+  let mut pos: i64 = 0
+  let n: i64 = str_len(s)
+  while pos < n {
+    let lb: i64 = str_index_of(s, "{", pos)
+    if lb < 0 { break }
+    let rb: i64 = str_index_of(s, "}", lb + 1)
+    if rb < 0 { break }
+    let key: str = str_substr(s, lb + 1, rb)
+    if map_str_i64_has(tainted, key) { return true }
+    pos = rb + 1
+  }
+  return false
+}
+
+fn expr_is_tainted(p: AstPool, eid: i64, tainted: HashMapStrI64, taint_fns: HashMapStrI64) -> bool {
+  if eid < 0 { return false }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_ident() {
+    return map_str_i64_has(tainted, vec_str_get(p.e_s1, eid))
+  }
+  if k == ek_str() {
+    if vec_i64_get(p.e_a, eid) != 0 {
+      return str_has_tainted_interp(vec_str_get(p.e_s1, eid), tainted)
+    }
+    return false
+  }
+  if k == ek_unary() || k == ek_try() || k == ek_cast() {
+    return expr_is_tainted(p, vec_i64_get(p.e_a, eid), tainted, taint_fns)
+  }
+  if k == ek_binary() || k == ek_index() {
+    if expr_is_tainted(p, vec_i64_get(p.e_a, eid), tainted, taint_fns) { return true }
+    return expr_is_tainted(p, vec_i64_get(p.e_b, eid), tainted, taint_fns)
+  }
+  if k == ek_member() {
+    return expr_is_tainted(p, vec_i64_get(p.e_a, eid), tainted, taint_fns)
+  }
+  if k == ek_call() {
+    let cname: str = call_name_str(p, vec_i64_get(p.e_a, eid))
+    if is_sanitizer_name(cname) { return false }
+    if map_str_i64_has(taint_fns, cname) { return true }
+    let start: i64 = vec_i64_get(p.e_b, eid)
+    let cnt: i64 = vec_i64_get(p.e_c, eid)
+    for i in 0..cnt {
+      if expr_is_tainted(p, vec_i64_get(p.list_idx, start + i), tainted, taint_fns) {
+        return true
+      }
+    }
+    return false
+  }
+  if k == ek_array() {
+    let start: i64 = vec_i64_get(p.e_b, eid)
+    let cnt: i64 = vec_i64_get(p.e_c, eid)
+    for i in 0..cnt {
+      if expr_is_tainted(p, vec_i64_get(p.list_idx, start + i), tainted, taint_fns) {
+        return true
+      }
+    }
+    return false
+  }
+  if k == ek_struct_lit() {
+    let vs: i64 = vec_i64_get(p.e_b, eid)
+    let cnt: i64 = vec_i64_get(p.e_c, eid)
+    for i in 0..cnt {
+      if expr_is_tainted(p, vec_i64_get(p.list_idx, vs + i), tainted, taint_fns) {
+        return true
+      }
+    }
+    return false
+  }
+  return false
+}
+
+fn cap_for_call(cname: str) -> str {
+  if str_eq(cname, "sha256") || str_eq(cname, "blake3") || str_eq(cname, "encrypt") || str_eq(cname, "decrypt") {
+    return "crypto"
+  }
+  if str_eq(cname, "fs.read_file") || str_eq(cname, "fs.exists") || str_eq(cname, "fs.file_size") {
+    return "fs.read"
+  }
+  if str_eq(cname, "fs_read_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_file_size") {
+    return "fs.read"
+  }
+  if str_eq(cname, "fs.write_file") || str_eq(cname, "fs_write_file") {
+    return "fs.write"
+  }
+  if str_eq(cname, "sys_exec") || str_eq(cname, "sys_remove_file") {
+    return "sys.proc"
+  }
+  if str_eq(cname, "async_http_serve") || str_eq(cname, "async_http_serve_n") {
+    return "net"
+  }
+  if str_starts_with(cname, "net.") || str_starts_with(cname, "net_") {
+    return "net"
+  }
+  return ""
+}
+
+fn is_cap_allowed(p: AstPool, cap: str) -> bool {
+  if map_str_i64_has(p.caps, cap) {
+    return vec_i64_get(p.sec_flags, 0) >= 0 && map_str_i64_get(p.caps, cap) != 0
+  }
+  let dot: i64 = str_index_of(cap, ".", 0)
+  if dot > 0 {
+    let parent: str = str_substr(cap, 0, dot)
+    if map_str_i64_has(p.caps, parent) {
+      return map_str_i64_get(p.caps, parent) != 0
+    }
+  }
+  return false
+}
+
+fn check_expr_sema(
+  p: AstPool, eid: i64, file: str, tainted: HashMapStrI64, taint_fns: HashMapStrI64
+) -> void {
+  if eid < 0 { return }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  let ln: i64 = vec_i64_get(p.e_line, eid)
+  let cl: i64 = vec_i64_get(p.e_col, eid)
+
+  if k == ek_binary() {
+    let l: i64 = vec_i64_get(p.e_a, eid)
+    let r: i64 = vec_i64_get(p.e_b, eid)
+    let op: str = vec_str_get(p.e_s1, eid)
+    if (str_eq(op, "==") || str_eq(op, "!=")) && vec_i64_get(p.sec_flags, 0) != 0 {
+      if expr_is_tainted(p, l, tainted, taint_fns) || expr_is_tainted(p, r, tainted, taint_fns) {
+        add_diag(p, "AXM-SEC-202", "Non-constant-time comparison on Secret value; use ct_eq(a, b).", file, ln, cl, 1)
+      }
+    }
+    check_expr_sema(p, l, file, tainted, taint_fns)
+    check_expr_sema(p, r, file, tainted, taint_fns)
+    return
+  }
+
+  if k == ek_unary() || k == ek_member() || k == ek_try() || k == ek_cast() {
+    check_expr_sema(p, vec_i64_get(p.e_a, eid), file, tainted, taint_fns)
+    return
+  }
+  if k == ek_index() {
+    check_expr_sema(p, vec_i64_get(p.e_a, eid), file, tainted, taint_fns)
+    check_expr_sema(p, vec_i64_get(p.e_b, eid), file, tainted, taint_fns)
+    return
+  }
+
+  if k == ek_call() {
+    let cname: str = call_name_str(p, vec_i64_get(p.e_a, eid))
+    let req_cap: str = cap_for_call(cname)
+    if !str_eq(req_cap, "") {
+      if !is_cap_allowed(p, req_cap) {
+        add_diag(p, "AXM-CAP-001", str_concat("Call '", str_concat(cname, str_concat("' requires capability '", str_concat(req_cap, "' in axm.toml")))), file, ln, cl, 1)
+      }
+    }
+
+    let start: i64 = vec_i64_get(p.e_b, eid)
+    let cnt: i64 = vec_i64_get(p.e_c, eid)
+    let sink: bool = is_sink_call(cname) && vec_i64_get(p.sec_flags, 0) != 0
+    for i in 0..cnt {
+      let arg_e: i64 = vec_i64_get(p.list_idx, start + i)
+      if sink && expr_is_tainted(p, arg_e, tainted, taint_fns) {
+        add_diag(p, "AXM-SEC-201", str_concat("Tainted Secret value flows into unsafe sink '", str_concat(cname, "' without sha256/encrypt/redact.")), file, ln, cl, 1)
+      }
+      check_expr_sema(p, arg_e, file, tainted, taint_fns)
+    }
+    return
+  }
+
+  if k == ek_array() || k == ek_struct_lit() {
+    let start: i64 = vec_i64_get(p.e_b, eid)
+    let cnt: i64 = vec_i64_get(p.e_c, eid)
+    for i in 0..cnt {
+      check_expr_sema(p, vec_i64_get(p.list_idx, start + i), file, tainted, taint_fns)
+    }
+    return
+  }
+}
+
+fn check_stmts_sema(
+  p: AstPool, start: i64, cnt: i64, file: str, tainted: HashMapStrI64, taint_fns: HashMapStrI64
+) -> void {
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_let() {
+      let nm: str = vec_str_get(p.s_s1, sid)
+      let ty: str = vec_str_get(p.s_s2, sid)
+      let init_e: i64 = vec_i64_get(p.s_b, sid)
+      if str_index_of(ty, "Secret<", 0) >= 0 || expr_is_tainted(p, init_e, tainted, taint_fns) {
+        map_str_i64_set(tainted, nm, 1)
+      }
+      check_expr_sema(p, init_e, file, tainted, taint_fns)
+      continue
+    }
+    if k == sk_assign() {
+      let lhs: i64 = vec_i64_get(p.s_a, sid)
+      let rhs: i64 = vec_i64_get(p.s_b, sid)
+      if vec_i64_get(p.e_kind, lhs) == ek_ident() && expr_is_tainted(p, rhs, tainted, taint_fns) {
+        map_str_i64_set(tainted, vec_str_get(p.e_s1, lhs), 1)
+      }
+      check_expr_sema(p, rhs, file, tainted, taint_fns)
+      continue
+    }
+    if k == sk_return() || k == sk_expr() || k == sk_require() || k == sk_ensure() {
+      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns)
+      continue
+    }
+    if k == sk_if() {
+      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns)
+      check_stmts_sema(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, taint_fns)
+      check_stmts_sema(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, taint_fns)
+      continue
+    }
+    if k == sk_while() || k == sk_region() || k == sk_comptime() {
+      if k == sk_while() {
+        check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns)
+      }
+      check_stmts_sema(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, taint_fns)
+      continue
+    }
+    if k == sk_for() {
+      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns)
+      check_expr_sema(p, vec_i64_get(p.s_b, sid), file, tainted, taint_fns)
+      check_stmts_sema(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, taint_fns)
+      continue
+    }
+  }
+}
+
+pub fn analyze_semantics(p: AstPool) -> void {
+  let taint_fns: HashMapStrI64 = map_str_i64_new()
+  let nd: i64 = vec_i64_len(p.d_kind)
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) == dk_fn() {
+      let rt: str = vec_str_get(p.d_s2, di)
+      if str_index_of(rt, "Secret<", 0) >= 0 {
+        map_str_i64_set(taint_fns, vec_str_get(p.d_s1, di), 1)
+      }
+    }
+  }
+
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) != dk_fn() { continue }
+    let file: str = vec_str_get(p.d_file, di)
+    let ln: i64 = vec_i64_get(p.d_line, di)
+    let cl: i64 = vec_i64_get(p.d_col, di)
+    let mask: i64 = vec_i64_get(p.d_e, di)
+    if (mask & 64) != 0 && vec_i64_get(p.sec_flags, 1) == 0 {
+      add_diag(p, "AXM-SEC-001", "Audited @unsafe function forbidden because [security].allow_unsafe = false.", file, ln, cl, 1)
+    }
+
+    let tainted: HashMapStrI64 = map_str_i64_new()
+    let pstart: i64 = vec_i64_get(p.d_a, di)
+    let pcnt: i64 = vec_i64_get(p.d_b, di)
+    for pi in 0..pcnt {
+      let pn: str = vec_str_get(p.str_a, pstart + pi)
+      let pt: str = vec_str_get(p.str_b, pstart + pi)
+      if str_index_of(pt, "Secret<", 0) >= 0 {
+        map_str_i64_set(tainted, pn, 1)
+      }
+    }
+    let bs: i64 = vec_i64_get(p.d_c, di)
+    let bc: i64 = vec_i64_get(p.d_d, di)
+    check_stmts_sema(p, bs, bc, file, tainted, taint_fns)
+    map_str_i64_free(tainted)
+  }
+  map_str_i64_free(taint_fns)
+}

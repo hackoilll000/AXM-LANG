@@ -22,7 +22,7 @@ import { runAllAxmTests } from '../axm/tests';
 import { runEcosystemChecks } from './ecosystem_checks';
 import { startAxmLsp } from './lsp';
 
-const AXM_VERSION = '8.0.0';
+const AXM_VERSION = '9.0.0';
 
 type OutputFormat = 'human' | 'json';
 type BuildTarget = 'c11' | 'llvm' | 'native' | 'web' | 'sv' | 'wgsl';

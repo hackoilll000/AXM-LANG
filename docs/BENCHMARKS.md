@@ -276,3 +276,28 @@ Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, `warmup=1`, `runs=
 ### Key Takeaways (v8.0 OMNI-SOVEREIGN — 6/6 Clean Sweep vs C & C++20, 22/22 Parity PASS)
 - **A6 (`2M` Comptime + `StrSlice`):** Proof-driven BCE (`region` block traversal fix + affine `sliceLen` tracking) lowers `str_slice_sub` to `axm_str_slice_sub_unchecked_len`, specializes `str_slice_eq` to `__builtin_memcmp(..., 7)`, and folds `str_slice_len` to `7` — winning even single-threaded (**5.09 ms** vs **5.32 ms** Pure C / **5.49 ms** C++20), and **4.54 ms** with `@compute 2T`.
 - **A1–A5:** All five remain decisive wins over both Pure C and C++20 (**3.22×** GEMM, **30.9× / 14.0× less RAM** Map+Reduce, **1.27×** N-Body, **4.13× / 5.4× less RAM** Sieve, **1.84×** Collatz).
+
+---
+
+## 10. v9.0 SOVEREIGN SELF-HOST — Self-Hosting Bootstrap & Compile-Speed Benchmarks
+
+Pure `.axm` self-hosted compiler (`compiler_axm/`, 8 modules, arena-free SoA AST pool) compiled via `npm run bootstrap`:
+
+- **3-Stage Fixed Point:** `build/stage2.c` and `build/stage3.c` are **bit-exact identical** (`SHA-256: b96435d08dde4b5c8616465e59e82c450fad46432032151fcb158e644b8adacb`).
+- **Standalone Native Binary (`build/axmc_stage2`):** **`308,416` bytes (~301 KB)** with `ldd` showing only `linux-vdso.so.1`, `libc.so.6`, and `/lib64/ld-linux-x86-64.so.2` (zero Node.js, zero V8, zero JS deps).
+- **Parity & Zero-Trust Verification:** **20/20** cookbook parity (`19/19` native stdout match + `08_secret_leak_rejected.axm` blocked with `AXM-SEC-201`) and **6/6** `apex_bench.ts` (`A1`–`A6`) byte-for-byte stdout parity with Stage-0 (`clang`, `rustc`, `go` absent and skipped honestly).
+
+### Compiler Speed: Stage-0 TS (`tsx`) vs `axmc_stage2` vs `g++ 12.2.0` (`-std=c++20 -O3`)
+
+| Operation / Workload | Stage-0 TS CLI (`ms`) | `axmc_stage2` (`ms`) | `g++ -O3` (`ms`) | `axmc_stage2` Speedup vs Stage-0 |
+|---|---:|---:|---:|---:|
+| CLI `version` cold start | 1,816.88 | **1.89** | — | **961.0× faster** |
+| Frontend `check compiler_axm/main.axm` | 2,466.17 | **171.01** | — | **14.4× faster** |
+| Full self-compile `compiler_axm/main.axm` (`--release`) | 25,446.00 | **10,728.02** | — | **2.4× faster** |
+| `A1_naive_gemm_512` (`--release` compile) | 3,197.3 | **277.5** | 1,584.9 | **11.52× faster** |
+| `A2_fused_map_reduce_10m` (`--release` compile) | 2,803.8 | **165.6** | 570.4 | **16.93× faster** |
+| `A3_nbody_soa_2000` (`--release` compile) | 2,766.8 | **202.2** | 952.9 | **13.69× faster** |
+| `A4_sieve_50m` (`--release` compile) | 2,890.1 | **190.6** | 585.3 | **15.16× faster** |
+| `A5_collatz_3m` (`--release` compile) | 2,833.5 | **148.4** | 172.3 | **19.10× faster** |
+| `A6_comptime_strslice` (`--release` compile) | 2,732.6 | **153.3** | 526.8 | **17.82× faster** |
+

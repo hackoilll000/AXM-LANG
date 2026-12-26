@@ -1,0 +1,46 @@
+/// AXM Standard Library — sys module (v9.0.0)
+/// Capability-gated OS CLI args, subprocess invocation, stderr/raw stdout, temp paths, and monotonic time.
+
+pub fn argc() -> i64 {
+  return sys_argc()
+}
+
+pub fn argv(idx: i64) -> str {
+  return sys_argv(idx)
+}
+
+pub fn exec(cmd: str) -> i64 uses sys.proc {
+  return sys_exec(cmd)
+}
+
+pub fn eprint(msg: str) -> void {
+  sys_eprint(msg)
+}
+
+pub fn eprintln(msg: str) -> void {
+  sys_eprintln(msg)
+}
+
+pub fn print_raw(msg: str) -> void {
+  sys_print_raw(msg)
+}
+
+pub fn tmp_path(prefix: str) -> str {
+  return sys_tmp_path(prefix)
+}
+
+pub fn remove_file(path: str) -> bool uses sys.proc {
+  return sys_remove_file(path)
+}
+
+pub fn path_dir(path: str) -> str {
+  return sys_path_dir(path)
+}
+
+pub fn path_join(base: str, rel: str) -> str {
+  return sys_path_join(base, rel)
+}
+
+pub fn time_ms() -> i64 {
+  return sys_time_ms()
+}

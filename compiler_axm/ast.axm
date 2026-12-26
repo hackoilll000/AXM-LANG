@@ -1,0 +1,282 @@
+/// AXM-LANG v9.0 Self-Hosted Compiler — SoA AST Pool & Diagnostics
+/// Pure zero-dependency AXM using flat arena-style parallel VecI64/VecStr pools.
+
+pub fn tk_eof() -> i64 { return 0 }
+pub fn tk_ident() -> i64 { return 1 }
+pub fn tk_int() -> i64 { return 2 }
+pub fn tk_float() -> i64 { return 3 }
+pub fn tk_str() -> i64 { return 4 }
+pub fn tk_kw() -> i64 { return 5 }
+pub fn tk_op() -> i64 { return 6 }
+pub fn tk_punct() -> i64 { return 7 }
+pub fn tk_attr() -> i64 { return 8 }
+
+pub fn ek_int() -> i64 { return 1 }
+pub fn ek_float() -> i64 { return 2 }
+pub fn ek_bool() -> i64 { return 3 }
+pub fn ek_str() -> i64 { return 4 }
+pub fn ek_ident() -> i64 { return 5 }
+pub fn ek_binary() -> i64 { return 6 }
+pub fn ek_unary() -> i64 { return 7 }
+pub fn ek_call() -> i64 { return 8 }
+pub fn ek_index() -> i64 { return 9 }
+pub fn ek_member() -> i64 { return 10 }
+pub fn ek_struct_lit() -> i64 { return 11 }
+pub fn ek_array() -> i64 { return 12 }
+pub fn ek_try() -> i64 { return 13 }
+pub fn ek_cast() -> i64 { return 14 }
+pub fn ek_none() -> i64 { return 15 }
+
+pub fn sk_let() -> i64 { return 1 }
+pub fn sk_assign() -> i64 { return 2 }
+pub fn sk_return() -> i64 { return 3 }
+pub fn sk_if() -> i64 { return 4 }
+pub fn sk_while() -> i64 { return 5 }
+pub fn sk_for() -> i64 { return 6 }
+pub fn sk_expr() -> i64 { return 7 }
+pub fn sk_break() -> i64 { return 8 }
+pub fn sk_continue() -> i64 { return 9 }
+pub fn sk_require() -> i64 { return 10 }
+pub fn sk_ensure() -> i64 { return 11 }
+pub fn sk_defer() -> i64 { return 12 }
+pub fn sk_region() -> i64 { return 13 }
+pub fn sk_comptime() -> i64 { return 14 }
+
+pub fn dk_fn() -> i64 { return 1 }
+pub fn dk_struct() -> i64 { return 2 }
+pub fn dk_const() -> i64 { return 3 }
+pub fn dk_trait() -> i64 { return 4 }
+
+struct LexerTokens {
+  kind: VecI64,
+  line: VecI64,
+  col: VecI64,
+  text: VecStr,
+  pos: VecI64,
+}
+
+struct AstPool {
+  e_kind: VecI64,
+  e_a: VecI64,
+  e_b: VecI64,
+  e_c: VecI64,
+  e_line: VecI64,
+  e_col: VecI64,
+  e_s1: VecStr,
+
+  s_kind: VecI64,
+  s_a: VecI64,
+  s_b: VecI64,
+  s_c: VecI64,
+  s_d: VecI64,
+  s_e: VecI64,
+  s_f: VecI64,
+  s_line: VecI64,
+  s_col: VecI64,
+  s_s1: VecStr,
+  s_s2: VecStr,
+
+  d_kind: VecI64,
+  d_a: VecI64,
+  d_b: VecI64,
+  d_c: VecI64,
+  d_d: VecI64,
+  d_e: VecI64,
+  d_line: VecI64,
+  d_col: VecI64,
+  d_s1: VecStr,
+  d_s2: VecStr,
+  d_s3: VecStr,
+  d_file: VecStr,
+
+  list_idx: VecI64,
+  str_a: VecStr,
+  str_b: VecStr,
+
+  seen_files: HashMapStrI64,
+  seen_decls: HashMapStrI64,
+  impl_methods: HashMapStrI64,
+  impl_fn_names: VecStr,
+
+  caps: HashMapStrI64,
+  sec_flags: VecI64,
+
+  diag_code: VecStr,
+  diag_msg: VecStr,
+  diag_file: VecStr,
+  diag_line: VecI64,
+  diag_col: VecI64,
+  diag_err: VecI64,
+
+  opt_stats: VecI64,
+}
+
+pub fn lex_tokens_new() -> LexerTokens {
+  let pos_v: VecI64 = vec_i64_new()
+  vec_i64_push(pos_v, 0)
+  let out: LexerTokens = LexerTokens {
+    kind: vec_i64_with_capacity(4096),
+    line: vec_i64_with_capacity(4096),
+    col: vec_i64_with_capacity(4096),
+    text: vec_str_with_capacity(4096),
+    pos: pos_v,
+  }
+  return out
+}
+
+pub fn ast_pool_new() -> AstPool {
+  let sec: VecI64 = vec_i64_new()
+  vec_i64_push(sec, 1)
+  vec_i64_push(sec, 0)
+  let stats: VecI64 = vec_i64_new()
+  for i in 0..8 {
+    vec_i64_push(stats, 0)
+  }
+  let out: AstPool = AstPool {
+    e_kind: vec_i64_with_capacity(4096),
+    e_a: vec_i64_with_capacity(4096),
+    e_b: vec_i64_with_capacity(4096),
+    e_c: vec_i64_with_capacity(4096),
+    e_line: vec_i64_with_capacity(4096),
+    e_col: vec_i64_with_capacity(4096),
+    e_s1: vec_str_with_capacity(4096),
+
+    s_kind: vec_i64_with_capacity(2048),
+    s_a: vec_i64_with_capacity(2048),
+    s_b: vec_i64_with_capacity(2048),
+    s_c: vec_i64_with_capacity(2048),
+    s_d: vec_i64_with_capacity(2048),
+    s_e: vec_i64_with_capacity(2048),
+    s_f: vec_i64_with_capacity(2048),
+    s_line: vec_i64_with_capacity(2048),
+    s_col: vec_i64_with_capacity(2048),
+    s_s1: vec_str_with_capacity(2048),
+    s_s2: vec_str_with_capacity(2048),
+
+    d_kind: vec_i64_with_capacity(256),
+    d_a: vec_i64_with_capacity(256),
+    d_b: vec_i64_with_capacity(256),
+    d_c: vec_i64_with_capacity(256),
+    d_d: vec_i64_with_capacity(256),
+    d_e: vec_i64_with_capacity(256),
+    d_line: vec_i64_with_capacity(256),
+    d_col: vec_i64_with_capacity(256),
+    d_s1: vec_str_with_capacity(256),
+    d_s2: vec_str_with_capacity(256),
+    d_s3: vec_str_with_capacity(256),
+    d_file: vec_str_with_capacity(256),
+
+    list_idx: vec_i64_with_capacity(4096),
+    str_a: vec_str_with_capacity(1024),
+    str_b: vec_str_with_capacity(1024),
+
+    seen_files: map_str_i64_new(),
+    seen_decls: map_str_i64_new(),
+    impl_methods: map_str_i64_new(),
+    impl_fn_names: vec_str_new(),
+
+    caps: map_str_i64_new(),
+    sec_flags: sec,
+
+    diag_code: vec_str_new(),
+    diag_msg: vec_str_new(),
+    diag_file: vec_str_new(),
+    diag_line: vec_i64_new(),
+    diag_col: vec_i64_new(),
+    diag_err: vec_i64_new(),
+
+    opt_stats: stats,
+  }
+  return out
+}
+
+pub fn add_expr(
+  p: AstPool, kind: i64, a: i64, b: i64, c: i64, s1: str, line: i64, col: i64
+) -> i64 {
+  let id: i64 = vec_i64_len(p.e_kind)
+  vec_i64_push(p.e_kind, kind)
+  vec_i64_push(p.e_a, a)
+  vec_i64_push(p.e_b, b)
+  vec_i64_push(p.e_c, c)
+  vec_i64_push(p.e_line, line)
+  vec_i64_push(p.e_col, col)
+  vec_str_push(p.e_s1, s1)
+  return id
+}
+
+pub fn add_stmt(
+  p: AstPool, kind: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64,
+  s1: str, s2: str, line: i64, col: i64
+) -> i64 {
+  let id: i64 = vec_i64_len(p.s_kind)
+  vec_i64_push(p.s_kind, kind)
+  vec_i64_push(p.s_a, a)
+  vec_i64_push(p.s_b, b)
+  vec_i64_push(p.s_c, c)
+  vec_i64_push(p.s_d, d)
+  vec_i64_push(p.s_e, e)
+  vec_i64_push(p.s_f, f)
+  vec_i64_push(p.s_line, line)
+  vec_i64_push(p.s_col, col)
+  vec_str_push(p.s_s1, s1)
+  vec_str_push(p.s_s2, s2)
+  return id
+}
+
+pub fn add_decl(
+  p: AstPool, kind: i64, a: i64, b: i64, c: i64, d: i64, e: i64,
+  s1: str, s2: str, s3: str, file: str, line: i64, col: i64
+) -> i64 {
+  let id: i64 = vec_i64_len(p.d_kind)
+  vec_i64_push(p.d_kind, kind)
+  vec_i64_push(p.d_a, a)
+  vec_i64_push(p.d_b, b)
+  vec_i64_push(p.d_c, c)
+  vec_i64_push(p.d_d, d)
+  vec_i64_push(p.d_e, e)
+  vec_i64_push(p.d_line, line)
+  vec_i64_push(p.d_col, col)
+  vec_str_push(p.d_s1, s1)
+  vec_str_push(p.d_s2, s2)
+  vec_str_push(p.d_s3, s3)
+  vec_str_push(p.d_file, file)
+  return id
+}
+
+pub fn commit_idx_list(p: AstPool, tmp: VecI64) -> i64 {
+  let start: i64 = vec_i64_len(p.list_idx)
+  let n: i64 = vec_i64_len(tmp)
+  for i in 0..n {
+    vec_i64_push(p.list_idx, vec_i64_get(tmp, i))
+  }
+  return start
+}
+
+pub fn commit_str_pairs(p: AstPool, names: VecStr, types: VecStr) -> i64 {
+  let start: i64 = vec_str_len(p.str_a)
+  let n: i64 = vec_str_len(names)
+  for i in 0..n {
+    vec_str_push(p.str_a, vec_str_get(names, i))
+    vec_str_push(p.str_b, vec_str_get(types, i))
+  }
+  return start
+}
+
+pub fn add_diag(p: AstPool, code: str, msg: str, file: str, line: i64, col: i64, is_err: i64) -> void {
+  vec_str_push(p.diag_code, code)
+  vec_str_push(p.diag_msg, msg)
+  vec_str_push(p.diag_file, file)
+  vec_i64_push(p.diag_line, line)
+  vec_i64_push(p.diag_col, col)
+  vec_i64_push(p.diag_err, is_err)
+}
+
+pub fn has_errors(p: AstPool) -> bool {
+  let n: i64 = vec_i64_len(p.diag_err)
+  for i in 0..n {
+    if vec_i64_get(p.diag_err, i) != 0 {
+      return true
+    }
+  }
+  return false
+}

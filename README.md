@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-8.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 8.0.0" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-9.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 9.0.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
-  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-248%2F248%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="248/248 TS tests passing" /></a>
+  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-250%2F250%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="250/250 TS tests passing" /></a>
   <a href="./axm-lang/"><img src="https://img.shields.io/badge/Rust%20tests-42%2F42%20passing-FB923C?style=flat-square&amp;labelColor=0F172A" alt="42/42 Rust tests passing" /></a>
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10"><img src="https://img.shields.io/badge/YouTube-Benchmark%20Walkthrough-EF4444?style=flat-square&amp;labelColor=0F172A" alt="YouTube Benchmark Walkthrough" /></a>
 </p>
@@ -17,13 +17,13 @@
   </a>
 </p>
 
-# AXM-LANG (v8.0 OMNI-SOVEREIGN)
+# AXM-LANG (v9.0 SOVEREIGN SELF-HOST)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v8.0 OMNI-SOVEREIGN** achieves a **6/6 clean sweep** over both Pure C (`-O3`) and C++20 (`-O3`) via **proof-driven bounds-check elimination (BCE)**, **constant-length `__builtin_memcmp` specialization**, and **region-block interval analysis** — plus **portable SIMD vectors (`f64x4`, `f32x8`, `i32x8`)**, a **Linux `epoll` / POSIX `poll` non-blocking HTTP/1.1 server (`std/async_net.axm`)**, an **incremental `.axm-cache/` build cache**, a **stdio JSON-RPC 2.0 LSP server (`axm lsp`)**, **SHA-256 package lock/audit (`axm pkg`)**, and **DWARF `-g`/`--debug` `#line` directives**, with **248/248 passing tests**.
+**AXM** (`.axm`) is an open-source, offline-first, **self-hosting, zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v9.0 SOVEREIGN SELF-HOST** introduces **`compiler_axm/`**, a genuine pure-`.axm` compiler that achieves a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `308 KB` standalone native binary with zero Node.js/V8 dependencies, **`1.89 ms` cold start**, **`11.5×–19.1×` faster native compilation** than Stage-0, and **20/20** cookbook + **6/6** `A1`–`A6` stdout parity) while preserving the **6/6 clean sweep** over Pure C and C++20, `Secret<T>` taint tracking, `epoll` async HTTP/1.1, portable SIMD, `axm lsp`, `axm pkg`, and **250/250 passing tests**.
 
 ---
 
@@ -194,14 +194,18 @@ AXM-LANG ships machine-readable entrypoints so AI coding agents write valid, sec
 
 ---
 
-## Architecture & Dual Toolchains
+## Architecture & Toolchains
 
-1. **TypeScript Compiler Workbench & CLI (`src/`)** — **234/234 tests passing**, **E-Graph equality saturation + loop fusion + 32x32 GEMM tiling**, strict **C11 codegen** + **direct LLVM IR (`--target=llvm`)**, VM, reactive Web HTML, GPU WGSL shaders (`@compute`), IEEE 1800-2017 SystemVerilog RTL, and browser IDE.
-2. **Native Zero-Unsafe Rust Toolchain (`axm-lang/`)** — 9-crate Cargo workspace (`unsafe_code = "forbid"`, zero external crates), **42/42 tests passing**, 0 clippy warnings, basic-block SSA IR with E-Graph superoptimizer, pure-Rust FIPS 180-4 SHA-256 / HMAC / HKDF / ChaCha20-Poly1305 AEAD, and native `axm` binary.
+1. **Self-Hosted Native AXM Compiler (`compiler_axm/`, `axmc_stage2`)** — Pure `.axm` lexer, Pratt parser, `Secret<T>` taint analyzer, optimizer, and ISO C11 backend compiled via 3-stage bit-exact bootstrap (`npm run bootstrap`, `308 KB` libc-only binary, `1.89 ms` cold start, **`11.5×–19.1×` faster** compilation than Stage-0).
+2. **TypeScript Compiler Workbench & CLI (`src/`)** — **250/250 tests passing**, **E-Graph equality saturation + loop fusion + 32x32 GEMM tiling**, strict **C11 codegen** + **direct LLVM IR (`--target=llvm`)**, VM, reactive Web HTML, GPU WGSL shaders (`@compute`), IEEE 1800-2017 SystemVerilog RTL, and browser IDE.
+3. **Native Zero-Unsafe Rust Toolchain (`axm-lang/`)** — 9-crate Cargo workspace (`unsafe_code = "forbid"`, zero external crates), **42/42 tests passing**, 0 clippy warnings, basic-block SSA IR with E-Graph superoptimizer, pure-Rust FIPS 180-4 SHA-256 / HMAC / HKDF / ChaCha20-Poly1305 AEAD, and native `axm` binary.
 
 ### Everyday CLI Commands
 
 ```bash
+# Self-hosting 3-stage bootstrap (Stage 0 -> Stage 1 -> Stage 2 == Stage 3 SHA-256)
+npm run bootstrap
+
 # Verify contracts, interval proofs, and zero-trust taint rules
 npm run axm -- check examples/01_futuresafe_app.axm --strict-proofs --format=json
 
@@ -213,7 +217,7 @@ npm run axm -- run examples/01_futuresafe_app.axm --native
 npm run axm -- build examples/01_futuresafe_app.axm --target=web --out=dist/futuresafe.html
 npm run axm -- build examples/06_axm_riscv_cpu.axm --target=sv --out=dist/riscv.sv
 
-# Full test suite (compiler + proofs + security + all 20 cookbook examples)
+# Full test suite (compiler + proofs + security + self-host bootstrap + all 20 cookbook examples)
 npm run axm -- test
 
 # Native Rust workspace

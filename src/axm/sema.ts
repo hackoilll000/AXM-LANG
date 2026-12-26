@@ -33,7 +33,7 @@ const CALL_CAPABILITY_MAP: Array<{ pattern: RegExp; cap: string; label: string }
   { pattern: /\b(std\.sys\.env|env\.get\()/gi, cap: 'env', label: 'Environment variable read' },
   { pattern: /\b(ML_KEM_1024|ML_DSA_87|SLH_DSA|AES_256_GCM|ChaCha20|encrypt\(|decrypt\(|argon2|blake3|std\.crypto)/gi, cap: 'crypto', label: 'Cryptographic primitive' },
   { pattern: /\b(std\.sys\.settings|set_brightness|battery_level)/gi, cap: 'sys.settings', label: 'OS settings control' },
-  { pattern: /\b(std\.sys\.proc|spawn_process\()/gi, cap: 'sys.proc', label: 'Process execution' },
+  { pattern: /\b(std\.sys\.proc|spawn_process\(|sys_exec\(|sys_remove_file\()/gi, cap: 'sys.proc', label: 'Process execution' },
   { pattern: /\b(mmio_read|mmio_write|std\.hw\.gpio|std\.hw\.i2c|std\.hw\.spi|std\.hw\.uart)/gi, cap: 'hw.mmio', label: 'Memory-mapped I/O' },
   { pattern: /\b(std\.audio\.record|mic_capture\()/gi, cap: 'audio', label: 'Microphone/audio access' },
   { pattern: /\b(std\.camera|camera\.capture)/gi, cap: 'camera', label: 'Camera access' },
@@ -915,6 +915,10 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'soa_alloc', 'soa_free',
   'region_alloc_f64', 'region_alloc_f32', 'region_alloc_i64', 'region_alloc_i32', 'region_alloc_u8',
   'fma', 'fmaf', 'select',
+  'vec_str_set',
+  'StrBuf', 'strbuf_new', 'strbuf_with_capacity', 'strbuf_push', 'strbuf_push_char', 'strbuf_push_i64', 'strbuf_clear', 'strbuf_len', 'strbuf_finish', 'strbuf_free',
+  'str_char_at', 'str_substr', 'str_concat', 'str_index_of', 'i64_to_str', 'char_to_str', 'str_to_i64',
+  'sys_argc', 'sys_argv', 'sys_exec', 'sys_eprintln', 'sys_eprint', 'sys_print_raw', 'sys_tmp_path', 'sys_remove_file', 'sys_path_dir', 'sys_path_join', 'sys_time_ms',
 ]);
 
 function findClosestSymbol(target: string, scope: Set<string>, globals: Set<string>): string | null {

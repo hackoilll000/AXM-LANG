@@ -1029,6 +1029,11 @@ export function emitC11WithDiagnostics(
       if (name === 'fmaf') return 'float';
       if (name === 'select' && expr.args[1]) return inferExprCType(expr.args[1], localTypes, closureMap);
       if (name === 'sqrt' || name === 'floor' || name === 'ceil') return 'double';
+      if (name === 'strbuf_new' || name === 'strbuf_with_capacity') return 'AxmStrBuf *';
+      if (name === 'strbuf_len' || name === 'str_char_at' || name === 'str_index_of' || name === 'str_to_i64' || name === 'sys_argc' || name === 'sys_time_ms') return 'int64_t';
+      if (name === 'strbuf_finish' || name === 'str_substr' || name === 'str_concat' || name === 'i64_to_str' || name === 'char_to_str' || name === 'sys_argv' || name === 'sys_tmp_path' || name === 'sys_path_dir' || name === 'sys_path_join') return 'const char *';
+      if (name === 'sys_exec' || name === 'sys_remove_file') return 'int32_t';
+      if (name === 'strbuf_push' || name === 'strbuf_push_char' || name === 'strbuf_push_i64' || name === 'strbuf_clear' || name === 'strbuf_free' || name === 'sys_eprintln' || name === 'sys_eprint' || name === 'sys_print_raw' || name === 'vec_str_set') return 'void';
       if (name === 'abs' || name === 'min' || name === 'max') {
         const arg0 = expr.args[0] ? inferExprCType(expr.args[0], localTypes, closureMap) : 'int64_t';
         return arg0 === 'double' || arg0 === 'float' ? arg0 : 'int64_t';
@@ -1346,9 +1351,38 @@ export function emitC11WithDiagnostics(
           if (fn === 'vec_str_push') return `axm_vec_str_push(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'vec_str_pop') return `axm_vec_str_pop(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'vec_str_get') return `axm_vec_str_get(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (size_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'vec_str_set') return `axm_vec_str_set(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (size_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'vec_str_len') return `axm_vec_str_len(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'vec_str_reserve') return `axm_vec_str_reserve(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (size_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'vec_str_free') return `axm_vec_str_free(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          // StrBuf & string/sys builtins (v9.0 SELF-HOST)
+          if (fn === 'strbuf_new') return 'axm_strbuf_new()';
+          if (fn === 'strbuf_with_capacity') return `axm_strbuf_with_capacity((size_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'strbuf_push') return `axm_strbuf_push(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'strbuf_push_char') return `axm_strbuf_push_char(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'strbuf_push_i64') return `axm_strbuf_push_i64(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'strbuf_clear') return `axm_strbuf_clear(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'strbuf_len') return `axm_strbuf_len(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'strbuf_finish') return `axm_strbuf_finish(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'strbuf_free') return `axm_strbuf_free(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'str_char_at') return `axm_str_char_at(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'str_substr') return `axm_str_substr(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'str_concat') return `axm_str_concat(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'str_index_of') return `axm_str_index_of(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'i64_to_str') return `axm_i64_to_str((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'char_to_str') return `axm_char_to_str((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'str_to_i64') return `axm_str_to_i64(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_argc') return 'axm_sys_argc()';
+          if (fn === 'sys_argv') return `axm_sys_argv((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_exec') return `axm_sys_exec(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_eprintln') return `axm_sys_eprintln(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_eprint') return `axm_sys_eprint(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_print_raw') return `axm_sys_print_raw(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_tmp_path') return `axm_sys_tmp_path(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_remove_file') return `axm_sys_remove_file(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_path_dir') return `axm_sys_path_dir(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_path_join') return `axm_sys_path_join(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_time_ms') return 'axm_sys_time_ms()';
           // Open-addressed FNV-1a HashMap builtins (v5.0)
           if (fn === 'map_str_i64_new') return 'axm_map_str_i64_new()';
           if (fn === 'map_str_i64_set') return `axm_map_str_i64_set(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
@@ -2158,16 +2192,24 @@ export function emitC11WithDiagnostics(
     fnLines.push(...savedFnLines);
   }
 
-  const tailLines: string[] = ['int main(void) {'];
   const appDecl = ast.decls.find((d) => d.kind === 'app');
-  if (appDecl) tailLines.push(`    axm_${appDecl.name.toLowerCase()}_init();`);
   const mainFn = ast.decls.find((d) => d.name === 'main' && d.kind === 'fn');
-  if (mainFn) {
-    tailLines.push('    axm_main();');
-  } else {
-    tailLines.push(`    puts("AXM binary ready: ${ast.file}");`);
+  const bodyPreMain = [...genericLines, ...hoistedClosures, ...fnLines].join('\n');
+  const mainUsesSysArgs = bodyPreMain.includes('axm_sys_argc') || bodyPreMain.includes('axm_sys_argv');
+  const tailLines: string[] = [mainUsesSysArgs ? 'int main(int argc, char **argv) {' : 'int main(void) {'];
+  if (mainUsesSysArgs) {
+    tailLines.push('    g_axm_argc = argc;');
+    tailLines.push('    g_axm_argv = argv;');
   }
-  tailLines.push('    return 0;', '}');
+  if (appDecl) tailLines.push(`    axm_${appDecl.name.toLowerCase()}_init();`);
+  const mainHasRet = Boolean(mainFn && mainFn.returnType && mainFn.returnType !== 'void' && mainFn.returnType !== '()');
+  if (mainFn && mainHasRet) {
+    tailLines.push('    return (int)axm_main();', '}');
+  } else if (mainFn) {
+    tailLines.push('    axm_main();', '    return 0;', '}');
+  } else {
+    tailLines.push(`    puts("AXM binary ready: ${ast.file}");`, '    return 0;', '}');
+  }
 
   // Mark uncalled static helper functions with guarded AXM_UNUSED to keep -Wall -Wextra at 0 warnings
   let needUnused = false;
@@ -2226,9 +2268,15 @@ export function emitC11WithDiagnostics(
   const needAsyncNet = usesAny(['axm_async_http_serve']);
   const needSoa = soaLines.length > 0;
   const needSha256 = uses('axm_sha256_hex') || uses('axm_blake3') || uses('axm_encrypt');
+  const needStrBuf = usesAny(['AxmStrBuf', 'axm_strbuf_']);
+  const needStrHeap = usesAny(['axm_str_substr', 'axm_str_concat', 'axm_i64_to_str', 'axm_char_to_str', 'axm_sys_path_dir', 'axm_sys_path_join', 'axm_sys_tmp_path']);
+  const needSysArgs = usesAny(['axm_sys_argc', 'axm_sys_argv']);
+  const needSysExec = uses('axm_sys_exec');
+  const needSysTime = uses('axm_sys_time_ms');
+  const needSysTmp = uses('axm_sys_tmp_path');
   const needAlloc =
     uses('axm_alloc_f64') || uses('axm_alloc_f32') || uses('axm_alloc_i32') || uses('axm_alloc_u8') || uses('axm_alloc_aligned64') || uses('free(') ||
-    needArena || needBitSet || needChanI64 || needAsyncNet || needSoa || needVecI64 || needVecF64 || needVecStr || needMapStr || needMapI64 || needFs || needNet || needJson;
+    needArena || needBitSet || needChanI64 || needAsyncNet || needSoa || needVecI64 || needVecF64 || needVecStr || needMapStr || needMapI64 || needFs || needNet || needJson || needStrBuf || needStrHeap || needSysExec;
   const needMath = uses('sqrt(') || uses('floor(') || uses('ceil(') || uses('fma(') || uses('fmaf(') || needSimd;
   const needAssume = uses('AXM_ASSUME(') || uses('AXM_UNLIKELY(') || uses('AXM_LIKELY(');
   const needNone = uses('AXM_NONE') || uses('axm_coalesce_i64');
@@ -2236,7 +2284,7 @@ export function emitC11WithDiagnostics(
   const shimLines: string[] = [];
   const needAlignedAlloc =
     uses('axm_alloc_f64') || uses('axm_alloc_f32') || uses('axm_alloc_i32') || uses('axm_alloc_u8') || uses('axm_alloc_aligned64') || needSoa;
-  if (needNet || needAsyncNet || needParThreads || needAlignedAlloc) {
+  if (needNet || needAsyncNet || needParThreads || needAlignedAlloc || needSysTime) {
     headerLines.splice(1, 0, '#if !defined(_POSIX_C_SOURCE)', '#define _POSIX_C_SOURCE 200809L', '#endif');
   }
   if (needAlloc) {
@@ -2253,6 +2301,15 @@ export function emitC11WithDiagnostics(
   }
   if (needParThreads) {
     headerLines.push('#if !defined(_OPENMP) && (defined(__unix__) || defined(__APPLE__))', '#include <unistd.h>', '#include <pthread.h>', '#endif');
+  }
+  if (needSysExec) {
+    headerLines.push('#if defined(__unix__) || defined(__APPLE__)', '#include <sys/wait.h>', '#endif');
+  }
+  if (needSysTmp && !needParThreads) {
+    headerLines.push('#if defined(__unix__) || defined(__APPLE__)', '#include <unistd.h>', '#endif');
+  }
+  if (needSysTime) {
+    headerLines.push('#include <time.h>');
   }
   if (needNet || needAsyncNet) {
     headerLines.push(
@@ -3023,8 +3080,255 @@ export function emitC11WithDiagnostics(
       'static inline void axm_vec_str_push(AxmVecStr *v, const char *x) { if (!v) return; if (v->len == v->cap) axm_vec_str_reserve(v, v->cap ? v->cap * 2 : 16); if (v->len < v->cap) v->data[v->len++] = x ? x : ""; }',
       'static inline const char *axm_vec_str_pop(AxmVecStr *v) { return (v && v->len > 0) ? v->data[--v->len] : ""; }',
       'static inline const char *axm_vec_str_get(const AxmVecStr *v, size_t i) { return (v && i < v->len) ? v->data[i] : ""; }',
+      'static inline void axm_vec_str_set(AxmVecStr *v, size_t i, const char *x) { if (v && i < v->len) v->data[i] = x ? x : ""; }',
       'static inline int64_t axm_vec_str_len(const AxmVecStr *v) { return v ? (int64_t)v->len : 0; }',
       'static inline void axm_vec_str_free(AxmVecStr *v) { if (v) { free((void *)v->data); free(v); } }',
+      ''
+    );
+  }
+  if (needStrBuf) {
+    shimLines.push(
+      '/* Mutable O(1)-amortized String Builder (v9.0 SELF-HOST) */',
+      'typedef struct AxmStrBuf { char *data; size_t len; size_t cap; } AxmStrBuf;',
+      'static inline AxmStrBuf *axm_strbuf_with_capacity(size_t n) {',
+      '    AxmStrBuf *sb = (AxmStrBuf *)malloc(sizeof(AxmStrBuf));',
+      '    if (!sb) return NULL;',
+      '    size_t cap = n > 64 ? n : 64;',
+      '    sb->data = (char *)malloc(cap);',
+      '    if (!sb->data) { free(sb); return NULL; }',
+      '    sb->data[0] = \'\\0\'; sb->len = 0; sb->cap = cap;',
+      '    return sb;',
+      '}',
+      'static inline AxmStrBuf *axm_strbuf_new(void) { return axm_strbuf_with_capacity(256); }',
+      'static inline void axm_strbuf_ensure(AxmStrBuf *sb, size_t extra) {',
+      '    if (!sb) return;',
+      '    size_t need = sb->len + extra + 1;',
+      '    if (need <= sb->cap) return;',
+      '    size_t nc = sb->cap ? sb->cap * 2 : 256;',
+      '    while (nc < need) nc *= 2;',
+      '    char *nd = (char *)realloc(sb->data, nc);',
+      '    if (nd) { sb->data = nd; sb->cap = nc; }',
+      '}',
+      'static inline void axm_strbuf_push(AxmStrBuf *sb, const char *s) {',
+      '    if (!sb || !s) return;',
+      '    size_t sl = strlen(s);',
+      '    if (sl == 0) return;',
+      '    axm_strbuf_ensure(sb, sl);',
+      '    memcpy(sb->data + sb->len, s, sl);',
+      '    sb->len += sl; sb->data[sb->len] = \'\\0\';',
+      '}',
+      'static inline void axm_strbuf_push_char(AxmStrBuf *sb, int64_t ch) {',
+      '    if (!sb) return;',
+      '    axm_strbuf_ensure(sb, 1);',
+      '    sb->data[sb->len++] = (char)(unsigned char)ch;',
+      '    sb->data[sb->len] = \'\\0\';',
+      '}',
+      'static inline void axm_strbuf_push_i64(AxmStrBuf *sb, int64_t v) {',
+      '    char tmp[32];',
+      '    snprintf(tmp, sizeof(tmp), "%lld", (long long)v);',
+      '    axm_strbuf_push(sb, tmp);',
+      '}',
+      'static inline void axm_strbuf_clear(AxmStrBuf *sb) { if (sb) { sb->len = 0; if (sb->data) sb->data[0] = \'\\0\'; } }',
+      'static inline int64_t axm_strbuf_len(const AxmStrBuf *sb) { return sb ? (int64_t)sb->len : 0; }',
+      'static inline const char *axm_strbuf_finish(const AxmStrBuf *sb) {',
+      '    if (!sb || !sb->data) return "";',
+      '    char *out = (char *)malloc(sb->len + 1);',
+      '    if (!out) return "";',
+      '    memcpy(out, sb->data, sb->len);',
+      '    out[sb->len] = \'\\0\';',
+      '    return out;',
+      '}',
+      'static inline void axm_strbuf_free(AxmStrBuf *sb) { if (sb) { free(sb->data); free(sb); } }',
+      ''
+    );
+  }
+  if (uses('axm_str_char_at')) {
+    shimLines.push(
+      'static inline int64_t axm_str_char_at(const char *s, int64_t idx) {',
+      '    if (!s || idx < 0) return -1;',
+      '    size_t l = strlen(s);',
+      '    return (size_t)idx < l ? (int64_t)(unsigned char)s[idx] : -1;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_str_substr')) {
+    shimLines.push(
+      'static inline const char *axm_str_substr(const char *s, int64_t start, int64_t end) {',
+      '    if (!s) return "";',
+      '    size_t l = strlen(s);',
+      '    size_t a = start < 0 ? 0 : ((size_t)start > l ? l : (size_t)start);',
+      '    size_t b = end < 0 ? 0 : ((size_t)end > l ? l : (size_t)end);',
+      '    if (b < a) b = a;',
+      '    size_t n = b - a;',
+      '    char *out = (char *)malloc(n + 1);',
+      '    if (!out) return "";',
+      '    if (n > 0) memcpy(out, s + a, n);',
+      '    out[n] = \'\\0\';',
+      '    return out;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_str_concat')) {
+    shimLines.push(
+      'static inline const char *axm_str_concat(const char *a, const char *b) {',
+      '    const char *sa = a ? a : "";',
+      '    const char *sb = b ? b : "";',
+      '    size_t la = strlen(sa), lb = strlen(sb);',
+      '    char *out = (char *)malloc(la + lb + 1);',
+      '    if (!out) return "";',
+      '    memcpy(out, sa, la);',
+      '    memcpy(out + la, sb, lb);',
+      '    out[la + lb] = \'\\0\';',
+      '    return out;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_str_index_of')) {
+    shimLines.push(
+      'static inline int64_t axm_str_index_of(const char *hay, const char *needle, int64_t from) {',
+      '    if (!hay || !needle) return -1;',
+      '    size_t hl = strlen(hay);',
+      '    if (from < 0) from = 0;',
+      '    if ((size_t)from > hl) return -1;',
+      '    const char *p = strstr(hay + (size_t)from, needle);',
+      '    return p ? (int64_t)(p - hay) : -1;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_i64_to_str')) {
+    shimLines.push(
+      'static inline const char *axm_i64_to_str(int64_t v) {',
+      '    char buf[32];',
+      '    int n = snprintf(buf, sizeof(buf), "%lld", (long long)v);',
+      '    if (n < 0) return "0";',
+      '    char *out = (char *)malloc((size_t)n + 1);',
+      '    if (!out) return "0";',
+      '    memcpy(out, buf, (size_t)n + 1);',
+      '    return out;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_char_to_str')) {
+    shimLines.push(
+      'static inline const char *axm_char_to_str(int64_t ch) {',
+      '    char *out = (char *)malloc(2);',
+      '    if (!out) return "";',
+      '    out[0] = (char)(unsigned char)ch;',
+      '    out[1] = \'\\0\';',
+      '    return out;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_str_to_i64')) {
+    shimLines.push('static inline int64_t axm_str_to_i64(const char *s) { return s ? (int64_t)strtoll(s, NULL, 10) : 0; }', '');
+  }
+  if (needSysArgs) {
+    shimLines.push(
+      'static int g_axm_argc = 0;',
+      'static char **g_axm_argv = NULL;',
+      'static inline int64_t axm_sys_argc(void) { return (int64_t)g_axm_argc; }',
+      'static inline const char *axm_sys_argv(int64_t idx) { return (idx >= 0 && idx < (int64_t)g_axm_argc && g_axm_argv) ? g_axm_argv[idx] : ""; }',
+      ''
+    );
+  }
+  if (needSysExec) {
+    shimLines.push(
+      'static inline int32_t axm_sys_exec(const char *cmd) {',
+      '    if (!cmd) return -1;',
+      '    int rc = system(cmd);',
+      '#if defined(__unix__) || defined(__APPLE__)',
+      '    if (WIFEXITED(rc)) return (int32_t)WEXITSTATUS(rc);',
+      '#endif',
+      '    return (int32_t)rc;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_sys_eprintln')) {
+    shimLines.push('static inline void axm_sys_eprintln(const char *s) { fprintf(stderr, "%s\\n", s ? s : ""); }', '');
+  }
+  if (uses('axm_sys_eprint')) {
+    shimLines.push('static inline void axm_sys_eprint(const char *s) { fputs(s ? s : "", stderr); }', '');
+  }
+  if (uses('axm_sys_print_raw')) {
+    shimLines.push('static inline void axm_sys_print_raw(const char *s) { fputs(s ? s : "", stdout); }', '');
+  }
+  if (uses('axm_sys_remove_file')) {
+    shimLines.push('static inline int32_t axm_sys_remove_file(const char *p) { return p ? (int32_t)remove(p) : -1; }', '');
+  }
+  if (uses('axm_sys_tmp_path')) {
+    shimLines.push(
+      'static inline const char *axm_sys_tmp_path(const char *prefix) {',
+      '    static uint64_t seq = 0;',
+      '    char buf[256];',
+      '#if defined(__unix__) || defined(__APPLE__)',
+      '    snprintf(buf, sizeof(buf), "/tmp/%s_%ld_%llu", prefix ? prefix : "axm", (long)getpid(), (unsigned long long)(seq++));',
+      '#else',
+      '    snprintf(buf, sizeof(buf), "%s_%llu", prefix ? prefix : "axm", (unsigned long long)(seq++));',
+      '#endif',
+      '    size_t n = strlen(buf);',
+      '    char *out = (char *)malloc(n + 1);',
+      '    if (!out) return "/tmp/axm_tmp";',
+      '    memcpy(out, buf, n + 1);',
+      '    return out;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_sys_path_dir')) {
+    shimLines.push(
+      'static inline const char *axm_sys_path_dir(const char *p) {',
+      '    if (!p) return ".";',
+      '    const char *s1 = strrchr(p, \'/\');',
+      '    const char *s2 = strrchr(p, \'\\\\\');',
+      '    const char *slash = s1 && s2 ? (s1 > s2 ? s1 : s2) : (s1 ? s1 : s2);',
+      '    if (!slash) return ".";',
+      '    size_t n = (size_t)(slash - p);',
+      '    if (n == 0) return "/";',
+      '    char *out = (char *)malloc(n + 1);',
+      '    if (!out) return ".";',
+      '    memcpy(out, p, n);',
+      '    out[n] = \'\\0\';',
+      '    return out;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_sys_path_join')) {
+    shimLines.push(
+      'static inline const char *axm_sys_path_join(const char *dir, const char *rel) {',
+      '    if (!rel || !rel[0]) return dir ? dir : ".";',
+      '    if (rel[0] == \'/\' || !dir || !dir[0] || (dir[0] == \'.\' && dir[1] == \'\\0\')) return rel;',
+      '    size_t ld = strlen(dir);',
+      '    size_t lr = strlen(rel);',
+      '    int need_sep = dir[ld - 1] != \'/\' && dir[ld - 1] != \'\\\\\';',
+      '    char *out = (char *)malloc(ld + (size_t)need_sep + lr + 1);',
+      '    if (!out) return rel;',
+      '    memcpy(out, dir, ld);',
+      '    if (need_sep) out[ld] = \'/\';',
+      '    memcpy(out + ld + (size_t)need_sep, rel, lr + 1);',
+      '    return out;',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_sys_time_ms')) {
+    shimLines.push(
+      'static inline int64_t axm_sys_time_ms(void) {',
+      '#if defined(__unix__) || defined(__APPLE__)',
+      '    struct timespec ts;',
+      '    clock_gettime(CLOCK_MONOTONIC, &ts);',
+      '    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);',
+      '#else',
+      '    return (int64_t)((clock() * 1000LL) / CLOCKS_PER_SEC);',
+      '#endif',
+      '}',
       ''
     );
   }
@@ -3720,6 +4024,7 @@ function axmTypeToCWithStructs(t: string, structNames: Set<string>): string {
   if (clean === 'VecI64' || clean === '*VecI64') return 'AxmVecI64 *';
   if (clean === 'VecF64' || clean === '*VecF64') return 'AxmVecF64 *';
   if (clean === 'VecStr' || clean === '*VecStr') return 'AxmVecStr *';
+  if (clean === 'StrBuf' || clean === '*StrBuf') return 'AxmStrBuf *';
   if (clean === 'HashMapStrI64' || clean === '*HashMapStrI64') return 'AxmMapStrI64 *';
   if (clean === 'HashMapI64' || clean === '*HashMapI64') return 'AxmMapI64 *';
   if (clean === 'ResultI64') return 'AxmResultI64';

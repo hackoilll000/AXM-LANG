@@ -1,0 +1,323 @@
+/// AXM-LANG v9.0 Self-Hosted Compiler — Tokenizer / Lexer
+/// O(n) zero-backtracking scanner with full AXM v4–v9 syntax & exact line:col spans.
+
+import "ast"
+
+fn is_alpha(ch: i64) -> bool {
+  if ch >= 65 && ch <= 90 { return true }
+  if ch >= 97 && ch <= 122 { return true }
+  if ch == 95 { return true }
+  return false
+}
+
+fn is_digit(ch: i64) -> bool {
+  return ch >= 48 && ch <= 57
+}
+
+fn is_hex_digit(ch: i64) -> bool {
+  if is_digit(ch) { return true }
+  if ch >= 65 && ch <= 70 { return true }
+  if ch >= 97 && ch <= 102 { return true }
+  return false
+}
+
+fn is_alnum(ch: i64) -> bool {
+  return is_alpha(ch) || is_digit(ch)
+}
+
+fn is_keyword(w: str) -> bool {
+  if str_eq(w, "pub") || str_eq(w, "fn") || str_eq(w, "let") || str_eq(w, "mut") { return true }
+  if str_eq(w, "const") || str_eq(w, "struct") || str_eq(w, "enum") || str_eq(w, "trait") { return true }
+  if str_eq(w, "impl") || str_eq(w, "if") || str_eq(w, "else") || str_eq(w, "while") { return true }
+  if str_eq(w, "for") || str_eq(w, "in") || str_eq(w, "return") || str_eq(w, "break") { return true }
+  if str_eq(w, "continue") || str_eq(w, "import") || str_eq(w, "defer") || str_eq(w, "require") { return true }
+  if str_eq(w, "ensure") || str_eq(w, "comptime") || str_eq(w, "region") || str_eq(w, "uses") { return true }
+  if str_eq(w, "as") || str_eq(w, "match") || str_eq(w, "true") || str_eq(w, "false") { return true }
+  if str_eq(w, "none") || str_eq(w, "None") { return true }
+  return false
+}
+
+fn push_tok(t: LexerTokens, kind: i64, text: str, line: i64, col: i64) -> void {
+  vec_i64_push(t.kind, kind)
+  vec_i64_push(t.line, line)
+  vec_i64_push(t.col, col)
+  vec_str_push(t.text, text)
+}
+
+pub fn tokenize_axm(source: str) -> LexerTokens {
+  let t: LexerTokens = lex_tokens_new()
+  let n: i64 = str_len(source)
+  let sb: StrBuf = strbuf_with_capacity(64)
+  let mut i: i64 = 0
+  let mut line: i64 = 1
+  let mut col: i64 = 1
+
+  while i < n {
+    let ch: i64 = str_char_at(source, i)
+
+    if ch == 32 || ch == 9 || ch == 13 {
+      i = i + 1
+      col = col + 1
+      continue
+    }
+    if ch == 10 {
+      i = i + 1
+      line = line + 1
+      col = 1
+      continue
+    }
+
+    let next: i64 = str_char_at(source, i + 1)
+
+    if ch == 35 && next == 35 {
+      i = i + 2
+      col = col + 2
+      while i < n {
+        let c0: i64 = str_char_at(source, i)
+        let c1: i64 = str_char_at(source, i + 1)
+        if c0 == 35 && c1 == 35 {
+          i = i + 2
+          col = col + 2
+          break
+        }
+        if c0 == 10 {
+          line = line + 1
+          col = 1
+        } else {
+          col = col + 1
+        }
+        i = i + 1
+      }
+      continue
+    }
+
+    if ch == 35 || (ch == 47 && next == 47) {
+      while i < n && str_char_at(source, i) != 10 {
+        i = i + 1
+      }
+      continue
+    }
+
+    if ch == 114 && next == 34 {
+      let s_line: i64 = line
+      let s_col: i64 = col
+      i = i + 2
+      col = col + 2
+      strbuf_clear(sb)
+      while i < n && str_char_at(source, i) != 34 {
+        let c: i64 = str_char_at(source, i)
+        strbuf_push_char(sb, c)
+        if c == 10 {
+          line = line + 1
+          col = 1
+        } else {
+          col = col + 1
+        }
+        i = i + 1
+      }
+      if i < n {
+        i = i + 1
+        col = col + 1
+      }
+      push_tok(t, tk_str(), strbuf_finish(sb), s_line, s_col)
+      continue
+    }
+
+    if ch == 34 {
+      let s_line: i64 = line
+      let s_col: i64 = col
+      i = i + 1
+      col = col + 1
+      strbuf_clear(sb)
+      while i < n && str_char_at(source, i) != 34 {
+        let c: i64 = str_char_at(source, i)
+        if c == 92 && (i + 1) < n {
+          let esc: i64 = str_char_at(source, i + 1)
+          if esc == 110 {
+            strbuf_push_char(sb, 10)
+          } else {
+            if esc == 114 {
+              strbuf_push_char(sb, 13)
+            } else {
+              if esc == 116 {
+                strbuf_push_char(sb, 9)
+              } else {
+                if esc == 48 {
+                  strbuf_push_char(sb, 0)
+                } else {
+                  strbuf_push_char(sb, esc)
+                }
+              }
+            }
+          }
+          i = i + 2
+          col = col + 2
+        } else {
+          strbuf_push_char(sb, c)
+          if c == 10 {
+            line = line + 1
+            col = 1
+          } else {
+            col = col + 1
+          }
+          i = i + 1
+        }
+      }
+      if i < n {
+        i = i + 1
+        col = col + 1
+      }
+      push_tok(t, tk_str(), strbuf_finish(sb), s_line, s_col)
+      continue
+    }
+
+    if is_digit(ch) {
+      let n_line: i64 = line
+      let n_col: i64 = col
+      strbuf_clear(sb)
+      let mut is_float: bool = false
+      if ch == 48 && (next == 120 || next == 88) {
+        strbuf_push(sb, "0x")
+        i = i + 2
+        col = col + 2
+        while i < n && (is_hex_digit(str_char_at(source, i)) || str_char_at(source, i) == 95) {
+          let c: i64 = str_char_at(source, i)
+          if c != 95 {
+            strbuf_push_char(sb, c)
+          }
+          i = i + 1
+          col = col + 1
+        }
+        push_tok(t, tk_int(), strbuf_finish(sb), n_line, n_col)
+        continue
+      }
+      while i < n && (is_digit(str_char_at(source, i)) || str_char_at(source, i) == 95) {
+        let c: i64 = str_char_at(source, i)
+        if c != 95 {
+          strbuf_push_char(sb, c)
+        }
+        i = i + 1
+        col = col + 1
+      }
+      if i < n && str_char_at(source, i) == 46 && is_digit(str_char_at(source, i + 1)) {
+        is_float = true
+        strbuf_push_char(sb, 46)
+        i = i + 1
+        col = col + 1
+        while i < n && (is_digit(str_char_at(source, i)) || str_char_at(source, i) == 95) {
+          let c: i64 = str_char_at(source, i)
+          if c != 95 {
+            strbuf_push_char(sb, c)
+          }
+          i = i + 1
+          col = col + 1
+        }
+      }
+      if i < n && (str_char_at(source, i) == 101 || str_char_at(source, i) == 69) {
+        is_float = true
+        strbuf_push_char(sb, str_char_at(source, i))
+        i = i + 1
+        col = col + 1
+        if i < n && (str_char_at(source, i) == 43 || str_char_at(source, i) == 45) {
+          strbuf_push_char(sb, str_char_at(source, i))
+          i = i + 1
+          col = col + 1
+        }
+        while i < n && is_digit(str_char_at(source, i)) {
+          strbuf_push_char(sb, str_char_at(source, i))
+          i = i + 1
+          col = col + 1
+        }
+      }
+      if is_float {
+        push_tok(t, tk_float(), strbuf_finish(sb), n_line, n_col)
+      } else {
+        push_tok(t, tk_int(), strbuf_finish(sb), n_line, n_col)
+      }
+      continue
+    }
+
+    if ch == 64 && is_alpha(next) {
+      let a_line: i64 = line
+      let a_col: i64 = col
+      i = i + 1
+      col = col + 1
+      strbuf_clear(sb)
+      while i < n && is_alnum(str_char_at(source, i)) {
+        strbuf_push_char(sb, str_char_at(source, i))
+        i = i + 1
+        col = col + 1
+      }
+      push_tok(t, tk_attr(), strbuf_finish(sb), a_line, a_col)
+      continue
+    }
+
+    if is_alpha(ch) {
+      let id_line: i64 = line
+      let id_col: i64 = col
+      strbuf_clear(sb)
+      while i < n && is_alnum(str_char_at(source, i)) {
+        strbuf_push_char(sb, str_char_at(source, i))
+        i = i + 1
+        col = col + 1
+      }
+      let word: str = strbuf_finish(sb)
+      if is_keyword(word) {
+        push_tok(t, tk_kw(), word, id_line, id_col)
+      } else {
+        push_tok(t, tk_ident(), word, id_line, id_col)
+      }
+      continue
+    }
+
+    let c2: i64 = str_char_at(source, i + 2)
+    if ch == 46 && next == 46 && c2 == 61 {
+      push_tok(t, tk_op(), "..=", line, col)
+      i = i + 3
+      col = col + 3
+      continue
+    }
+
+    let two: str = str_substr(source, i, i + 2)
+    if str_eq(two, "..") || str_eq(two, "==") || str_eq(two, "!=") || str_eq(two, "<=") || str_eq(two, ">=") {
+      push_tok(t, tk_op(), two, line, col)
+      i = i + 2
+      col = col + 2
+      continue
+    }
+    if str_eq(two, "&&") || str_eq(two, "||") || str_eq(two, "<<") || str_eq(two, ">>") || str_eq(two, "|>") {
+      push_tok(t, tk_op(), two, line, col)
+      i = i + 2
+      col = col + 2
+      continue
+    }
+    if str_eq(two, "=>") || str_eq(two, "->") || str_eq(two, "+=") || str_eq(two, "-=") || str_eq(two, "*=") {
+      push_tok(t, tk_op(), two, line, col)
+      i = i + 2
+      col = col + 2
+      continue
+    }
+    if str_eq(two, "/=") || str_eq(two, "+%") || str_eq(two, "-%") || str_eq(two, "*%") || str_eq(two, "??") || str_eq(two, "::") {
+      push_tok(t, tk_op(), two, line, col)
+      i = i + 2
+      col = col + 2
+      continue
+    }
+
+    let one: str = char_to_str(ch)
+    if ch == 40 || ch == 41 || ch == 123 || ch == 125 || ch == 91 || ch == 93 || ch == 44 || ch == 58 || ch == 59 || ch == 46 {
+      push_tok(t, tk_punct(), one, line, col)
+      i = i + 1
+      col = col + 1
+      continue
+    }
+
+    push_tok(t, tk_op(), one, line, col)
+    i = i + 1
+    col = col + 1
+  }
+
+  push_tok(t, tk_eof(), "", line, col)
+  strbuf_free(sb)
+  return t
+}

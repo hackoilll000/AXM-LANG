@@ -1,24 +1,22 @@
-# AXM-LANG v8.0 OMNI-SOVEREIGN — LLM Quick Index
-> Zero-trust systems & hardware language: Proof-driven BCE, portable SIMD (`f64x4`/`f32x8`/`i32x8`), Linux `epoll` HTTP/1.1, E-Graph FMA/CSE/LICM, loop fusion, 32x32 tiling, SoA, BitSet, ChanI64, `@compute`, C11/LLVM IR/Web/WGSL/SV. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
+# AXM-LANG v9.0 SOVEREIGN SELF-HOST — LLM Quick Index
+> Self-hosting zero-trust systems & hardware language (`axmc` written in pure `.axm`, bit-exact 3-stage bootstrap, zero Node/JS deps). Proof-driven BCE, portable SIMD (`f64x4`/`f32x8`/`i32x8`), Linux `epoll` HTTP/1.1, E-Graph FMA/CSE/LICM, loop fusion, 32x32 tiling, SoA, BitSet, ChanI64, `@compute`, C11/LLVM IR/Web/WGSL/SV. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
 
 ## Single Source of Truth (Read First)
-- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified v8.0 syntax, builtins, matrix, Top 15 AI Mistakes.
+- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified v9.0 syntax, builtins, matrix, Top 15 AI Mistakes.
 - [Formal EBNF Grammar](docs/axm_grammar.ebnf) · [Agent Rules](AGENTS.md) · [Remediation Guide](docs/AXM_SKILL.md)
 
-## v8.0 OMNI-SOVEREIGN Primitives
-- BCE & SIMD: unchecked `str_slice_sub`, const-len `memcmp`, folded `str_slice_len`, `f64x4`/`f32x8`/`i32x8`
-- Async & DS: `async_http_serve_n` (`epoll`/`poll`, `uses net`), `BitSet`, `ChanI64`, `soa_alloc<T>(n)`, `region {}`
-- Opt & Ergonomics: auto `restrict`/`noalias`, `fma`/`@llvm.fmuladd`, `@compute`/`@fast_math`, `impl`, postfix `?`
+## v9.0 Self-Hosted Compiler & Runtime
+- Self-hosted compiler (`compiler_axm/`): `axmc check|build|run|version`, 308 KB standalone C11 binary, bit-exact `stage2.c == stage3.c`
+- OS & strings: `std/sys.axm` (`sys.proc` gated), `StrBuf`, `str_char_at`, `str_substr`, `str_concat`, `str_index_of`, `i64_to_str`
+- Optimizer & DS: BCE, `f64x4`/`f32x8`/`i32x8`, `async_http_serve_n`, `BitSet`, `ChanI64`, `soa_alloc<T>(n)`, `region {}`, `impl`, `?`
 
 ## Standard Library (`std/`)
-- `core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `async_net` (`net` gated)
-- `fs` (`fs.read`/`fs.write` gated), `net` (`net` gated), `json` (`json_get_str`/`i64`/`has_key`)
+- `core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `async_net` (`net`), `fs`, `net`, `json`, `sys` (`sys.proc`)
 
 ## Examples & Benchmarks
-- [20-Example Cookbook](examples/cookbook/README.md) · [Benchmarks](docs/BENCHMARKS.md) (`6/6` sweep vs C & C++20)
+- [20-Example Cookbook](examples/cookbook/README.md) · [Benchmarks](docs/BENCHMARKS.md) (`6/6` sweep vs C & C++20; 11.5–19.1x faster compile via `axmc`)
 
 ## Fast CLI Loop
-- Check: `npm run axm -- check <f.axm> --format=json`
+- Check: `npm run axm -- check <f.axm> --format=json` (or `./build/axmc_stage2 check <f.axm>`)
 - Build: `npm run axm -- build <f.axm> --target=native|llvm|c11|web|wgsl|sv --release [-g] [--no-cache] --out=<out>`
-- Ecosystem: `axm lsp` (JSON-RPC 2.0) · `axm pkg init|add|verify` (SHA-256 `axm.lock`) · `npm run axm -- test` (248/248)
-
+- Bootstrap & Test: `npm run bootstrap` (3-stage SHA-256 verification) · `npm run axm -- test` · `axm lsp` · `axm pkg`

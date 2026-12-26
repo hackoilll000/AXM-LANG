@@ -2,7 +2,7 @@
   "name": "axm-lang",
   "description": "Offline-first, zero-trust systems programming language and multi-target compiler (C11, Web, WGSL, SystemVerilog) with compile-time Secret<T> taint analysis, formal interval proofs, and AI-native llms.txt specification.",
   "private": true,
-  "version": "8.0.0",
+  "version": "9.0.0",
   "author": "AYUSH MONDAL (YT: TRB FIREOPS)",
   "license": "Apache-2.0",
   "homepage": "https://github.com/hackoilll000/AXM-LANG#readme",
@@ -42,7 +42,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "axm": "tsx src/cli/axm.ts"
+    "axm": "tsx src/cli/axm.ts",
+    "bootstrap": "bash scripts/bootstrap.sh"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

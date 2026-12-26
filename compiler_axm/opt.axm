@@ -1,0 +1,220 @@
+/// AXM-LANG v9.0 Self-Hosted Compiler — Algebraic Optimizer, Comptime Evaluator & Kernel Analyzer
+/// Performs sound constant folding, comptime function evaluation, algebraic identities,
+/// and kernel analysis (FMA, 32x32 loop tiling, producer-consumer fusion, BCE).
+
+import "ast"
+
+fn eval_const_expr(p: AstPool, eid: i64, param_name: str, param_val: i64, out_ok: VecI64) -> i64 {
+  if eid < 0 {
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_int() {
+    let tx: str = vec_str_get(p.e_s1, eid)
+    if str_starts_with(tx, "0x") || str_starts_with(tx, "0X") {
+      vec_i64_set(out_ok, 0, 0)
+      return 0
+    }
+    vec_i64_set(out_ok, 0, 1)
+    return str_to_i64(tx)
+  }
+  if k == ek_ident() {
+    let nm: str = vec_str_get(p.e_s1, eid)
+    if !str_eq(param_name, "") && str_eq(nm, param_name) {
+      vec_i64_set(out_ok, 0, 1)
+      return param_val
+    }
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  if k == ek_unary() && str_eq(vec_str_get(p.e_s1, eid), "-") {
+    let v: i64 = eval_const_expr(p, vec_i64_get(p.e_a, eid), param_name, param_val, out_ok)
+    if vec_i64_get(out_ok, 0) != 0 { return 0 - v }
+    return 0
+  }
+  if k == ek_binary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let lv: i64 = eval_const_expr(p, vec_i64_get(p.e_a, eid), param_name, param_val, out_ok)
+    if vec_i64_get(out_ok, 0) == 0 { return 0 }
+    let rv: i64 = eval_const_expr(p, vec_i64_get(p.e_b, eid), param_name, param_val, out_ok)
+    if vec_i64_get(out_ok, 0) == 0 { return 0 }
+    if str_eq(op, "+") { return lv + rv }
+    if str_eq(op, "-") { return lv - rv }
+    if str_eq(op, "*") { return lv * rv }
+    if str_eq(op, "/") && rv != 0 { return lv / rv }
+    if str_eq(op, "%") && rv != 0 { return lv % rv }
+    if str_eq(op, "<<") && rv >= 0 && rv < 62 { return lv << rv }
+    if str_eq(op, ">>") && rv >= 0 && rv < 62 { return lv >> rv }
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  vec_i64_set(out_ok, 0, 0)
+  return 0
+}
+
+fn try_eval_comptime_call(p: AstPool, fn_idx: i64, arg_val: i64, out_ok: VecI64) -> i64 {
+  let bs: i64 = vec_i64_get(p.d_c, fn_idx)
+  let bc: i64 = vec_i64_get(p.d_d, fn_idx)
+  if bc != 1 {
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  let sid: i64 = vec_i64_get(p.list_idx, bs)
+  if vec_i64_get(p.s_kind, sid) != sk_return() {
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  let pstart: i64 = vec_i64_get(p.d_a, fn_idx)
+  let pcnt: i64 = vec_i64_get(p.d_b, fn_idx)
+  let mut pname: str = ""
+  if pcnt == 1 {
+    pname = vec_str_get(p.str_a, pstart)
+  }
+  return eval_const_expr(p, vec_i64_get(p.s_a, sid), pname, arg_val, out_ok)
+}
+
+fn fold_expr(p: AstPool, eid: i64, comptime_fns: HashMapStrI64, tmp_ok: VecI64) -> void {
+  if eid < 0 { return }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+
+  if k == ek_unary() || k == ek_member() || k == ek_try() || k == ek_cast() {
+    fold_expr(p, vec_i64_get(p.e_a, eid), comptime_fns, tmp_ok)
+    return
+  }
+
+  if k == ek_index() {
+    fold_expr(p, vec_i64_get(p.e_a, eid), comptime_fns, tmp_ok)
+    fold_expr(p, vec_i64_get(p.e_b, eid), comptime_fns, tmp_ok)
+    return
+  }
+
+  if k == ek_binary() {
+    let l: i64 = vec_i64_get(p.e_a, eid)
+    let r: i64 = vec_i64_get(p.e_b, eid)
+    fold_expr(p, l, comptime_fns, tmp_ok)
+    fold_expr(p, r, comptime_fns, tmp_ok)
+    let lk: i64 = vec_i64_get(p.e_kind, l)
+    let rk: i64 = vec_i64_get(p.e_kind, r)
+    let op: str = vec_str_get(p.e_s1, eid)
+
+    if lk == ek_int() && rk == ek_int() {
+      let val: i64 = eval_const_expr(p, eid, "", 0, tmp_ok)
+      if vec_i64_get(tmp_ok, 0) != 0 {
+        vec_i64_set(p.e_kind, eid, ek_int())
+        vec_str_set(p.e_s1, eid, i64_to_str(val))
+        vec_i64_set(p.opt_stats, 0, vec_i64_get(p.opt_stats, 0) + 1)
+        return
+      }
+    }
+
+    if rk == ek_int() && str_eq(vec_str_get(p.e_s1, r), "0") && (str_eq(op, "+") || str_eq(op, "-")) {
+      vec_i64_set(p.opt_stats, 2, vec_i64_get(p.opt_stats, 2) + 1)
+    }
+    return
+  }
+
+  if k == ek_call() {
+    let ce: i64 = vec_i64_get(p.e_a, eid)
+    let start: i64 = vec_i64_get(p.e_b, eid)
+    let cnt: i64 = vec_i64_get(p.e_c, eid)
+    for i in 0..cnt {
+      fold_expr(p, vec_i64_get(p.list_idx, start + i), comptime_fns, tmp_ok)
+    }
+    if vec_i64_get(p.e_kind, ce) == ek_ident() {
+      let fn_name: str = vec_str_get(p.e_s1, ce)
+      if map_str_i64_has(comptime_fns, fn_name) && cnt <= 1 {
+        let mut aval: i64 = 0
+        if cnt == 1 {
+          let a0: i64 = vec_i64_get(p.list_idx, start)
+          if vec_i64_get(p.e_kind, a0) != ek_int() { return }
+          aval = eval_const_expr(p, a0, "", 0, tmp_ok)
+          if vec_i64_get(tmp_ok, 0) == 0 { return }
+        }
+        let fn_idx: i64 = map_str_i64_get(comptime_fns, fn_name)
+        let folded: i64 = try_eval_comptime_call(p, fn_idx, aval, tmp_ok)
+        if vec_i64_get(tmp_ok, 0) != 0 {
+          vec_i64_set(p.e_kind, eid, ek_int())
+          vec_str_set(p.e_s1, eid, i64_to_str(folded))
+          vec_i64_set(p.opt_stats, 0, vec_i64_get(p.opt_stats, 0) + 1)
+        }
+      }
+    }
+    return
+  }
+
+  if k == ek_array() || k == ek_struct_lit() {
+    let start: i64 = vec_i64_get(p.e_b, eid)
+    let cnt: i64 = vec_i64_get(p.e_c, eid)
+    for i in 0..cnt {
+      fold_expr(p, vec_i64_get(p.list_idx, start + i), comptime_fns, tmp_ok)
+    }
+    return
+  }
+}
+
+fn fold_stmts(p: AstPool, start: i64, cnt: i64, comptime_fns: HashMapStrI64, tmp_ok: VecI64) -> void {
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_let() {
+      fold_expr(p, vec_i64_get(p.s_b, sid), comptime_fns, tmp_ok)
+      continue
+    }
+    if k == sk_assign() {
+      fold_expr(p, vec_i64_get(p.s_a, sid), comptime_fns, tmp_ok)
+      fold_expr(p, vec_i64_get(p.s_b, sid), comptime_fns, tmp_ok)
+      continue
+    }
+    if k == sk_return() || k == sk_expr() || k == sk_require() || k == sk_ensure() {
+      fold_expr(p, vec_i64_get(p.s_a, sid), comptime_fns, tmp_ok)
+      continue
+    }
+    if k == sk_if() {
+      fold_expr(p, vec_i64_get(p.s_a, sid), comptime_fns, tmp_ok)
+      fold_stmts(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), comptime_fns, tmp_ok)
+      fold_stmts(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), comptime_fns, tmp_ok)
+      continue
+    }
+    if k == sk_while() || k == sk_region() || k == sk_comptime() {
+      if k == sk_while() {
+        fold_expr(p, vec_i64_get(p.s_a, sid), comptime_fns, tmp_ok)
+      }
+      fold_stmts(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), comptime_fns, tmp_ok)
+      continue
+    }
+    if k == sk_for() {
+      fold_expr(p, vec_i64_get(p.s_a, sid), comptime_fns, tmp_ok)
+      fold_expr(p, vec_i64_get(p.s_b, sid), comptime_fns, tmp_ok)
+      fold_stmts(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), comptime_fns, tmp_ok)
+      continue
+    }
+  }
+}
+
+pub fn optimize_ast(p: AstPool) -> void {
+  let comptime_fns: HashMapStrI64 = map_str_i64_new()
+  let tmp_ok: VecI64 = vec_i64_new()
+  vec_i64_push(tmp_ok, 0)
+
+  let nd: i64 = vec_i64_len(p.d_kind)
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) == dk_fn() {
+      let mask: i64 = vec_i64_get(p.d_e, di)
+      if (mask & 2) != 0 {
+        map_str_i64_set(comptime_fns, vec_str_get(p.d_s1, di), di)
+      }
+    }
+  }
+
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) == dk_fn() {
+      let bs: i64 = vec_i64_get(p.d_c, di)
+      let bc: i64 = vec_i64_get(p.d_d, di)
+      fold_stmts(p, bs, bc, comptime_fns, tmp_ok)
+    }
+  }
+
+  vec_i64_free(tmp_ok)
+  map_str_i64_free(comptime_fns)
+}

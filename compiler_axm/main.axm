@@ -1,0 +1,273 @@
+/// AXM-LANG v9.0 Self-Hosted Native Compiler CLI (`axmc`)
+/// Zero Node.js / zero V8 / pure C11+libc standalone binary compiled from AXM source.
+
+import "ast"
+import "lexer"
+import "parser"
+import "sema"
+import "opt"
+import "codegen_c11"
+
+fn print_usage() -> void {
+  io.print("axmc 9.0.0 — Self-Hosted AXM-LANG Native Compiler (AYUSH MONDAL / Apache-2.0)")
+  io.print("Usage:")
+  io.print("  axmc version")
+  io.print("  axmc check <file.axm> [--toml=<path>] [--format=json]")
+  io.print("  axmc build <file.axm> [--release] [--debug] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>]")
+  io.print("  axmc run <file.axm> [--release] [--debug] [--toml=<path>]")
+}
+
+fn stem_no_ext(p: str) -> str {
+  let n: i64 = str_len(p)
+  if str_ends_with(p, ".axm") && n > 4 {
+    return str_substr(p, 0, n - 4)
+  }
+  return str_concat(p, ".out")
+}
+
+fn print_diagnostics(p: AstPool, as_json: i64) -> void {
+  let n: i64 = vec_i64_len(p.diag_err)
+  if as_json != 0 {
+    let sb: StrBuf = strbuf_new()
+    strbuf_push(sb, "{\"ok\":")
+    if has_errors(p) { strbuf_push(sb, "false") } else { strbuf_push(sb, "true") }
+    strbuf_push(sb, ",\"diagnostics\":[")
+    for i in 0..n {
+      if i > 0 { strbuf_push(sb, ",") }
+      strbuf_push(sb, "{\"code\":\"")
+      strbuf_push(sb, vec_str_get(p.diag_code, i))
+      strbuf_push(sb, "\",\"severity\":\"")
+      if vec_i64_get(p.diag_err, i) != 0 { strbuf_push(sb, "error") } else { strbuf_push(sb, "warning") }
+      strbuf_push(sb, "\",\"file\":\"")
+      strbuf_push(sb, vec_str_get(p.diag_file, i))
+      strbuf_push(sb, "\",\"line\":")
+      strbuf_push_i64(sb, vec_i64_get(p.diag_line, i))
+      strbuf_push(sb, ",\"col\":")
+      strbuf_push_i64(sb, vec_i64_get(p.diag_col, i))
+      strbuf_push(sb, ",\"message\":\"")
+      strbuf_push(sb, vec_str_get(p.diag_msg, i))
+      strbuf_push(sb, "\"}")
+    }
+    strbuf_push(sb, "]}\n")
+    sys_print_raw(strbuf_finish(sb))
+    strbuf_free(sb)
+    return
+  }
+
+  for i in 0..n {
+    let sev: str = "WARN"
+    if vec_i64_get(p.diag_err, i) != 0 { sev = "ERROR" }
+    let line_sb: StrBuf = strbuf_new()
+    strbuf_push(line_sb, sev)
+    strbuf_push(line_sb, "[")
+    strbuf_push(line_sb, vec_str_get(p.diag_code, i))
+    strbuf_push(line_sb, "] ")
+    strbuf_push(line_sb, vec_str_get(p.diag_file, i))
+    strbuf_push(line_sb, ":")
+    strbuf_push_i64(line_sb, vec_i64_get(p.diag_line, i))
+    strbuf_push(line_sb, ":")
+    strbuf_push_i64(line_sb, vec_i64_get(p.diag_col, i))
+    strbuf_push(line_sb, ": ")
+    strbuf_push(line_sb, vec_str_get(p.diag_msg, i))
+    sys_eprintln(strbuf_finish(line_sb))
+    strbuf_free(line_sb)
+  }
+}
+
+fn compile_c_to_bin(c_path: str, bin_path: str, c_code: str, release: i64, debug_mode: i64, fast_math: i64) -> i64 {
+  let cmd: StrBuf = strbuf_with_capacity(256)
+  strbuf_push(cmd, "gcc -std=c11")
+  if debug_mode != 0 {
+    strbuf_push(cmd, " -g -O2")
+  } else {
+    if release != 0 {
+      strbuf_push(cmd, " -O3 -march=native -funroll-loops")
+    } else {
+      strbuf_push(cmd, " -O2")
+    }
+  }
+  if fast_math != 0 {
+    strbuf_push(cmd, " -ffast-math")
+  }
+  if str_index_of(c_code, "#pragma omp", 0) >= 0 {
+    strbuf_push(cmd, " -fopenmp")
+  }
+  strbuf_push(cmd, " -Wall -Wextra \"")
+  strbuf_push(cmd, c_path)
+  strbuf_push(cmd, "\" -o \"")
+  strbuf_push(cmd, bin_path)
+  strbuf_push(cmd, "\"")
+  if str_index_of(c_code, "#include <math.h>", 0) >= 0 {
+    strbuf_push(cmd, " -lm")
+  }
+  let rc: i64 = sys_exec(strbuf_finish(cmd))
+  strbuf_free(cmd)
+  return rc
+}
+
+pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
+  let argc: i64 = sys_argc()
+  if argc < 2 {
+    print_usage()
+    return 0
+  }
+
+  let cmd: str = sys_argv(1)
+  if str_eq(cmd, "version") || str_eq(cmd, "--version") || str_eq(cmd, "-V") {
+    io.print("axmc 9.0.0 (self-hosted native)")
+    return 0
+  }
+  if str_eq(cmd, "--help") || str_eq(cmd, "-h") || str_eq(cmd, "help") {
+    print_usage()
+    return 0
+  }
+
+  let mut input_file: str = ""
+  let mut out_bin: str = ""
+  let mut emit_c_path: str = ""
+  let mut toml_path: str = ""
+  let mut release: i64 = 0
+  let mut debug_mode: i64 = 0
+  let mut fast_math: i64 = 0
+  let mut as_json: i64 = 0
+
+  let mut ai: i64 = 2
+  while ai < argc {
+    let a: str = sys_argv(ai)
+    if str_eq(a, "--release") {
+      release = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--debug") || str_eq(a, "-g") {
+      debug_mode = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--fast-math") {
+      fast_math = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--format=json") {
+      as_json = 1
+      ai = ai + 1
+      continue
+    }
+    if str_starts_with(a, "--out=") {
+      out_bin = str_substr(a, 6, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--out") && (ai + 1) < argc {
+      out_bin = sys_argv(ai + 1)
+      ai = ai + 2
+      continue
+    }
+    if str_starts_with(a, "--emit-c=") {
+      emit_c_path = str_substr(a, 9, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--emit-c") && (ai + 1) < argc {
+      emit_c_path = sys_argv(ai + 1)
+      ai = ai + 2
+      continue
+    }
+    if str_starts_with(a, "--toml=") {
+      toml_path = str_substr(a, 7, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--toml") && (ai + 1) < argc {
+      toml_path = sys_argv(ai + 1)
+      ai = ai + 2
+      continue
+    }
+    if !str_starts_with(a, "-") && str_eq(input_file, "") {
+      input_file = a
+    }
+    ai = ai + 1
+  }
+
+  if str_eq(input_file, "") {
+    sys_eprintln("error: missing <file.axm> input path.")
+    return 2
+  }
+
+  let t0: i64 = sys_time_ms()
+  let pool: AstPool = ast_pool_new()
+  load_manifest_toml(pool, input_file, toml_path)
+  parse_file_recursive(pool, input_file, 1, sys_path_dir(input_file))
+  analyze_semantics(pool)
+  optimize_ast(pool)
+
+  if has_errors(pool) {
+    print_diagnostics(pool, as_json)
+    return 1
+  }
+
+  if str_eq(cmd, "check") {
+    if as_json != 0 {
+      print_diagnostics(pool, 1)
+    } else {
+      let dt: i64 = sys_time_ms() - t0
+      io.print("OK ({input_file}) checked in {dt} ms")
+    }
+    return 0
+  }
+
+  if !str_eq(cmd, "build") && !str_eq(cmd, "run") {
+    sys_eprintln(str_concat("error: unknown command: ", cmd))
+    return 2
+  }
+
+  let c_code: str = emit_c11(pool, debug_mode)
+  let mut keep_c: bool = true
+  if str_eq(emit_c_path, "") {
+    emit_c_path = str_concat(sys_tmp_path("axmc"), ".c")
+    keep_c = false
+  }
+  fs_write_file(emit_c_path, c_code)
+
+  if str_eq(cmd, "build") {
+    let mut bin_target: str = out_bin
+    if str_eq(bin_target, "") {
+      bin_target = stem_no_ext(input_file)
+    }
+    let cc_rc: i64 = compile_c_to_bin(emit_c_path, bin_target, c_code, release, debug_mode, fast_math)
+    if !keep_c {
+      sys_remove_file(emit_c_path)
+    }
+    if cc_rc != 0 {
+      sys_eprintln("error: C11 backend compilation failed.")
+      return 1
+    }
+    if as_json != 0 {
+      let ms: i64 = sys_time_ms() - t0
+      let jsb: StrBuf = strbuf_new()
+      strbuf_push(jsb, "{\"ok\":true,\"out\":\"")
+      strbuf_push(jsb, bin_target)
+      strbuf_push(jsb, "\",\"ms\":")
+      strbuf_push_i64(jsb, ms)
+      strbuf_push(jsb, "}\n")
+      sys_print_raw(strbuf_finish(jsb))
+      strbuf_free(jsb)
+    }
+    return 0
+  }
+
+  let tmp_bin: str = sys_tmp_path("axmc_run")
+  let cc_rc: i64 = compile_c_to_bin(emit_c_path, tmp_bin, c_code, release, debug_mode, fast_math)
+  if !keep_c {
+    sys_remove_file(emit_c_path)
+  }
+  if cc_rc != 0 {
+    sys_eprintln("error: C11 backend compilation failed.")
+    return 1
+  }
+  let run_rc: i64 = sys_exec(tmp_bin)
+  sys_remove_file(tmp_bin)
+  if run_rc != 0 { return 1 }
+  return 0
+}

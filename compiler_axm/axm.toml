@@ -1,0 +1,28 @@
+[package]
+name = "axmc"
+version = "9.0.0"
+edition = "2026"
+entry = "compiler_axm/main.axm"
+license = "Apache-2.0"
+
+[build]
+target = "native"
+mode = "release"
+superopt = true
+deterministic = true
+
+[capabilities]
+crypto = true
+fs.read = ["*"]
+fs.write = ["*"]
+sys.proc = true
+net = false
+gpu = false
+ffi = false
+
+[security]
+taint_tracking = true
+lock_ram = false
+pqc_suite = "ML-KEM-1024"
+allow_unsafe = false
+forbid_telemetry = true
