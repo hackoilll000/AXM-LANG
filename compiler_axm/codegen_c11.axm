@@ -172,7 +172,7 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "soa_alloc") && !str_eq(targ, "") { return str_concat("AxmSoA_", targ) }
   if str_eq(cname, "strbuf_push") || str_eq(cname, "strbuf_push_char") || str_eq(cname, "strbuf_push_i64") || str_eq(cname, "strbuf_clear") || str_eq(cname, "strbuf_free") { return "void" }
   if str_eq(cname, "vec_i64_push") || str_eq(cname, "vec_i64_set") || str_eq(cname, "vec_i64_free") || str_eq(cname, "vec_str_push") || str_eq(cname, "vec_str_set") || str_eq(cname, "vec_str_free") { return "void" }
-  if str_eq(cname, "map_str_i64_set") || str_eq(cname, "map_str_i64_free") || str_eq(cname, "sys_eprintln") || str_eq(cname, "sys_eprint") || str_eq(cname, "sys_print_raw") || str_eq(cname, "io.print") { return "void" }
+  if str_eq(cname, "map_str_i64_set") || str_eq(cname, "map_str_i64_free") || str_eq(cname, "sys_eprintln") || str_eq(cname, "sys_eprint") || str_eq(cname, "sys_print_raw") || str_eq(cname, "io.print") || str_eq(cname, "println") || str_eq(cname, "print") { return "void" }
   return ""
 }
 
@@ -347,7 +347,7 @@ fn is_builtin_fn_name(nm: str) -> bool {
   if str_eq(nm, "free_buf") || str_eq(nm, "soa_alloc") || str_eq(nm, "soa_free") { return true }
   if str_eq(nm, "len") || str_eq(nm, "i64_to_str") || str_eq(nm, "char_to_str") || str_eq(nm, "ct_eq") { return true }
   if str_eq(nm, "sha256") || str_eq(nm, "blake3") || str_eq(nm, "sha3") || str_eq(nm, "encrypt") || str_eq(nm, "seal") || str_eq(nm, "redact") || str_eq(nm, "hash") || str_eq(nm, "mask") { return true }
-  if str_eq(nm, "sqrt") || str_eq(nm, "floor") || str_eq(nm, "ceil") || str_eq(nm, "fma") || str_eq(nm, "fmaf") || str_eq(nm, "abs") || str_eq(nm, "min") || str_eq(nm, "max") { return true }
+  if str_eq(nm, "sqrt") || str_eq(nm, "floor") || str_eq(nm, "ceil") || str_eq(nm, "fma") || str_eq(nm, "fmaf") || str_eq(nm, "abs") || str_eq(nm, "min") || str_eq(nm, "max") || str_eq(nm, "println") || str_eq(nm, "print") { return true }
   return false
 }
 
@@ -1218,6 +1218,31 @@ fn emit_stmts(
             continue
           }
         }
+        if vec_i64_get(p.e_kind, ce) == ek_ident() {
+          let cnm: str = vec_str_get(p.e_s1, ce)
+          if str_eq(cnm, "println") || str_eq(cnm, "print") {
+            let ac: i64 = vec_i64_get(p.e_c, ex)
+            if ac > 0 {
+              let arg0: i64 = vec_i64_get(p.list_idx, vec_i64_get(p.e_b, ex))
+              let is_interp_str: bool = vec_i64_get(p.e_kind, arg0) == ek_str() && vec_i64_get(p.e_a, arg0) != 0
+              let aty: str = infer_type(ctx, arg0, locals, local_c)
+              if str_eq(cnm, "println") && !is_interp_str && !str_eq(aty, "axm_bool") {
+                let pre_p: StrBuf = strbuf_new()
+                let arg_s: str = render_expr(ctx, arg0, locals, local_c, pre_p, depth, cur_ret, reg_id)
+                strbuf_push(out, strbuf_finish(pre_p))
+                strbuf_free(pre_p)
+                push_indent(out, depth)
+                strbuf_push(out, "axm_println(")
+                strbuf_push(out, arg_s)
+                strbuf_push(out, ");\n")
+              } else {
+                emit_print(ctx, arg0, locals, local_c, out, depth, cur_ret, reg_id)
+              }
+            }
+            i = i + 1
+            continue
+          }
+        }
       }
       let pre: StrBuf = strbuf_new()
       let rs: str = render_expr(ctx, ex, locals, local_c, pre, depth, cur_ret, reg_id)
@@ -1537,6 +1562,13 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   }
   if str_index_of(body, "axm_sys_exec", 0) >= 0 {
     strbuf_push(hdr, "static inline int32_t axm_sys_exec(const char *cmd) {\n    if (!cmd) return -1;\n    int rc = system(cmd);\n#if defined(__unix__) || defined(__APPLE__)\n    if (WIFEXITED(rc)) return (int32_t)WEXITSTATUS(rc);\n#endif\n    return (int32_t)rc;\n}\n")
+  }
+  if str_index_of(body, "axm_println", 0) >= 0 {
+    strbuf_push(hdr, "static inline void axm_println_str(const char *s) { puts(s ? s : \"\"); }\n")
+    strbuf_push(hdr, "static inline void axm_println_i64(int64_t v) { printf(\"%lld\\n\", (long long)v); }\n")
+    strbuf_push(hdr, "static inline void axm_println_u64(uint64_t v) { printf(\"%llu\\n\", (unsigned long long)v); }\n")
+    strbuf_push(hdr, "static inline void axm_println_f64(double v) { printf(\"%g\\n\", v); }\n")
+    strbuf_push(hdr, "#define axm_println(x) _Generic((x), const char *: axm_println_str, char *: axm_println_str, float: axm_println_f64, double: axm_println_f64, uint64_t: axm_println_u64, default: axm_println_i64)(x)\n")
   }
   if str_index_of(body, "axm_sys_eprintln", 0) >= 0 {
     strbuf_push(hdr, "static inline void axm_sys_eprintln(const char *s) { fprintf(stderr, \"%s\\n\", s ? s : \"\"); }\n")
