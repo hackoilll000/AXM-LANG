@@ -436,6 +436,79 @@ pub fn main() -> i32 {
       fsNetToml,
       'ok=true ex=true sz=9 body=AXM-V5-OK'
     );
+    // 7. v6.0 APEX Native Execution & CLI Verification
+    runNativeProg(
+      'v6_loop_fusion_native',
+      `@fast
+fn fused_sum(tmp: [i64], n: i32) -> i64 {
+  require n > 0
+  let mut s: i64 = 0
+  for i in 0..n {
+    tmp[i] = i * 3
+  }
+  for i in 0..n {
+    s = s + tmp[i]
+  }
+  return s
+}
+pub fn main() -> i32 {
+  let arr: [i64; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  let res: i64 = fused_sum(arr, 10)
+  io.print("fused={res}")
+  return 0
+}`,
+      toml,
+      'fused=135'
+    );
+
+    runNativeProg(
+      'v6_soa_region_strslice_comptime_native',
+      `struct Particle { x: f64, y: f64 }
+comptime fn cube(n: i64) -> i64 {
+  return n * n * n
+}
+pub fn main() -> i32 {
+  let p = soa_alloc<Particle>(8)
+  for i in 0..8 {
+    p.x[i] = i * 2.0
+    p.y[i] = i * 3.0
+  }
+  let mut reg_sum: f64 = 0.0
+  region {
+    let scratch = region_alloc_f64(8)
+    for i in 0..8 {
+      scratch[i] = p.x[i] + p.y[i]
+      reg_sum = reg_sum + scratch[i]
+    }
+  }
+  let s = str_slice("AXM-APEX-V6")
+  let sub = str_slice_sub(s, 4, 8)
+  let eq: bool = str_slice_eq(sub, str_slice("APEX"))
+  let c: i64 = cube(5)
+  soa_free(p)
+  io.print("sum={reg_sum} eq={eq} c={c}")
+  return 0
+}`,
+      toml,
+      'sum=140 eq=true c=125'
+    );
+
+    runCase('v6.0 CLI', 'axm build --target=llvm emits valid .ll IR and axm check --json emits file/col/why/suggested_patch', () => {
+      const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
+      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const llSrc = path.join(tmpDir, 'llvm_demo.axm');
+      const llOut = path.join(tmpDir, 'llvm_demo.ll');
+      fs.writeFileSync(llSrc, '@fast\nfn add_vec(a: [f64], b: [f64], n: i32) -> f64 {\n  let mut s: f64 = 0.0\n  for i in 0..n { s = s + a[i] + b[i] }\n  return s\n}\n', 'utf8');
+      const res = spawnSync(tsxBin, [cliPath, 'build', llSrc, '--target=llvm', '--fast-math', `--out=${llOut}`], { encoding: 'utf8' });
+      assert(res.status === 0, `llvm build failed: ${res.stderr}`);
+      const ll = fs.readFileSync(llOut, 'utf8');
+      assert(ll.includes('noalias align 64') && ll.includes('llvm.loop.vectorize.enable'), 'expected LLVM IR vectorization metadata');
+
+      const bad = compileAxm('fn f(s: Secret<str>) -> i32 {\n  io.print(s)\n  return 0\n}', toml, 'ai6.axm');
+      const j = JSON.parse(formatCheckJson('ai6.axm', bad.success, bad.diagnostics));
+      const d = j.diagnostics.find((x: { code: string }) => x.code === 'AXM-SEC-201');
+      assert(Boolean(d && d.file === 'ai6.axm' && d.col >= 1 && d.why && d.suggested_patch), `unexpected v6 JSON schema: ${JSON.stringify(d)}`);
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

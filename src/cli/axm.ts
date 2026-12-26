@@ -21,7 +21,7 @@ import { runAllAxmTests } from '../axm/tests';
 import { runEcosystemChecks } from './ecosystem_checks';
 
 type OutputFormat = 'human' | 'json';
-type BuildTarget = 'c11' | 'native' | 'web' | 'sv' | 'wgsl';
+type BuildTarget = 'c11' | 'llvm' | 'native' | 'web' | 'sv' | 'wgsl';
 
 function detectCCompiler(preferred?: string): string | null {
   const candidates =
@@ -187,13 +187,13 @@ function serializeDiagnostics(diags: Diagnostic[]) {
 function printUsage(): void {
   process.stdout.write(
     [
-      'AXM v5.0 Toolchain (axm)',
+      'AXM v6.0 APEX Toolchain (axm)',
       '',
       'Usage:',
       '  axm new <project_name>',
       '  axm check <file.axm> [--json] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
       '  axm run <file.axm> [--native] [--cc=auto|clang|gcc] [--strict-proofs] [--toml=axm.toml] [--format=json|human]',
-      '  axm build <file.axm> --target=c11|native|web|sv|wgsl [--release] [--cc=auto|clang|gcc] [--arch=native] [--portable] [--fast-math] [--pgo] [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
+      '  axm build <file.axm> --target=c11|llvm|native|web|sv|wgsl [--release] [--cc=auto|clang|gcc] [--arch=native] [--portable] [--fast-math] [--pgo|--auto-pgo] [--strict-proofs] [--out=<file>] [--toml=axm.toml] [--format=json|human]',
       '  axm fmt <file.axm> [--check] [--write] [--format=json|human]',
       '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
       '  axm bench [--format=json|human]',
@@ -215,7 +215,7 @@ function main(): void {
         JSON.stringify(
           {
             ok: true,
-            version: '5.0.0',
+            version: '6.0.0',
             commands: ['new', 'check', 'run', 'build', 'fmt', 'sim', 'bench', 'repl', 'dev', 'test'],
           },
           null,
@@ -436,15 +436,17 @@ axm fmt main.axm --check
         const file = readSourceFile(args.positionals[0]);
         const toml = loadToml(file.resolved, args.flags.toml);
         const rawTarget = typeof args.flags.target === 'string' ? args.flags.target.toLowerCase() : 'c11';
-        if (!['c11', 'native', 'web', 'sv', 'wgsl'].includes(rawTarget)) {
-          emitError(format, `Unsupported build target '${rawTarget}'. Expected one of: c11, native, web, sv, wgsl.`);
+        if (!['c11', 'llvm', 'native', 'web', 'sv', 'wgsl'].includes(rawTarget)) {
+          emitError(format, `Unsupported build target '${rawTarget}'. Expected one of: c11, llvm, native, web, sv, wgsl.`);
         }
         const target = rawTarget as BuildTarget;
         const release = Boolean(args.flags.release);
+        const fastMath = Boolean(args.flags['fast-math']);
         const out = compileAxm(file.source, toml.content, file.display, {
           fileExists: makeFileExistsChecker(file.resolved),
           readFile: makeFileReader(file.resolved),
           strictProofs: Boolean(args.flags['strict-proofs']),
+          fastMath,
         });
 
         if (target === 'native') {
@@ -480,8 +482,7 @@ axm fmt main.axm --check
           }
           const portable = Boolean(args.flags.portable);
           const arch = typeof args.flags.arch === 'string' ? args.flags.arch : 'native';
-          const fastMath = Boolean(args.flags['fast-math']);
-          const usePgo = Boolean(args.flags.pgo);
+          const usePgo = Boolean(args.flags.pgo || args.flags['auto-pgo']);
           const stem = path.basename(file.resolved, path.extname(file.resolved));
           const outPath = typeof args.flags.out === 'string' ? path.resolve(args.flags.out) : path.resolve(stem);
           const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axm-native-'));
@@ -563,12 +564,14 @@ axm fmt main.axm --check
 
         const artifactMap: Record<Exclude<BuildTarget, 'native'>, string> = {
           c11: out.c11,
+          llvm: out.llvmIr,
           web: out.webHtml,
           sv: out.sv,
           wgsl: out.wgsl,
         };
         const extMap: Record<Exclude<BuildTarget, 'native'>, string> = {
           c11: '.c',
+          llvm: '.ll',
           web: '.html',
           sv: '.sv',
           wgsl: '.wgsl',

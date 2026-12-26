@@ -1,26 +1,22 @@
-# AXM-LANG v5.0 — LLM Quick Index
-> Zero-trust systems & hardware language compiling to C11/native (64B Arena, @parallel OpenMP/pthread, generics), VM, Web, WGSL, SystemVerilog RTL. Creator: AYUSH MONDAL (YT: TRB FIREOPS). Apache-2.0.
+# AXM-LANG v6.0 APEX — LLM Quick Index
+> Zero-trust systems & hardware language: E-Graph superopt, loop fusion, 32x32 GEMM tiling, SoA, region arenas, comptime, `@compute`, C11/LLVM IR/Web/WGSL/SV. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
 
 ## Single Source of Truth (Read First)
-- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified syntax, types, builtins, matrix, Top 15 AI Mistakes.
-- [Formal EBNF Grammar](docs/axm_grammar.ebnf): Matches `src/axm/lexer.ts` and `src/axm/parser.ts`.
-- [Agent Workflow](AGENTS.md): Contract-first rules & verification gates.
-- [Remediation Guide](docs/AXM_SKILL.md): Diagnostic codes & fixes.
+- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified v6.0 syntax, builtins, matrix, Top 15 AI Mistakes.
+- [Formal EBNF Grammar](docs/axm_grammar.ebnf) · [Agent Rules](AGENTS.md) · [Remediation Guide](docs/AXM_SKILL.md)
+
+## v6.0 APEX Primitives
+- Memory: `soa_alloc<T>(n)` / `soa_free(p)`, `region { region_alloc_* }`, `StrSlice` (`str_slice*`)
+- Compute: `@compute for`, `comptime fn` / `comptime { }`, E-Graph fusion & 32x32 GEMM tiling
 
 ## Standard Library (`std/`)
-- `core.axm`, `math.axm`, `str.axm`, `anim.axm`, `buf.axm` (64B-aligned)
-- `arena.axm`: 64B bump-pointer `Arena` (`arena_new`, `arena_alloc_*`, `arena_reset`, `arena_free`)
-- `vec.axm`: `VecI64`, `VecF64`, `VecStr` (`new`, `with_capacity`, `push`, `pop`, `get`, `set`, `len`, `free`)
-- `map.axm`: FNV-1a `HashMapStrI64`, SplitMix64 `HashMapI64` (`new`, `set`, `get`, `has`, `len`, `free`)
-- `fs.axm`: `fs.read_file`, `fs.write_file`, `fs.exists`, `fs.file_size` (`fs.read`/`fs.write` gated)
-- `net.axm`: `net.tcp_listen/accept/connect/send/recv/tcp_close/http_get` (`net` gated)
-- `json.axm`: `json_get_str`, `json_get_i64`, `json_has_key`
+- `core`, `math`, `str`, `anim`, `buf`, `arena`, `vec` (`VecI64`/`F64`/`Str`), `map` (`HashMap*`)
+- `fs` (`fs.read`/`fs.write` gated), `net` (`net` gated), `json` (`json_get_str`/`i64`/`has_key`)
 
 ## Examples & Benchmarks
-- [20-Example Cookbook](examples/cookbook/README.md) · [Benchmarks](docs/BENCHMARKS.md) (`npx tsx benchmarks/hardcore_bench.ts`)
+- [20-Example Cookbook](examples/cookbook/README.md) · [Benchmarks](docs/BENCHMARKS.md) (`npx tsx benchmarks/apex_bench.ts`)
 
 ## Fast CLI Loop
-- Check: `npm run axm -- check <f.axm> --json` (`--strict-proofs`)
-- Run: `npm run axm -- run <f.axm> [--native] [--cc=auto|clang|gcc]`
-- Build: `npm run axm -- build <f.axm> --target=native --release [--portable] [--fast-math] [--pgo] --out=<bin>`
-- Test: `npm run axm -- test` (224/224 passing)
+- Check: `npm run axm -- check <f.axm> --format=json` (emits `file`, `col`, `why`, `suggested_patch`)
+- Build: `npm run axm -- build <f.axm> --target=native|llvm|c11|web|wgsl|sv --release [--auto-pgo] [--fast-math] --out=<out>`
+- Test: `npm run axm -- test` (234/234 passing)

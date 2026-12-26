@@ -58,7 +58,7 @@ export type Expr =
   | { kind: 'struct_lit'; typeName: string; fields: Array<{ name: string; value: Expr }>; span: Span }
   | { kind: 'closure'; params: Array<{ name: string; typeText?: string }>; body: Expr; span: Span }
   | { kind: 'match'; subject: Expr; arms: Array<{ pattern: Expr | null; value: Expr; span: Span }>; span: Span }
-  | { kind: 'call'; callee: Expr; args: Expr[]; span: Span }
+  | { kind: 'call'; callee: Expr; args: Expr[]; typeArgs?: string[]; span: Span }
   | { kind: 'unary'; op: string; operand: Expr; span: Span }
   | { kind: 'binary'; op: string; left: Expr; right: Expr; span: Span }
   | { kind: 'raw'; text: string; span: Span };
@@ -68,7 +68,9 @@ export type Stmt =
   | { kind: 'assign'; target: string; op: string; value: Expr; span: Span }
   | { kind: 'if'; cond: Expr; thenBody: Stmt[]; elseBody: Stmt[]; span: Span }
   | { kind: 'while'; cond: Expr; body: Stmt[]; span: Span }
-  | { kind: 'for'; iterVar: string; iterable: Expr; body: Stmt[]; isParallel: boolean; span: Span }
+  | { kind: 'for'; iterVar: string; iterable: Expr; body: Stmt[]; isParallel: boolean; isCompute?: boolean; span: Span }
+  | { kind: 'region'; body: Stmt[]; span: Span }
+  | { kind: 'comptime'; body: Stmt[]; span: Span }
   | { kind: 'defer'; body: Stmt; span: Span }
   | { kind: 'break'; span: Span }
   | { kind: 'continue'; span: Span }
@@ -126,6 +128,7 @@ export interface AstDecl {
   name: string;
   isPub: boolean;
   isAsync?: boolean;
+  isComptime?: boolean;
   attrs: Attribute[];
   signature: string;
   bodyText: string;
@@ -315,6 +318,11 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
       isAsync = true;
       advance();
     }
+    let isComptime = false;
+    if (peek().lexeme === 'comptime' && peek(1).lexeme === 'fn') {
+      isComptime = true;
+      advance();
+    }
 
     const tok = peek();
     if (isEof()) break;
@@ -495,8 +503,9 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
         name: nameTok.lexeme,
         isPub,
         isAsync,
+        isComptime: isComptime || undefined,
         attrs: allAttrs,
-        signature: `${isAsync ? 'async ' : ''}fn ${nameTok.lexeme}(${params.map((p) => `${p.name}: ${p.typeText}`).join(', ')}) -> ${returnType}`,
+        signature: `${isComptime ? 'comptime ' : ''}${isAsync ? 'async ' : ''}fn ${nameTok.lexeme}(${params.map((p) => `${p.name}: ${p.typeText}`).join(', ')}) -> ${returnType}`,
         bodyText,
         bodyTokens,
         span: makeSpan(file, tok.span.line, tok.span.column, tok.span.offset, endSpan.offset + endSpan.length - tok.span.offset),
@@ -671,7 +680,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
 }
 
 const TOP_LEVEL_STARTERS = new Set([
-  'app', 'site', 'fn', 'async', 'actor', 'chan', 'struct', 'enum', 'trait', 'type', 'const',
+  'app', 'site', 'fn', 'async', 'comptime', 'actor', 'chan', 'struct', 'enum', 'trait', 'type', 'const',
   'import', 'extern', 'view', 'style', 'theme', 'i18n', 'route',
   'server', 'api', 'query', 'game', 'component', 'system', 'chip', 'circuit', 'pub',
 ]);
@@ -702,7 +711,7 @@ function collectContractsFromStmts(
     } else if (s.kind === 'if') {
       collectContractsFromStmts(s.thenBody, out);
       collectContractsFromStmts(s.elseBody, out);
-    } else if (s.kind === 'while' || s.kind === 'for') {
+    } else if (s.kind === 'while' || s.kind === 'for' || s.kind === 'region' || s.kind === 'comptime') {
       collectContractsFromStmts(s.body, out);
     }
   }
@@ -975,12 +984,32 @@ function parseStmtList(
       continue;
     }
 
-    // Handle `@parallel for x in iter { ... }` / `for x in iter { ... }` / `par_for x in iter { ... }`
+    // Handle `region { ... }` lexical arena scope
+    if (tok.lexeme === 'region' && peek(1)?.lexeme === '{') {
+      const startTok = advance()!;
+      const blk = parseBraceSubTokens();
+      const body = blk ? parseStmtList(blk.inner, source, file, diagnostics) : [];
+      stmts.push({ kind: 'region', body, span: startTok.span });
+      continue;
+    }
+
+    // Handle `comptime { ... }` compile-time execution block
+    if (tok.lexeme === 'comptime' && peek(1)?.lexeme === '{') {
+      const startTok = advance()!;
+      const blk = parseBraceSubTokens();
+      const body = blk ? parseStmtList(blk.inner, source, file, diagnostics) : [];
+      stmts.push({ kind: 'comptime', body, span: startTok.span });
+      continue;
+    }
+
+    // Handle `@parallel for` / `@compute for` / `for` / `par_for`
     let attrParallel = false;
-    if (tok.lexeme === '@' && peek(1)?.lexeme === 'parallel' && peek(2)?.lexeme === 'for') {
+    let attrCompute = false;
+    if (tok.lexeme === '@' && (peek(1)?.lexeme === 'parallel' || peek(1)?.lexeme === 'compute') && peek(2)?.lexeme === 'for') {
       advance(); // @
-      advance(); // parallel
+      const attrTok = advance()!;
       attrParallel = true;
+      attrCompute = attrTok.lexeme === 'compute';
     }
     const loopTok = peek();
     if (loopTok && (loopTok.lexeme === 'for' || loopTok.lexeme === 'par_for')) {
@@ -995,7 +1024,7 @@ function parseStmtList(
         : { kind: 'raw', text: '', span: startTok.span };
       const blk = parseBraceSubTokens();
       const body = blk ? parseStmtList(blk.inner, source, file, diagnostics) : [];
-      stmts.push({ kind: 'for', iterVar, iterable, body, isParallel, span: startTok.span });
+      stmts.push({ kind: 'for', iterVar, iterable, body, isParallel, isCompute: attrCompute || undefined, span: startTok.span });
       continue;
     }
 
@@ -1287,6 +1316,62 @@ function parseExprFromTokens(
           : { kind: 'number' as const, value: 0, raw: '0', span: tok.span };
         expr = { kind: 'index', object: expr, index, span: expr.span };
         continue;
+      }
+      // Generic type-argument call: `soa_alloc<Body>(n)` / `foo<i64>(x)`
+      if (tok.lexeme === '<' && expr.kind === 'ident') {
+        let look = pos + 1;
+        const typeArgs: string[] = [];
+        let ok = true;
+        let cur = '';
+        while (look < tokens.length && tokens[look].lexeme !== '>') {
+          const lt = tokens[look];
+          if (lt.lexeme === ',') {
+            if (cur) typeArgs.push(cur);
+            cur = '';
+          } else if (lt.kind === 'IDENT' || lt.kind === 'BIT_TYPE' || lt.kind === 'KEYWORD') {
+            cur += lt.lexeme;
+          } else {
+            ok = false;
+            break;
+          }
+          look++;
+        }
+        if (ok && look < tokens.length && tokens[look].lexeme === '>' && tokens[look + 1]?.lexeme === '(') {
+          if (cur) typeArgs.push(cur);
+          if (typeArgs.length > 0) {
+            pos = look + 1; // position at '('
+            const open = advance()!;
+            const args: Expr[] = [];
+            while (pos < tokens.length && peek()!.lexeme !== ')') {
+              const argStart = pos;
+              let depth = 0;
+              while (pos < tokens.length) {
+                const c = peek()!;
+                if (depth === 0 && (c.lexeme === ',' || c.lexeme === ')')) break;
+                if (c.lexeme === '(' || c.lexeme === '[' || c.lexeme === '{') depth++;
+                else if (c.lexeme === ')' || c.lexeme === ']' || c.lexeme === '}') depth = Math.max(0, depth - 1);
+                advance();
+              }
+              const argSlice = tokens.slice(argStart, pos);
+              if (argSlice.length > 0) {
+                args.push(parseExprFromTokens(argSlice, source, file, diagnostics));
+              }
+              if (peek()?.lexeme === ',') advance();
+            }
+            if (peek()?.lexeme === ')') {
+              advance();
+            } else {
+              diagnostics.push({
+                code: 'AXM-PAR-004',
+                severity: 'error',
+                span: open.span,
+                message: 'Unclosed "(" in generic function call arguments.',
+              });
+            }
+            expr = { kind: 'call', callee: expr, args, typeArgs, span: expr.span };
+            continue;
+          }
+        }
       }
       if (tok.lexeme === '(') {
         const open = advance()!;

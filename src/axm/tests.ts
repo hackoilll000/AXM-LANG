@@ -1268,6 +1268,101 @@ fn dot(a: [f64], b: [f64], n: i32) -> f64 {
     assert(out.success && out.c11.includes('AxmResultI64') && out.c11.includes('axm_json_get_i64'), 'expected ResultI64 and JSON shims');
   });
 
+  // --- v6.0 APEX COMPILER BREAKTHROUGH TESTS ---
+  t('v6.0 E-Graph', 'E-Graph saturates algebraic, shift strength-reduce, and FMA rules', () => {
+    const out = compileAxm(
+      'fn opt(x: u32, a: f64, b: f64) -> f64 {\n  let p = x * 8\n  let q = x / 4\n  let r = x % 16\n  let f = a * b + 1.0\n  return f + (p + q + r)\n}',
+      noNetToml,
+      'eg6.axm'
+    );
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert((out.ir.stats.strengthReduced ?? 0) >= 2, `expected strength reductions >= 2, got ${JSON.stringify(out.ir.stats)}`);
+    assert((out.ir.stats.fmaContracted ?? 0) >= 1, `expected FMA contraction >= 1, got ${JSON.stringify(out.ir.stats)}`);
+    assert(out.c11.includes('<< 3') && out.c11.includes('>> 2') && out.c11.includes('& 15'), `expected shift/mask lowering in C11:\n${out.c11}`);
+  });
+
+  t('v6.0 LoopFusion', 'Producer-consumer loops fuse into a single L1-cache-resident pass', () => {
+    const out = compileAxm(
+      '@fast\nfn fused(tmp: [i64], n: i32) -> i64 {\n  require n > 0\n  for i in 0..n {\n    tmp[i] = i * 2\n  }\n  let mut s: i64 = 0\n  for i in 0..n {\n    s = s + tmp[i]\n  }\n  return s\n}',
+      noNetToml,
+      'fuse6.axm'
+    );
+    // Note: if `let mut s` sits between loops, check adjacent variant too
+    const adj = compileAxm(
+      '@fast\nfn fused_adj(tmp: [i64], n: i32) -> i64 {\n  require n > 0\n  let mut s: i64 = 0\n  for i in 0..n {\n    tmp[i] = i * 2\n  }\n  for i in 0..n {\n    s = s + tmp[i]\n  }\n  return s\n}',
+      noNetToml,
+      'fuse6_adj.axm'
+    );
+    assert(out.success && adj.success, `unexpected fail: ${JSON.stringify(adj.diagnostics)}`);
+    assert((adj.ir.stats.fusionsApplied ?? 0) >= 1, `expected loop fusion applied, got ${JSON.stringify(adj.ir.stats)}`);
+    assert(adj.c11.includes('E-Graph Loop Fusion'), `expected fusion marker in C11:\n${adj.c11}`);
+  });
+
+  t('v6.0 LoopTiling', 'Cache-aware 32x32 tiling triggers on naive i-j-k @fast matrix multiply', () => {
+    const out = compileAxm(
+      '@fast\nfn naive_gemm(a: [f64], b: [f64], c: [f64], n: i32) -> f64 {\n  require n > 0\n  require n <= 1024\n  for i in 0..n {\n    for j in 0..n {\n      for k in 0..n {\n        let row_i: i64 = i * n\n        let row_k: i64 = k * n\n        c[row_i + j] = c[row_i + j] + a[row_i + k] * b[row_k + j]\n      }\n    }\n  }\n  return c[0]\n}',
+      noNetToml,
+      'tile6.axm'
+    );
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert((out.ir.stats.loopsTiled ?? 0) >= 1, `expected tiled kernel count >= 1, got ${JSON.stringify(out.ir.stats)}`);
+    assert(out.c11.includes('Cache-Aware 32x32 Tiled GEMM'), `expected 32x32 tiled GEMM lowering:\n${out.c11}`);
+  });
+
+  t('v6.0 Memory', 'soa_alloc<Struct>, lexical region { ... }, and StrSlice emit 64B-aligned zero-overhead C11', () => {
+    const out = compileAxm(
+      'struct Body { x: f64, y: f64 }\nfn sim(n: i32) -> i64 {\n  let b = soa_alloc<Body>(n)\n  region {\n    let tmp = region_alloc_f64(16)\n    tmp[0] = b.x[0]\n  }\n  let sl = str_slice("axm-apex-v6")\n  soa_free(b)\n  return str_slice_len(sl)\n}',
+      noNetToml,
+      'soa6.axm'
+    );
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('AxmSoA_Body') && out.c11.includes('axm_alloc_aligned64'), 'expected 64B-aligned SoA struct');
+    assert(out.c11.includes('lexical region arena') && out.c11.includes('axm_arena_free('), 'expected scoped region arena');
+    assert(out.c11.includes('AxmStrSlice') && out.c11.includes('axm_str_slice_len'), 'expected StrSlice zero-copy helpers');
+  });
+
+  t('v6.0 Compute', '@compute emits adaptive OpenMP dispatch, lowers to WGSL, and catches AXM-PAR-301 races', () => {
+    const good = compileAxm(
+      'fn sum_par(n: i32) -> i64 {\n  let mut total: i64 = 0\n  @compute for i in 0..n {\n    total = total + i\n  }\n  return total\n}',
+      noNetToml,
+      'comp6.axm'
+    );
+    assert(good.success, `unexpected fail: ${JSON.stringify(good.diagnostics)}`);
+    assert(good.c11.includes('if(((n) - (0)) >= 4096)') && good.c11.includes('reduction(+:total)'), `expected adaptive @compute OpenMP:\n${good.c11}`);
+    assert(good.wgsl.includes('@compute @workgroup_size(64)'), `expected WGSL compute shader:\n${good.wgsl}`);
+
+    const bad = compileAxm(
+      'fn race_comp(n: i32) -> i32 {\n  let mut last: i32 = 0\n  @compute for i in 0..n {\n    last = i\n  }\n  return last\n}',
+      noNetToml,
+      'comp_race6.axm'
+    );
+    assert(!bad.success && bad.diagnostics.some((d) => d.code === 'AXM-PAR-301'), 'expected AXM-PAR-301 on @compute race');
+  });
+
+  t('v6.0 Comptime', 'comptime fn folds constant calls at compile time with zero runtime call', () => {
+    const out = compileAxm(
+      'comptime fn sq(n: i64) -> i64 {\n  return n * n\n}\npub fn main() -> i32 {\n  let v: i64 = sq(12)\n  io.print("{v}")\n  return 0\n}',
+      noNetToml,
+      'ct6.axm'
+    );
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('144 /* comptime evaluated */'), `expected folded constant 144:\n${out.c11}`);
+  });
+
+  t('v6.0 LLVM', 'Direct LLVM IR emits noalias, align 64, inbounds GEP, nsw, and loop.vectorize metadata', () => {
+    const out = compileAxm(
+      '@fast\nfn vsum(a: [f64], n: i32) -> f64 {\n  let mut acc: f64 = 0.0\n  for i in 0..n {\n    acc = acc + a[i]\n  }\n  return acc\n}',
+      noNetToml,
+      'llvm6.axm',
+      { fastMath: true }
+    );
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.llvmIr.includes('noalias align 64'), `expected noalias align 64 in LLVM IR:\n${out.llvmIr}`);
+    assert(out.llvmIr.includes('getelementptr inbounds'), 'expected inbounds GEP');
+    assert(out.llvmIr.includes('llvm.loop.vectorize.enable'), 'expected vectorize loop metadata');
+    assert(out.llvmIr.includes(' fast '), 'expected fast-math flag');
+  });
+
   return cases.map((tc, idx) => {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {

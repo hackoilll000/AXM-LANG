@@ -17,11 +17,13 @@ import {
   emitWgsl,
   runAxmVm,
 } from './codegen';
+import { emitLlvmIr } from './llvm_codegen';
 
 export interface CompileOptions {
   fileExists?: (path: string) => boolean;
   readFile?: (path: string) => string | null;
   strictProofs?: boolean;
+  fastMath?: boolean;
 }
 
 export interface CompileOutput {
@@ -33,6 +35,7 @@ export interface CompileOutput {
   ir: IrResult;
   vm: VmRunResult;
   c11: string;
+  llvmIr: string;
   wgsl: string;
   sv: string;
   webHtml: string;
@@ -120,6 +123,10 @@ export function compileAxm(
   const success = !allDiagnostics.some((d) => d.severity === 'error');
   const vm = runAxmVm(resolvedAst);
   const c11 = c11Res.code;
+  const llvmIr = emitLlvmIr(resolvedAst, ir, {
+    fastMath: options.fastMath,
+    proofObligations: sema.proofObligations,
+  });
   const wgsl = emitWgsl(resolvedAst);
   const sv = emitSystemVerilog(resolvedAst);
   const webHtml = emitWebBundleHtml(resolvedAst);
@@ -136,6 +143,7 @@ export function compileAxm(
     ir,
     vm,
     c11,
+    llvmIr,
     wgsl,
     sv,
     webHtml,

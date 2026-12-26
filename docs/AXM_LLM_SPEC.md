@@ -1,8 +1,8 @@
-# AXM-LANG v5.0 — LLM Specification (Single-File Reference)
+# AXM-LANG v6.0 APEX — LLM Specification (Single-File Reference)
 
 **Creator:** AYUSH MONDAL (`YT: TRB FIREOPS`) · **License:** Apache-2.0 · **Grammar:** [`docs/axm_grammar.ebnf`](./axm_grammar.ebnf)
 
-Write valid, warning-free AXM v5.0 on the **first try**. Every rule below matches the live compiler (`src/axm/`).
+Write valid, warning-free AXM v6.0 on the **first try**. Every rule below matches the live compiler (`src/axm/`).
 
 ---
 
@@ -112,7 +112,10 @@ fn guarded(x: i32) -> i32 {
 - **Collections (v5.0):** `vec_i64/f64/str_{new,with_capacity,push,pop,get,set,len,reserve,free}`, `map_str_i64_*` (FNV-1a), `map_i64_*` (SplitMix64)
 - **Native I/O & JSON (v5.0):** `fs.exists/file_size/read_file/write_file` (`fs.read`/`fs.write` gated), `net.tcp_listen/accept/connect/send/recv/tcp_close/http_get` (`net` gated), `json_get_str/get_i64/has_key`
 - **Zero-Overhead Result (v5.0):** `ResultI64`/`ResultF64`/`ResultStr` (`result_ok_*`, `result_err_*`, `result_is_ok_*`, `result_unwrap_*`)
-- **Parallelism & Safety (v5.0):** `@parallel for i in 0..n` / `par_for` (OpenMP `+`/`min`/`max` reductions + pthread fallback); `AXM-SEC-204` forbids shared `Secret<T>` writes; `AXM-PAR-301` forbids non-reduction outer scalar races.
+- **Parallelism & Safety (v5.0–v6.0):** `@parallel` / `@compute for i in 0..n` (cost-adaptive OpenMP with `if((hi-lo) >= 4096)` + WGSL compute shader lowering); `AXM-SEC-204` forbids shared `Secret<T>` writes; `AXM-PAR-301` forbids non-reduction outer scalar races.
+- **v6.0 APEX Memory & Zero-Copy:** `soa_alloc<Struct>(n)` / `soa_free(p)` (64B-aligned contiguous SoA arrays), `region { let a = region_alloc_f64/f32/i64/i32/u8(n) }` (auto-growing O(1) bump-pointer arena freed on scope exit), `StrSlice` (`str_slice`, `str_slice_sub`, `str_slice_len`, `str_slice_eq`).
+- **v6.0 APEX Compile-Time & SuperOpt:** `comptime fn` and `comptime { ... }` evaluate at compile time into `.rodata`/folded constants; E-Graph equality saturation (`fma`, power-of-2 strength reduction, CSE), automatic producer-consumer loop fusion, and `32x32` cache-aware GEMM tiling (`ijk`/`ikj` -> `ii-kk-jj-i-k-j`).
+- **v6.0 LLVM IR & AI Diagnostics:** `--target=llvm` emits `.ll` IR (`noalias align 64`, `inbounds`, `nsw`/`nuw`, `!llvm.loop.vectorize.enable`); `--auto-pgo` enables profile-guided optimization; `axm check --format=json` emits `file`, `line`, `col`, `code`, `why`, and `suggested_patch`.
 - **Crypto & Security (requires `uses crypto`):** `encrypt(s, "ML_KEM_1024")`, `seal(s, alg)`, `sha256(s)`, `blake3(s)`, `sha3(s)`, `hash(s)`, `redact(s)`, `mask(s)`, `ct_eq(a, b)`
 - **GPU/VM-only:** `Tensor.matmul(a, b)` (VM; emits `AXM-GEN-001` in C11), `await` (VM; emits `AXM-GEN-001` in C11).
 
@@ -124,8 +127,9 @@ fn guarded(x: i32) -> i32 {
 | Functions, recursion, `let`/`let mut`, narrow ints (`u8`..`i64`, `f32`, `f64`) | Yes | Yes | Partial | Stable |
 | `if/else`, `while`, `for a..b`, `for a..=b`, `break`, `continue`, `match` | Yes | Yes | Partial | Stable |
 | Stack fixed arrays `[T; N]`, inline structs, `@fast` `restrict`, `AXM_IVDEP`, `require` | Yes | Yes | N/A | Stable |
-| `@parallel for` / `par_for`, OpenMP reductions, `AXM-SEC-204`, `AXM-PAR-301` | Partial | Yes | WGSL | Stable |
+| `@parallel for` / `@compute for`, OpenMP reductions, `AXM-SEC-204`, `AXM-PAR-301` | Partial | Yes | WGSL | Stable (v6.0) |
 | Generic functions `fn f<T>(x: T) -> T` (monomorphized C11) | Partial | Yes | N/A | Stable (v5.0) |
+| `soa_alloc<T>`, `region { }`, `StrSlice`, `comptime fn`/`{ }`, `--target=llvm` | Partial | Yes | N/A | Stable (v6.0) |
 | `Secret<T>`, `AXM-SEC-201/202/203/204`, `axm_secure_zero`, `sha256`, `ct_eq` | Yes | Yes | N/A | Stable |
 | `std/core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `fs`, `net`, `json` | Partial | Yes | N/A | Stable (v5.0) |
 | `async fn` / `await` | Yes | **No (`AXM-GEN-001`)** | No | VM-only |

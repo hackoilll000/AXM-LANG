@@ -4,34 +4,46 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-5.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 5.0.0" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-6.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 6.0.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
-  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-224%2F224%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="224/224 TS tests passing" /></a>
+  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-234%2F234%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="234/234 TS tests passing" /></a>
   <a href="./axm-lang/"><img src="https://img.shields.io/badge/Rust%20tests-42%2F42%20passing-FB923C?style=flat-square&amp;labelColor=0F172A" alt="42/42 Rust tests passing" /></a>
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10"><img src="https://img.shields.io/badge/YouTube-Benchmark%20Walkthrough-EF4444?style=flat-square&amp;labelColor=0F172A" alt="YouTube Benchmark Walkthrough" /></a>
 </p>
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10" target="_blank">
-    <img src="https://i.ytimg.com/vi/N1R3wW6_v10/maxresdefault.jpg" alt="AXM-LANG v5.0 Benchmark Walkthrough by Ayush Mondal (TRB FireOps)" width="640" style="border-radius: 12px; border: 1px solid #1e293b;" />
+    <img src="https://i.ytimg.com/vi/N1R3wW6_v10/maxresdefault.jpg" alt="AXM-LANG Benchmark Walkthrough by Ayush Mondal (TRB FireOps)" width="640" style="border-radius: 12px; border: 1px solid #1e293b;" />
   </a>
 </p>
 
-# AXM-LANG (v5.0)
+# AXM-LANG (v6.0 APEX)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v5.0** compiles audited `.axm` code into **~16 KB native C11 executables** with **64-byte-aligned Arena allocators**, **`@parallel` OpenMP/pthread multi-core loops** (`AXM-SEC-204` & `AXM-PAR-301` safety checks), **monomorphized generics `<T>`**, **zero-overhead `Result` structs**, and native `Vec`/`HashMap`/`fs`/`net`/`json` stdlib modules—alongside reactive **Web HTML**, GPU **WGSL** shaders, and IEEE 1800-2017 **SystemVerilog RTL**.
+**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v6.0 APEX** adds an **E-Graph equality-saturation superoptimizer**, **automatic producer-consumer loop fusion**, **`32x32` cache-aware GEMM tiling**, **64B-aligned `soa_alloc<T>`**, **auto-growing lexical `region {}` arenas**, **zero-copy `StrSlice`**, **`comptime fn`/`{}` evaluation**, **`@compute` adaptive OpenMP/WGSL dispatch**, a **direct LLVM IR backend (`--target=llvm`)**, and **AI-native JSON diagnostics** (`file`, `col`, `why`, `suggested_patch`) — while preserving ~16 KB native binaries, `Secret<T>` zero-trust taint safety, and **234/234 passing tests**.
 
 ---
 
 ## Verified Benchmarks Summary
 
-Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, byte-for-byte stdout parity verified across every workload; full methodology in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)):
+Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, `python3 3.11.2`, byte-for-byte stdout parity verified across every workload; full methodology in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)):
 
-### 1. v5.0 Hardcore Benchmark Arena (`npx tsx benchmarks/hardcore_bench.ts`)
+### 1. v6.0 APEX Benchmark Arena (`npx tsx benchmarks/apex_bench.ts`)
+| Workload | AXM v6.0 (1T) | AXM v6.0 (`@compute 2T`) | Pure C (-O3) | C++20 (-O3) | Python 3.11 | Key Result |
+|---|---:|---:|---:|---:|---:|---|
+| **A1 — Naive `i-j-k` `512x512` GEMM** | **64.18 ms** | **61.50 ms** | 208.73 ms | 505.33 ms | — | **3.39× faster than C, 8.22× vs C++20** (auto `32x32` tiling) |
+| **A2 — `10M` Fused Map+Reduce** | **4.51 ms** (5 MB RSS) | — | 165.27 ms (82 MB) | 175.73 ms (85 MB) | 2,120.96 ms | **36.6× faster & 16.3× less RAM vs C** (loop fusion) |
+| **A3 — `2,000`-Body N-Body** | 555.26 ms (SoA) | — | 483.27 ms (AoS) | **409.42 ms** (AoS) | — | Honest GCC 12.2 `sqrt` baseline; 4.5 MB RSS |
+| **A4 — `50M` Sieve (`region {}`)** | 761.40 ms | — | **756.44 ms** | 805.84 ms | 1,257.32 ms | Within 0.6% of C; **5.5% faster than C++20** |
+| **A5 — `3M` Collatz Branch Torture** | 982.55 ms (877 best) | **574.57 ms** (441 best) | 825.03 ms | 862.51 ms | — | **1.44× median / 1.87× best faster than C** |
+| **A6 — `2M` Comptime + `StrSlice`** | 7.46 ms | — | **5.75 ms** | **5.75 ms** | 746.23 ms | **100× faster than Python**; 2.7× faster compile vs C++20 |
+
+> `clang`, `rustc`, `go`, `opt`, and `llc` are auto-detected when installed (skipped honestly in this container).
+
+### 2. v5.0 Hardcore Benchmark Arena (`npx tsx benchmarks/hardcore_bench.ts`)
 | Workload | AXM v5.0 (GCC) | AXM v5.0 (`@parallel 2T`) | Pure C (-O3) | C++20 (-O3) | Bin (AXM) |
 |---|---:|---:|---:|---:|---:|
 | **B1 — `512x512` `f64` GEMM** | **63.91 ms** | **53.53 ms** (42.77 best) | 64.58 ms | 66.82 ms | 15.6–16.1 KB |
@@ -184,7 +196,7 @@ AXM-LANG ships machine-readable entrypoints so AI coding agents write valid, sec
 
 ## Architecture & Dual Toolchains
 
-1. **TypeScript Compiler Workbench & CLI (`src/`)** — **203/203 tests passing**, strict **C11 codegen** with SIMD `restrict` + `AXM_ASSUME` + full runtime shim tree-shaking, VM, reactive Web HTML, GPU WGSL shaders, IEEE 1800-2017 SystemVerilog RTL, and browser IDE.
+1. **TypeScript Compiler Workbench & CLI (`src/`)** — **234/234 tests passing**, **E-Graph equality saturation + loop fusion + 32x32 GEMM tiling**, strict **C11 codegen** + **direct LLVM IR (`--target=llvm`)**, VM, reactive Web HTML, GPU WGSL shaders (`@compute`), IEEE 1800-2017 SystemVerilog RTL, and browser IDE.
 2. **Native Zero-Unsafe Rust Toolchain (`axm-lang/`)** — 9-crate Cargo workspace (`unsafe_code = "forbid"`, zero external crates), **42/42 tests passing**, 0 clippy warnings, basic-block SSA IR with E-Graph superoptimizer, pure-Rust FIPS 180-4 SHA-256 / HMAC / HKDF / ChaCha20-Poly1305 AEAD, and native `axm` binary.
 
 ### Everyday CLI Commands

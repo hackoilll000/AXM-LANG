@@ -150,21 +150,27 @@ export interface CheckJsonOutput {
   ok: boolean;
   file: string;
   diagnostics: Array<{
+    file: string;
     code: string;
     severity: 'error' | 'warning';
     line: number;
     column: number;
+    col: number;
     message: string;
+    why: string;
     hint: string;
     suggested_fix?: SuggestedFix;
+    suggested_patch?: string;
   }>;
 }
 
 const DEFAULT_HINT_BY_PREFIX: Array<[string, string]> = [
+  ['AXM-PAR-301', 'Use an associative reduction (+, min, max), disjoint array index out[i], or keep the variable thread-local inside @parallel/@compute.'],
   ['AXM-PAR-', 'Check matching delimiters (`{ }`, `( )`, `[ ]`), keyword order, and statement syntax.'],
   ['AXM-TYPE-', 'Ensure every identifier is declared with `let` or passed as a typed function parameter.'],
   ['AXM-ARITH-', 'Ensure divisors are non-zero or add a `require divisor != 0` precondition before dividing.'],
   ['AXM-PROOF-', 'Satisfy the contract or bound in the implementation; never weaken `require`/`ensure`/`invariant`.'],
+  ['AXM-SEC-204', 'Do not mutate or expose shared `Secret<T>` bindings inside `@parallel`, `@compute`, or GPU kernels.'],
   ['AXM-SEC-201', 'Sanitize `Secret<T>` values with `sha256(...)`, `encrypt(...)`, `redact(...)`, or `ct_eq(...)` before output.'],
   ['AXM-SEC-202', 'Replace `==` or `!=` on `Secret<T>` with constant-time `ct_eq(a, b)`.'],
   ['AXM-SEC-203', 'Use bound SQL parameters (`:param`) inside `query { ... }` instead of `+` or `{expr}`.'],
@@ -185,15 +191,25 @@ export function formatCheckJson(file: string, ok: boolean, diagnostics: Diagnost
     file,
     diagnostics: diagnostics
       .filter((d): d is Diagnostic & { severity: 'error' | 'warning' } => d.severity === 'error' || d.severity === 'warning')
-      .map((d) => ({
-        code: d.code,
-        severity: d.severity,
-        line: d.span.line,
-        column: d.span.column,
-        message: d.message,
-        hint: d.hint ?? defaultHintForCode(d.code),
-        ...(d.suggestedFix ? { suggested_fix: d.suggestedFix } : {}),
-      })),
+      .map((d) => {
+        const hint = d.hint ?? defaultHintForCode(d.code);
+        const suggestedPatch = d.suggestedFix
+          ? `replace \`${d.suggestedFix.replace}\` with \`${d.suggestedFix.with}\``
+          : d.autoFixPatch?.replacement;
+        return {
+          file: d.span.file || file,
+          code: d.code,
+          severity: d.severity,
+          line: d.span.line,
+          column: d.span.column,
+          col: d.span.column,
+          message: d.message,
+          why: d.message,
+          hint,
+          ...(d.suggestedFix ? { suggested_fix: d.suggestedFix } : {}),
+          ...(suggestedPatch ? { suggested_patch: suggestedPatch } : {}),
+        };
+      }),
   };
   return JSON.stringify(payload, null, 2);
 }

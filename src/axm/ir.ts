@@ -8,6 +8,7 @@
  */
 
 import { AstModule } from './parser';
+import { analyzeModuleEGraph } from './egraph_opt';
 
 export interface IrInstruction {
   op: string;
@@ -35,6 +36,12 @@ export interface IrResult {
     deadRemoved: number;
     stackPromoted: number;
     autoGpuOffloads: number;
+    egraphClasses?: number;
+    strengthReduced?: number;
+    fmaContracted?: number;
+    cseEliminated?: number;
+    fusionsApplied?: number;
+    loopsTiled?: number;
   };
 }
 
@@ -220,18 +227,25 @@ export function buildAndOptimizeIr(ast: AstModule): IrResult {
     }
   }
 
+  const egStats = analyzeModuleEGraph(ast);
   return {
     functions: optFns,
     rawText: formatIr(rawFns, 'Raw AXM-IR (SSA before optimization)'),
-    optText: formatIr(optFns, 'Super-Optimized AXM-IR (E-Graph + Comptime Collapse + DCE)'),
+    optText: formatIr(optFns, 'Super-Optimized AXM-IR (E-Graph + Loop Fusion + Tiling + Comptime + DCE)'),
     stats: {
       instructionsBefore,
       instructionsAfter,
       constantsFolded,
-      egraphRewrites,
+      egraphRewrites: egraphRewrites + egStats.egraphRewrites,
       deadRemoved,
       stackPromoted,
       autoGpuOffloads,
+      egraphClasses: egStats.egraphClasses,
+      strengthReduced: egStats.strengthReduced,
+      fmaContracted: egStats.fmaContracted,
+      cseEliminated: egStats.cseEliminated,
+      fusionsApplied: egStats.fusionsApplied,
+      loopsTiled: egStats.loopsTiled,
     },
   };
 }

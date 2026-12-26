@@ -174,7 +174,7 @@ export function analyzeSemantics(
       } else if (st.kind === 'if') {
         if (propagateStmts(st.thenBody, fnName)) changed = true;
         if (propagateStmts(st.elseBody, fnName)) changed = true;
-      } else if (st.kind === 'while' || st.kind === 'for') {
+      } else if (st.kind === 'while' || st.kind === 'for' || st.kind === 'region' || st.kind === 'comptime') {
         if (propagateStmts(st.body, fnName)) changed = true;
       } else if (st.kind === 'defer') {
         if (propagateStmts([st.body], fnName)) changed = true;
@@ -364,14 +364,14 @@ export function analyzeSemantics(
       } else if (st.kind === 'if') {
         checkParallelSecretWrites(st.thenBody, fnName, false, inParLoop, new Set(loopLocals), new Set(fnOuterBindings));
         checkParallelSecretWrites(st.elseBody, fnName, false, inParLoop, new Set(loopLocals), new Set(fnOuterBindings));
-      } else if (st.kind === 'while') {
+      } else if (st.kind === 'while' || st.kind === 'region' || st.kind === 'comptime') {
         checkParallelSecretWrites(st.body, fnName, false, inParLoop, new Set(loopLocals), new Set(fnOuterBindings));
       }
     }
   };
   for (const d of ast.decls) {
     if (d.kind === 'fn' && d.bodyStmts) {
-      const fnIsParallel = (d.attrs ?? []).some((a) => a.name === 'parallel');
+      const fnIsParallel = (d.attrs ?? []).some((a) => a.name === 'parallel' || a.name === 'compute');
       const outerBindings = new Set<string>((d.params ?? []).map((p) => p.name));
       checkParallelSecretWrites(d.bodyStmts, d.name, fnIsParallel, false, new Set(), outerBindings);
     }
@@ -825,6 +825,8 @@ export function analyzeSemantics(
           const loopScope = new Set(scope);
           loopScope.add(st.iterVar);
           checkStmtsStatic(st.body, loopScope, fnName);
+        } else if (st.kind === 'region' || st.kind === 'comptime') {
+          checkStmtsStatic(st.body, new Set(scope), fnName);
         } else if (st.kind === 'defer') {
           checkStmtsStatic([st.body], scope, fnName);
         } else if (st.kind === 'return') {
@@ -895,6 +897,10 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'result_ok_f64', 'result_err_f64', 'result_is_ok_f64', 'result_unwrap_f64',
   'result_ok_str', 'result_err_str', 'result_is_ok_str', 'result_unwrap_str',
   'Arena', 'VecI64', 'VecF64', 'VecStr', 'HashMapStrI64', 'HashMapI64', 'ResultI64', 'ResultF64', 'ResultStr',
+  'StrSlice', 'str_slice', 'str_slice_sub', 'str_slice_eq', 'str_slice_len',
+  'soa_alloc', 'soa_free',
+  'region_alloc_f64', 'region_alloc_f32', 'region_alloc_i64', 'region_alloc_i32', 'region_alloc_u8',
+  'fma', 'select',
 ]);
 
 function findClosestSymbol(target: string, scope: Set<string>, globals: Set<string>): string | null {
