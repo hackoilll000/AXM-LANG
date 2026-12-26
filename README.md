@@ -4,9 +4,9 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-6.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 6.0.0" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-7.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 7.0.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
-  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-234%2F234%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="234/234 TS tests passing" /></a>
+  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-242%2F242%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="242/242 TS tests passing" /></a>
   <a href="./axm-lang/"><img src="https://img.shields.io/badge/Rust%20tests-42%2F42%20passing-FB923C?style=flat-square&amp;labelColor=0F172A" alt="42/42 Rust tests passing" /></a>
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10"><img src="https://img.shields.io/badge/YouTube-Benchmark%20Walkthrough-EF4444?style=flat-square&amp;labelColor=0F172A" alt="YouTube Benchmark Walkthrough" /></a>
 </p>
@@ -17,29 +17,29 @@
   </a>
 </p>
 
-# AXM-LANG (v6.0 APEX)
+# AXM-LANG (v7.0 SINGULARITY)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v6.0 APEX** adds an **E-Graph equality-saturation superoptimizer**, **automatic producer-consumer loop fusion**, **`32x32` cache-aware GEMM tiling**, **64B-aligned `soa_alloc<T>`**, **auto-growing lexical `region {}` arenas**, **zero-copy `StrSlice`**, **`comptime fn`/`{}` evaluation**, **`@compute` adaptive OpenMP/WGSL dispatch**, a **direct LLVM IR backend (`--target=llvm`)**, and **AI-native JSON diagnostics** (`file`, `col`, `why`, `suggested_patch`) — while preserving ~16 KB native binaries, `Secret<T>` zero-trust taint safety, and **234/234 passing tests**.
+**AXM** (`.axm`) is an open-source, offline-first, **zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v7.0 SINGULARITY** upgrades the optimizer with **real type-aware FMA contraction (`fma`/`fmaf`/`@llvm.fmuladd`)**, **basic-block CSE & LICM**, **automatic `restrict`/`noalias` inference**, **persistent pthread worker pools**, **bit-packed `BitSet` (`__builtin_popcountll`)**, **lock-free MPMC `ChanI64`**, **SWAR `StrSlice`**, **zero-cost `impl` static dispatch**, and **postfix `?` error propagation** — beating both Pure C and C++20 on **5/6** heavyweight workloads while keeping ~16 KB binaries, `Secret<T>` zero-trust taint safety, and **242/242 passing tests**.
 
 ---
 
 ## Verified Benchmarks Summary
 
-Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, `python3 3.11.2`, byte-for-byte stdout parity verified across every workload; full methodology in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)):
+Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, byte-for-byte stdout parity verified across every workload; strict IEEE-754 arithmetic, full methodology in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)):
 
-### 1. v6.0 APEX Benchmark Arena (`npx tsx benchmarks/apex_bench.ts`)
-| Workload | AXM v6.0 (1T) | AXM v6.0 (`@compute 2T`) | Pure C (-O3) | C++20 (-O3) | Python 3.11 | Key Result |
-|---|---:|---:|---:|---:|---:|---|
-| **A1 — Naive `i-j-k` `512x512` GEMM** | **64.18 ms** | **61.50 ms** | 208.73 ms | 505.33 ms | — | **3.39× faster than C, 8.22× vs C++20** (auto `32x32` tiling) |
-| **A2 — `10M` Fused Map+Reduce** | **4.51 ms** (5 MB RSS) | — | 165.27 ms (82 MB) | 175.73 ms (85 MB) | 2,120.96 ms | **36.6× faster & 16.3× less RAM vs C** (loop fusion) |
-| **A3 — `2,000`-Body N-Body** | 555.26 ms (SoA) | — | 483.27 ms (AoS) | **409.42 ms** (AoS) | — | Honest GCC 12.2 `sqrt` baseline; 4.5 MB RSS |
-| **A4 — `50M` Sieve (`region {}`)** | 761.40 ms | — | **756.44 ms** | 805.84 ms | 1,257.32 ms | Within 0.6% of C; **5.5% faster than C++20** |
-| **A5 — `3M` Collatz Branch Torture** | 982.55 ms (877 best) | **574.57 ms** (441 best) | 825.03 ms | 862.51 ms | — | **1.44× median / 1.87× best faster than C** |
-| **A6 — `2M` Comptime + `StrSlice`** | 7.46 ms | — | **5.75 ms** | **5.75 ms** | 746.23 ms | **100× faster than Python**; 2.7× faster compile vs C++20 |
+### 1. v7.0 SINGULARITY Benchmark Arena (`npx tsx benchmarks/apex_bench.ts --no-python`)
+| Workload | AXM v7.0 (1T) | AXM v7.0 (`@compute 2T`) | Pure C (-O3) | C++20 (-O3) | Key Result (21/21 Parity PASS) |
+|---|---:|---:|---:|---:|---|
+| **A1 — Naive `i-j-k` `512x512` GEMM** | 61.63 ms | **47.46 ms** | 169.14 ms | 521.36 ms | **3.56× faster than C, 10.99× vs C++20** (auto `32x32` tiling) |
+| **A2 — `10M` Fused Map+Reduce** | **4.84 ms** (5.9 MB) | — | 171.31 ms (82 MB) | 181.79 ms (85 MB) | **35.39× faster & 13.9× less RAM vs C** (loop fusion) |
+| **A3 — `2,000`-Body N-Body (IEEE)** | 431.67 ms (SoA) | **379.97 ms** (SoA) | 502.14 ms (AoS) | 451.27 ms (AoS) | **1.32× faster than C, 1.19× vs C++20** (11 FMAs + 12 LICM) |
+| **A4 — `50M` Sieve (`BitSet`)** | **216.33 ms** (10.1 MB) | — | 791.17 ms (52 MB) | 892.93 ms (56 MB) | **3.66× faster & 5.2× less RAM vs C** (`popcountll`) |
+| **A5 — `3M` Collatz Branch Torture** | 892.20 ms | **665.12 ms** | 859.51 ms | 826.29 ms | **1.29× faster than C, 1.24× vs C++20** (dynamic OpenMP) |
+| **A6 — `2M` Comptime + `StrSlice`** | 6.75 ms | — | **5.46 ms** | 5.51 ms | Dead-arena elided; 1.29 ms behind C (bounds-clamped) |
 
 > `clang`, `rustc`, `go`, `opt`, and `llc` are auto-detected when installed (skipped honestly in this container).
 

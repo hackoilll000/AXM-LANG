@@ -31,3 +31,12 @@ pub fn string_or_default(s: str, fallback: str) -> str {
 pub fn redact_label(s: str) -> str {
   return redact(s)
 }
+
+/// Zero-copy StrSlice SWAR helpers (v7.0 SINGULARITY)
+pub fn slice_find_byte(s: StrSlice, byte_val: i64) -> i64 {
+  return str_slice_find_byte(s, byte_val)
+}
+
+pub fn slice_hash(s: StrSlice) -> i64 {
+  return str_slice_hash(s)
+}

@@ -509,6 +509,121 @@ pub fn main() -> i32 {
       const d = j.diagnostics.find((x: { code: string }) => x.code === 'AXM-SEC-201');
       assert(Boolean(d && d.file === 'ai6.axm' && d.col >= 1 && d.why && d.suggested_patch), `unexpected v6 JSON schema: ${JSON.stringify(d)}`);
     });
+
+    // 8. v7.0 SINGULARITY Native Execution Tests
+    runNativeProg(
+      'v7_bitset_sieve_and_popcount_native',
+      `pub fn main() -> i32 {
+  let n: i32 = 1000
+  let bs: BitSet = bitset_new(n + 1)
+  bitset_fill(bs, 1)
+  bitset_clear(bs, 0)
+  bitset_clear(bs, 1)
+  let mut p: i32 = 2
+  while p * p <= n {
+    if bitset_get(bs, p) == 1 {
+      let mut m: i32 = p * p
+      while m <= n {
+        bitset_clear(bs, m)
+        m = m + p
+      }
+    }
+    p = p + 1
+  }
+  let primes: i64 = bitset_popcount_range(bs, 0, n + 1)
+  bitset_free(bs)
+  io.print("primes={primes}")
+  return 0
+}`,
+      toml,
+      'primes=168'
+    );
+
+    runNativeProg(
+      'v7_chan_swar_strslice_native',
+      `pub fn main() -> i32 {
+  let ch: ChanI64 = chan_i64_new(8)
+  let ok1: bool = chan_i64_try_send(ch, 17)
+  let ok2: bool = chan_i64_try_send(ch, 25)
+  let qlen: i64 = chan_i64_len(ch)
+  let v1: i64 = chan_i64_try_recv(ch)
+  let v2: i64 = chan_i64_try_recv(ch)
+  let sum: i64 = v1 +% v2
+  chan_i64_free(ch)
+  let s7: StrSlice = str_slice("AXM-V7!")
+  let s8: StrSlice = str_slice("AXM-V7!!")
+  let eq7: bool = str_slice_eq(s7, str_slice("AXM-V7!"))
+  let eq8: bool = str_slice_eq(s8, str_slice("AXM-V7!!"))
+  let idx: i64 = str_slice_find_byte(s8, 55)
+  let h1: i64 = str_slice_hash(s8)
+  let h2: i64 = str_slice_hash(str_slice("AXM-V7!!"))
+  let heq: bool = h1 == h2
+  io.print("ok={ok1},{ok2} len={qlen} sum={sum} eq={eq7},{eq8} idx={idx} heq={heq}")
+  return 0
+}`,
+      toml,
+      'ok=true,true len=2 sum=42 eq=true,true idx=5 heq=true'
+    );
+
+    runNativeProg(
+      'v7_try_prop_and_impl_dispatch_native',
+      `struct Point2 { x: i64, y: i64 }
+trait Metric { fn norm_sq(p: Point2) -> i64 }
+impl Metric for Point2 {
+  fn norm_sq(p: Point2) -> i64 {
+    return p.x * p.x + p.y * p.y
+  }
+}
+fn add_checked(a: i64, fail: bool) -> ResultI64 {
+  let base: i64 = result_ok_i64(a)?
+  if fail {
+    let bad: i64 = result_err_i64("boom")?
+    return result_ok_i64(bad)
+  }
+  return result_ok_i64(base + 8)
+}
+pub fn main() -> i32 {
+  let p = Point2 { x: 3, y: 4 }
+  let ns: i64 = p.norm_sq()
+  let r_ok: ResultI64 = add_checked(34, false)
+  let r_err: ResultI64 = add_checked(34, true)
+  let v_ok: i64 = result_unwrap_i64(r_ok, -1)
+  let v_err: i64 = result_unwrap_i64(r_err, -9)
+  io.print("ns={ns} ok={v_ok} err={v_err}")
+  return 0
+}`,
+      toml,
+      'ns=25 ok=42 err=-9'
+    );
+
+    runNativeProg(
+      'v7_compute_fma_auto_noalias_native',
+      `@compute
+fn dot_par(a: [f64], b: [f64], n: i32) -> f64 {
+  let mut acc: f64 = 0.0
+  for i in 0..n {
+    acc = a[i] * b[i] + acc
+  }
+  return acc
+}
+pub fn main() -> i32 {
+  let n: i32 = 8192
+  let a: [f64] = alloc_f64(n)
+  let b: [f64] = alloc_f64(n)
+  for i in 0..n {
+    a[i] = 1.5
+    b[i] = 2.0
+  }
+  let res: f64 = dot_par(a, b, n)
+  free_buf(a)
+  free_buf(b)
+  io.print("dot={res}")
+  return 0
+}`,
+      toml,
+      'dot=24576',
+      true
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

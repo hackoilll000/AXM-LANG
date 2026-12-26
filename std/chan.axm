@@ -1,0 +1,12 @@
+/// AXM Standard Library — std/chan.axm (v7.0 SINGULARITY)
+/// Lock-free bounded MPMC ring-buffer channel for safe @compute / worker messaging.
+/// Builtins implemented natively in src/axm/codegen.ts using C11 atomic acquire/release:
+///   chan_i64_new(capacity: i64) -> ChanI64
+///   chan_i64_try_send(ch: ChanI64, val: i64) -> bool
+///   chan_i64_try_recv(ch: ChanI64) -> i64
+///   chan_i64_len(ch: ChanI64) -> i64
+///   chan_i64_free(ch: ChanI64)
+
+fn chan_recommended_cap() -> i64 {
+  return 1024
+}

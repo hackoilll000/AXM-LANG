@@ -1363,6 +1363,110 @@ fn dot(a: [f64], b: [f64], n: i32) -> f64 {
     assert(out.llvmIr.includes(' fast '), 'expected fast-math flag');
   });
 
+  t('v7.0 E-Graph', 'real FMA contraction, CSE, LICM, and automatic noalias inference fire on typed floats', () => {
+    const src = `fn fma_kernel(a: [f64], b: [f64], n: i32, scale: f64) -> f64 {
+  let mut acc: f64 = 0.0
+  for i in 0..n {
+    let k: f64 = scale * 2.0
+    let p: f64 = (a[i] + b[i]) + (a[i] + b[i])
+    acc = a[i] * b[i] + acc
+    acc = acc + k * p
+  }
+  return acc
+}`;
+    const out = compileAxm(src, noNetToml, 'v7_opt.axm');
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert((out.ir.stats.fmaContracted ?? 0) > 0, `expected fmaContracted > 0, got ${out.ir.stats.fmaContracted}`);
+    assert((out.ir.stats.cseEliminated ?? 0) > 0, `expected cseEliminated > 0, got ${out.ir.stats.cseEliminated}`);
+    assert((out.ir.stats.licmHoisted ?? 0) > 0, `expected licmHoisted > 0, got ${out.ir.stats.licmHoisted}`);
+    assert((out.ir.stats.autoNoalias ?? 0) > 0, `expected autoNoalias > 0, got ${out.ir.stats.autoNoalias}`);
+    assert(out.c11.includes('restrict a') && out.c11.includes('restrict b'), `expected automatic restrict:\n${out.c11}`);
+    assert(out.c11.includes('fma('), `expected C11 fma() contraction:\n${out.c11}`);
+    assert(out.llvmIr.includes('llvm.fmuladd.f64'), `expected LLVM fmuladd intrinsic:\n${out.llvmIr}`);
+  });
+
+  t('v7.0 Runtime', 'BitSet (popcountll), lock-free ChanI64 (__atomic), and SWAR StrSlice emit cleanly', () => {
+    const src = `pub fn main() -> i32 {
+  let bs: BitSet = bitset_new(128)
+  bitset_fill(bs, 1)
+  bitset_clear(bs, 7)
+  let c: i64 = bitset_popcount(bs)
+  bitset_free(bs)
+  let ch: ChanI64 = chan_i64_new(16)
+  chan_i64_try_send(ch, c)
+  let v: i64 = chan_i64_try_recv(ch)
+  chan_i64_free(ch)
+  let s: StrSlice = str_slice("AXM-V7-SINGULAR")
+  let idx: i64 = str_slice_find_byte(s, 55)
+  let h: i64 = str_slice_hash(s)
+  io.print("{v} {idx} {h}")
+  return 0
+}`;
+    const out = compileAxm(src, noNetToml, 'v7_rt.axm');
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('AxmBitSet') && out.c11.includes('__builtin_popcountll'), 'expected BitSet popcountll shim');
+    assert(out.c11.includes('AxmChanI64') && out.c11.includes('__atomic_compare_exchange_n'), 'expected lock-free ChanI64 shim');
+    assert(out.c11.includes('memchr(') && out.c11.includes('axm_str_slice_hash'), 'expected SWAR StrSlice helpers');
+  });
+
+  t('v7.0 Ergonomics', 'postfix ? error propagation preserves Secret taint and impl Trait emits static dispatch', () => {
+    const good = compileAxm(
+      `struct Vec2 { x: i64, y: i64 }
+trait Norm { fn norm_sq(v: Vec2) -> i64 }
+impl Norm for Vec2 {
+  fn norm_sq(v: Vec2) -> i64 {
+    return v.x * v.x + v.y * v.y
+  }
+}
+fn add_res(a: i64) -> ResultI64 {
+  let x: i64 = result_ok_i64(a)?
+  return result_ok_i64(x + 1)
+}
+pub fn main() -> i32 {
+  let p = Vec2 { x: 3, y: 4 }
+  let ns: i64 = p.norm_sq()
+  let r: ResultI64 = add_res(41)
+  let rv: i64 = result_unwrap_i64(r, 0)
+  io.print("{ns} {rv}")
+  return 0
+}`,
+      noNetToml,
+      'v7_ergo.axm'
+    );
+    assert(good.success, `unexpected fail: ${JSON.stringify(good.diagnostics)}`);
+    assert(good.c11.includes('AXM_UNLIKELY(!_axm_try_'), 'expected branch-predicted ? propagation');
+    assert(good.c11.includes('axm_Vec2_norm_sq('), 'expected static-dispatch impl method call');
+
+    const badTaint = compileAxm(
+      `fn leak(s: Secret<str>) -> i32 {
+  let r = s?
+  io.print(r)
+  return 0
+}`,
+      noNetToml,
+      'v7_try_taint.axm'
+    );
+    assert(!badTaint.success && badTaint.diagnostics.some((d) => d.code === 'AXM-SEC-201'), 'expected AXM-SEC-201 through postfix ?');
+  });
+
+  t('v7.0 Compute', '@compute fn parallelizes top-level loop and enables fast restrict codegen', () => {
+    const out = compileAxm(
+      `@compute
+fn par_top(a: [f64], n: i32) -> f64 {
+  let mut acc: f64 = 0.0
+  for i in 0..n {
+    acc = acc + a[i]
+  }
+  return acc
+}`,
+      noNetToml,
+      'v7_comp_fn.axm'
+    );
+    assert(out.success, `unexpected fail: ${JSON.stringify(out.diagnostics)}`);
+    assert(out.c11.includes('#pragma omp parallel for'), `expected OpenMP parallel for on @compute fn:\n${out.c11}`);
+    assert(out.c11.includes('restrict a'), 'expected restrict on @compute fn pointer arg');
+  });
+
   return cases.map((tc, idx) => {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {

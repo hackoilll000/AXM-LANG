@@ -187,7 +187,7 @@ function serializeDiagnostics(diags: Diagnostic[]) {
 function printUsage(): void {
   process.stdout.write(
     [
-      'AXM v6.0 APEX Toolchain (axm)',
+      'AXM v7.0 SINGULARITY Toolchain (axm)',
       '',
       'Usage:',
       '  axm new <project_name>',
@@ -215,7 +215,7 @@ function main(): void {
         JSON.stringify(
           {
             ok: true,
-            version: '6.0.0',
+            version: '7.0.0',
             commands: ['new', 'check', 'run', 'build', 'fmt', 'sim', 'bench', 'repl', 'dev', 'test'],
           },
           null,
@@ -495,6 +495,7 @@ axm fmt main.axm --check
             if (supportsFlag(cc, `-mtune=${arch}`)) baseFlags.push(`-mtune=${arch}`);
           }
           if (release && supportsFlag(cc, '-fno-plt')) baseFlags.push('-fno-plt');
+          if (release && supportsFlag(cc, '-mfma')) baseFlags.push('-mfma');
           if (fastMath) baseFlags.push('-ffast-math', '-fno-math-errno');
           const linkFlags: string[] = [];
           if (out.c11.includes('#include <math.h>')) linkFlags.push('-lm');

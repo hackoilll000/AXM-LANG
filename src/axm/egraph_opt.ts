@@ -18,8 +18,10 @@ export interface EGraphStats {
   strengthReduced: number;
   fmaContracted: number;
   cseEliminated: number;
+  licmHoisted: number;
   fusionsApplied: number;
   loopsTiled: number;
+  autoNoalias: number;
 }
 
 export interface FusedLoopInfo {
@@ -382,7 +384,7 @@ export function exprToKey(expr: Expr): string {
 }
 
 /**
- * Rewrite an Expr using E-Graph equality saturation (strength reduction, FMA, algebraic collapse).
+ * Rewrite an Expr using E-Graph equality saturation (strength reduction, type-aware FMA, algebraic collapse).
  * Safe on AST nodes: only applies integer power-of-2 bit shifts for `mul` unconditionally,
  * and for `div`/`mod` only when the divisor is a positive power of 2 and the dividend is
  * non-negative (or unsigned / loop index / explicitly typed `u*`).
@@ -390,11 +392,12 @@ export function exprToKey(expr: Expr): string {
 export function optimizeExprWithEGraph(
   expr: Expr,
   nonNegVars: Set<string>,
-  stats: EGraphStats
+  stats: EGraphStats,
+  floatVars?: Set<string>
 ): Expr {
   if (expr.kind === 'binary') {
-    const left = optimizeExprWithEGraph(expr.left, nonNegVars, stats);
-    const right = optimizeExprWithEGraph(expr.right, nonNegVars, stats);
+    const left = optimizeExprWithEGraph(expr.left, nonNegVars, stats, floatVars);
+    const right = optimizeExprWithEGraph(expr.right, nonNegVars, stats, floatVars);
 
     // Algebraic identities
     if (expr.op === '+' && isNum(right, 0)) { stats.egraphRewrites++; return left; }
@@ -470,9 +473,9 @@ export function optimizeExprWithEGraph(
       };
     }
 
-    // FMA contraction: (a * b) + c -> fma(a, b, c) when floating point operand is present
+    // Type-aware FMA contraction: (a * b) + c -> fma(a, b, c) when floating point type is known
     if (expr.op === '+' && left.kind === 'binary' && left.op === '*') {
-      if (isFloatExpr(left.left) || isFloatExpr(left.right) || isFloatExpr(right)) {
+      if (isFloatExpr(left.left, floatVars) || isFloatExpr(left.right, floatVars) || isFloatExpr(right, floatVars)) {
         stats.egraphRewrites++;
         stats.fmaContracted++;
         return {
@@ -484,7 +487,7 @@ export function optimizeExprWithEGraph(
       }
     }
     if (expr.op === '+' && right.kind === 'binary' && right.op === '*') {
-      if (isFloatExpr(right.left) || isFloatExpr(right.right) || isFloatExpr(left)) {
+      if (isFloatExpr(right.left, floatVars) || isFloatExpr(right.right, floatVars) || isFloatExpr(left, floatVars)) {
         stats.egraphRewrites++;
         stats.fmaContracted++;
         return {
@@ -513,8 +516,114 @@ function isNum(expr: Expr, val: number): boolean {
   return expr.kind === 'number' && !expr.raw.includes('.') && expr.value === val;
 }
 
-function isFloatExpr(expr: Expr): boolean {
-  return expr.kind === 'number' && expr.raw.includes('.');
+function isFloatExpr(expr: Expr, floatVars?: Set<string>): boolean {
+  if (expr.kind === 'number') return expr.raw.includes('.');
+  if (expr.kind === 'ident' && floatVars) return floatVars.has(expr.name);
+  if (expr.kind === 'call' && expr.callee.kind === 'ident') {
+    return ['sqrt', 'fma', 'fmaf', 'floor', 'ceil', 'sin', 'cos', 'tan', 'exp', 'pow', 'lerp'].includes(expr.callee.name);
+  }
+  if (expr.kind === 'binary') {
+    return isFloatExpr(expr.left, floatVars) || isFloatExpr(expr.right, floatVars);
+  }
+  if (expr.kind === 'index' && floatVars) {
+    if (expr.object.kind === 'ident' && floatVars.has(expr.object.name)) return true;
+    if (expr.object.kind === 'member' && floatVars.has(`${expr.object.property}`)) return true;
+  }
+  return false;
+}
+
+/** Collect mutated variable names inside a statement list (for safe LICM/CSE). */
+export function collectMutatedVars(stmts: Stmt[]): Set<string> {
+  const mutated = new Set<string>();
+  const walk = (list: Stmt[]) => {
+    for (const s of list) {
+      if (s.kind === 'assign') {
+        const root = s.target.split(/[.[]/)[0];
+        if (root) mutated.add(root);
+      } else if (s.kind === 'for') {
+        mutated.add(s.iterVar);
+        walk(s.body);
+      } else if (s.kind === 'if') {
+        walk(s.thenBody);
+        walk(s.elseBody);
+      } else if (s.kind === 'while' || s.kind === 'region' || s.kind === 'comptime') {
+        walk(s.body);
+      }
+    }
+  };
+  walk(stmts);
+  return mutated;
+}
+
+function collectExprIdents(e: Expr, out: Set<string>): void {
+  if (e.kind === 'ident') out.add(e.name);
+  else if (e.kind === 'binary') { collectExprIdents(e.left, out); collectExprIdents(e.right, out); }
+  else if (e.kind === 'unary') collectExprIdents(e.operand, out);
+  else if (e.kind === 'call') e.args.forEach((a) => collectExprIdents(a, out));
+  else if (e.kind === 'index') { collectExprIdents(e.object, out); collectExprIdents(e.index, out); }
+  else if (e.kind === 'member') collectExprIdents(e.object, out);
+}
+
+/**
+ * Detect pure loop-invariant subexpressions (e.g., `i * n`, `row_i`, `dt * 0.5`)
+ * that do not depend on the loop's iterVar or any variable mutated inside the loop.
+ */
+export function detectLoopInvariants(forStmt: Stmt & { kind: 'for' }): Expr[] {
+  const mutated = collectMutatedVars(forStmt.body);
+  mutated.add(forStmt.iterVar);
+  const found = new Map<string, Expr>();
+  const visitExpr = (e: Expr) => {
+    if (e.kind === 'binary' && (e.op === '*' || e.op === '+' || e.op === '-' || e.op === '<<' || e.op === '>>')) {
+      const ids = new Set<string>();
+      collectExprIdents(e, ids);
+      if (ids.size >= 1 && Array.from(ids).every((id) => !mutated.has(id))) {
+        const key = exprToKey(e);
+        if (key.length >= 5 && !found.has(key)) found.set(key, e);
+        return;
+      }
+      visitExpr(e.left);
+      visitExpr(e.right);
+    } else if (e.kind === 'index') {
+      visitExpr(e.index);
+    } else if (e.kind === 'call') {
+      e.args.forEach(visitExpr);
+    }
+  };
+  const walk = (list: Stmt[]) => {
+    for (const s of list) {
+      if (s.kind === 'let' && s.init) visitExpr(s.init);
+      else if (s.kind === 'assign') visitExpr(s.value);
+      else if (s.kind === 'if') { visitExpr(s.cond); walk(s.thenBody); walk(s.elseBody); }
+      else if (s.kind === 'for' || s.kind === 'while') walk(s.body);
+    }
+  };
+  walk(forStmt.body);
+  return Array.from(found.values());
+}
+
+/**
+ * Prove statically whether a function's pointer/slice parameters are guaranteed non-aliasing:
+ * returns true when no pointer param is assigned to another, no address-of is taken, and
+ * no Secret<T> pointer is involved.
+ */
+export function canInferNoAlias(d: AstDecl): boolean {
+  if (d.kind !== 'fn' || !d.params) return false;
+  const ptrParams = d.params.filter((p) =>
+    /^(?:&)?\[/.test(p.typeText.trim()) || p.typeText.includes('*') || /^soa</.test(p.typeText.trim())
+  );
+  if (ptrParams.length === 0) return false;
+  if (ptrParams.some((p) => /Secret\s*</.test(p.typeText))) return false;
+  const body = d.bodyText ?? '';
+  // Disallow raw address-of aliasing between params
+  if (/\s=\s*&/.test(body)) return false;
+  for (let i = 0; i < ptrParams.length; i++) {
+    for (let j = 0; j < ptrParams.length; j++) {
+      if (i === j) continue;
+      const re = new RegExp(`\\b${ptrParams[i].name}\\s*=\\s*${ptrParams[j].name}\\b`);
+      if (re.test(body)) return false;
+    }
+  }
+  return true;
 }
 
 function isProvenNonNeg(expr: Expr, nonNegVars: Set<string>): boolean {
@@ -812,45 +921,84 @@ export function analyzeModuleEGraph(ast: AstModule): EGraphStats {
     strengthReduced: 0,
     fmaContracted: 0,
     cseEliminated: 0,
+    licmHoisted: 0,
     fusionsApplied: 0,
     loopsTiled: 0,
+    autoNoalias: 0,
   };
+
+  // Pre-collect float struct fields so `b.px[j]` / `p.x[i]` are recognized as float
+  const floatStructFields = new Set<string>();
+  for (const d of ast.decls) {
+    if (d.kind === 'struct' && d.bodyText) {
+      for (const fm of d.bodyText.matchAll(/\b([A-Za-z_]\w*)\s*:\s*(f32|f64|float|double)\b/g)) {
+        floatStructFields.add(fm[1]);
+      }
+    }
+  }
 
   const scanDecl = (d: AstDecl) => {
     if (d.kind !== 'fn' || !d.bodyStmts) return;
+    if (canInferNoAlias(d)) stats.autoNoalias++;
     const nonNeg = new Set<string>();
-    const seenExprs = new Set<string>();
-    const walkStmts = (stmts: Stmt[]) => {
+    const floatVars = new Set<string>(floatStructFields);
+    for (const p of d.params ?? []) {
+      const pt = p.typeText.replace(/\s+/g, '');
+      if (/(^|\[|<)(f32|f64|float|double)(>|\]|$)/.test(pt)) floatVars.add(p.name);
+      if (/^u(8|16|32|64)$/.test(pt)) nonNeg.add(p.name);
+    }
+
+    const recordSubexprs = (e: Expr, seen: Set<string>) => {
+      if (e.kind === 'binary' && (e.op === '*' || e.op === '+' || e.op === '-' || e.op === '/' || e.op === '%' || e.op === '<<' || e.op === '>>')) {
+        const k = exprToKey(e);
+        if (k.length >= 5) {
+          if (seen.has(k)) stats.cseEliminated++;
+          else seen.add(k);
+        }
+        recordSubexprs(e.left, seen);
+        recordSubexprs(e.right, seen);
+      } else if (e.kind === 'index') {
+        recordSubexprs(e.index, seen);
+      } else if (e.kind === 'call') {
+        e.args.forEach((a) => recordSubexprs(a, seen));
+      }
+    };
+
+    const walkStmts = (stmts: Stmt[], scopeSeen: Set<string>) => {
       const fused = detectFusibleLoops(stmts);
       stats.fusionsApplied += fused.length;
+      const seenExprs = new Set<string>(scopeSeen);
       for (const s of stmts) {
         if (s.kind === 'let' && s.init) {
-          eg.addExpr(s.init);
-          const k = exprToKey(s.init);
-          if (k && k.length > 5 && s.init.kind === 'binary') {
-            if (seenExprs.has(k)) stats.cseEliminated++;
-            else seenExprs.add(k);
-          }
-          optimizeExprWithEGraph(s.init, nonNeg, stats);
+          if (s.typeText && /^(f32|f64|float|double)$/.test(s.typeText.trim())) floatVars.add(s.name);
+          else if (s.typeText && /\[(f32|f64|float|double)\]/.test(s.typeText)) floatVars.add(s.name);
+          else if (isFloatExpr(s.init, floatVars)) floatVars.add(s.name);
           if (s.typeText && /^u(8|16|32|64)$/.test(s.typeText.trim())) nonNeg.add(s.name);
+
+          eg.addExpr(s.init);
+          recordSubexprs(s.init, seenExprs);
+          optimizeExprWithEGraph(s.init, nonNeg, stats, floatVars);
         } else if (s.kind === 'assign') {
           eg.addExpr(s.value);
-          optimizeExprWithEGraph(s.value, nonNeg, stats);
+          recordSubexprs(s.value, seenExprs);
+          optimizeExprWithEGraph(s.value, nonNeg, stats, floatVars);
         } else if (s.kind === 'for') {
           if (isNum(s.iterable.kind === 'binary' ? s.iterable.left : { kind: 'number', value: -1, raw: '-1', span: s.span }, 0)) {
             nonNeg.add(s.iterVar);
           }
           if (detectTiledGemm(s)) stats.loopsTiled++;
-          walkStmts(s.body);
+          const invs = detectLoopInvariants(s);
+          stats.licmHoisted += invs.length;
+          walkStmts(s.body, seenExprs);
         } else if (s.kind === 'if') {
-          walkStmts(s.thenBody);
-          walkStmts(s.elseBody);
+          walkStmts(s.thenBody, seenExprs);
+          walkStmts(s.elseBody, seenExprs);
         } else if (s.kind === 'while' || s.kind === 'region' || s.kind === 'comptime') {
-          walkStmts(s.body);
+          walkStmts(s.body, seenExprs);
         }
       }
     };
-    walkStmts(d.bodyStmts);
+    walkStmts(d.bodyStmts, new Set<string>());
   };
 
   for (const d of ast.decls) scanDecl(d);

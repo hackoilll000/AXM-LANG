@@ -40,8 +40,10 @@ export interface IrResult {
     strengthReduced?: number;
     fmaContracted?: number;
     cseEliminated?: number;
+    licmHoisted?: number;
     fusionsApplied?: number;
     loopsTiled?: number;
+    autoNoalias?: number;
   };
 }
 
@@ -244,8 +246,10 @@ export function buildAndOptimizeIr(ast: AstModule): IrResult {
       strengthReduced: egStats.strengthReduced,
       fmaContracted: egStats.fmaContracted,
       cseEliminated: egStats.cseEliminated,
+      licmHoisted: egStats.licmHoisted,
       fusionsApplied: egStats.fusionsApplied,
       loopsTiled: egStats.loopsTiled,
+      autoNoalias: egStats.autoNoalias,
     },
   };
 }

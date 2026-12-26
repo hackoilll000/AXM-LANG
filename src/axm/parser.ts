@@ -59,6 +59,7 @@ export type Expr =
   | { kind: 'closure'; params: Array<{ name: string; typeText?: string }>; body: Expr; span: Span }
   | { kind: 'match'; subject: Expr; arms: Array<{ pattern: Expr | null; value: Expr; span: Span }>; span: Span }
   | { kind: 'call'; callee: Expr; args: Expr[]; typeArgs?: string[]; span: Span }
+  | { kind: 'try'; operand: Expr; span: Span }
   | { kind: 'unary'; op: string; operand: Expr; span: Span }
   | { kind: 'binary'; op: string; left: Expr; right: Expr; span: Span }
   | { kind: 'raw'; text: string; span: Span };
@@ -101,6 +102,7 @@ export type DeclKind =
   | 'struct'
   | 'enum'
   | 'trait'
+  | 'impl'
   | 'type'
   | 'const'
   | 'import'
@@ -521,7 +523,7 @@ export function parseAxm(source: string, file = 'main.axm'): ParseResult {
     }
 
     if (
-      kw === 'struct' || kw === 'enum' || kw === 'trait' || kw === 'view' ||
+      kw === 'struct' || kw === 'enum' || kw === 'trait' || kw === 'impl' || kw === 'view' ||
       kw === 'style' || kw === 'theme' || kw === 'i18n' || kw === 'server' ||
       kw === 'api' || kw === 'game' || kw === 'component' || kw === 'system' ||
       kw === 'query' || kw === 'route' || kw === 'actor'
@@ -774,7 +776,7 @@ function parseStmtList(
         if (out.length > 0 && t.span.line > startLine!) {
           // Allow multiline continuation after trailing binary op, comma, arrow, or match/struct opener
           const prev = out[out.length - 1];
-          if (prev.lexeme !== ',' && prev.kind !== 'OP' && prev.lexeme !== '=>') break;
+          if (prev.lexeme !== ',' && (prev.kind !== 'OP' || prev.lexeme === '?') && prev.lexeme !== '=>') break;
         }
       }
       if (t.lexeme === '(') parenDepth++;
@@ -1296,6 +1298,12 @@ function parseExprFromTokens(
         if (prop) {
           expr = { kind: 'member', object: expr, property: prop.lexeme, span: expr.span };
         }
+        continue;
+      }
+      // Postfix error-propagation operator: `expr?` (v7.0 SINGULARITY zero-overhead Result propagation)
+      if (tok.lexeme === '?') {
+        advance();
+        expr = { kind: 'try', operand: expr, span: expr.span };
         continue;
       }
       if (tok.lexeme === '[') {

@@ -142,6 +142,8 @@ export function analyzeSemantics(
         return collectExprHasTaint(expr.body);
       case 'match':
         return collectExprHasTaint(expr.subject) || expr.arms.some((a) => collectExprHasTaint(a.value));
+      case 'try':
+        return collectExprHasTaint(expr.operand);
       case 'raw':
         return containsTaintedRef(expr.text, taintedBindings, taintReturningFns);
       default:
@@ -897,10 +899,12 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'result_ok_f64', 'result_err_f64', 'result_is_ok_f64', 'result_unwrap_f64',
   'result_ok_str', 'result_err_str', 'result_is_ok_str', 'result_unwrap_str',
   'Arena', 'VecI64', 'VecF64', 'VecStr', 'HashMapStrI64', 'HashMapI64', 'ResultI64', 'ResultF64', 'ResultStr',
-  'StrSlice', 'str_slice', 'str_slice_sub', 'str_slice_eq', 'str_slice_len',
+  'StrSlice', 'str_slice', 'str_slice_sub', 'str_slice_eq', 'str_slice_len', 'str_slice_find_byte', 'str_slice_hash',
+  'BitSet', 'bitset_new', 'bitset_fill', 'bitset_get', 'bitset_set', 'bitset_clear', 'bitset_popcount', 'bitset_popcount_range', 'bitset_free',
+  'ChanI64', 'chan_i64_new', 'chan_i64_try_send', 'chan_i64_try_recv', 'chan_i64_len', 'chan_i64_free',
   'soa_alloc', 'soa_free',
   'region_alloc_f64', 'region_alloc_f32', 'region_alloc_i64', 'region_alloc_i32', 'region_alloc_u8',
-  'fma', 'select',
+  'fma', 'fmaf', 'select',
 ]);
 
 function findClosestSymbol(target: string, scope: Set<string>, globals: Set<string>): string | null {

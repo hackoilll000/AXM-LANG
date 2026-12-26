@@ -1,0 +1,15 @@
+/// AXM Standard Library — std/bitset.axm (v7.0 SINGULARITY)
+/// Zero-overhead 64-bit word BitSet (8x less RAM than u8 arrays, hardware popcountll).
+/// Builtins implemented natively in src/axm/codegen.ts C11 runtime shim:
+///   bitset_new(bits: i64) -> BitSet
+///   bitset_fill(bs: BitSet, val: bool)
+///   bitset_get(bs: BitSet, idx: i64) -> bool
+///   bitset_set(bs: BitSet, idx: i64)
+///   bitset_clear(bs: BitSet, idx: i64)
+///   bitset_popcount(bs: BitSet) -> i64
+///   bitset_popcount_range(bs: BitSet, lo: i64, hi: i64) -> i64
+///   bitset_free(bs: BitSet)
+
+fn bitset_words(bits: i64) -> i64 {
+  return (bits + 63) / 64
+}

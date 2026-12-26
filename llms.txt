@@ -1,16 +1,16 @@
-# AXM-LANG v6.0 APEX — LLM Quick Index
-> Zero-trust systems & hardware language: E-Graph superopt, loop fusion, 32x32 GEMM tiling, SoA, region arenas, comptime, `@compute`, C11/LLVM IR/Web/WGSL/SV. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
+# AXM-LANG v7.0 SINGULARITY — LLM Quick Index
+> Zero-trust systems & hardware language: E-Graph FMA/CSE/LICM, auto-noalias, loop fusion, 32x32 GEMM tiling, SoA, BitSet, ChanI64, `@compute`, `?`, `impl`, C11/LLVM IR/Web/WGSL/SV. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
 
 ## Single Source of Truth (Read First)
-- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified v6.0 syntax, builtins, matrix, Top 15 AI Mistakes.
+- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified v7.0 syntax, builtins, matrix, Top 15 AI Mistakes.
 - [Formal EBNF Grammar](docs/axm_grammar.ebnf) · [Agent Rules](AGENTS.md) · [Remediation Guide](docs/AXM_SKILL.md)
 
-## v6.0 APEX Primitives
-- Memory: `soa_alloc<T>(n)` / `soa_free(p)`, `region { region_alloc_* }`, `StrSlice` (`str_slice*`)
-- Compute: `@compute for`, `comptime fn` / `comptime { }`, E-Graph fusion & 32x32 GEMM tiling
+## v7.0 SINGULARITY Primitives
+- Memory & DS: `BitSet` (`bitset_*`, `popcountll`), `ChanI64` (lock-free MPMC), `soa_alloc<T>(n)`, `region {}`, SWAR `StrSlice` (`str_slice_find_byte`/`hash`)
+- Opt & Ergonomics: auto `restrict`/`noalias`, `fma`/`@llvm.fmuladd`, `AXM_FORCE_INLINE`, `@compute`/`@fast_math`, `impl Trait for T`, postfix `?` on `Result*`
 
 ## Standard Library (`std/`)
-- `core`, `math`, `str`, `anim`, `buf`, `arena`, `vec` (`VecI64`/`F64`/`Str`), `map` (`HashMap*`)
+- `core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`
 - `fs` (`fs.read`/`fs.write` gated), `net` (`net` gated), `json` (`json_get_str`/`i64`/`has_key`)
 
 ## Examples & Benchmarks
@@ -18,5 +18,5 @@
 
 ## Fast CLI Loop
 - Check: `npm run axm -- check <f.axm> --format=json` (emits `file`, `col`, `why`, `suggested_patch`)
-- Build: `npm run axm -- build <f.axm> --target=native|llvm|c11|web|wgsl|sv --release [--auto-pgo] [--fast-math] --out=<out>`
-- Test: `npm run axm -- test` (234/234 passing)
+- Build: `npm run axm -- build <f.axm> --target=native|llvm|c11|web|wgsl|sv --release [--fast-math] --out=<out>`
+- Test: `npm run axm -- test` (242/242 passing)

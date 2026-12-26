@@ -1,15 +1,15 @@
 #!/usr/bin/env tsx
 /**
- * AXM-LANG v6.0 APEX — Multi-Language & Compiler-Breakthrough Benchmark Arena
+ * AXM-LANG v7.0 SINGULARITY — Multi-Language & Compiler-Breakthrough Benchmark Arena
  * Creator: AYUSH MONDAL (YT: TRB FIREOPS) · License: Apache-2.0
  *
  * Compares REAL compiled binaries (and Python 3) across 6 heavyweight workloads:
  *   A1: Naive i-j-k 512x512 f64 GEMM (shows AXM's automatic 32x32 cache-tiled ii-kk-jj-i-k-j)
  *   A2: 10M Producer-Consumer Map+Reduce (shows AXM's automatic loop fusion)
- *   A3: 2,000-Body 3D N-Body, 25 steps (shows AXM soa_alloc<Body> vs idiomatic AoS)
- *   A4: 50,000,000 Sieve of Eratosthenes (memory bandwidth & arena allocation)
+ *   A3: 2,000-Body 3D N-Body, 25 steps (shows AXM soa_alloc<Body> + FMA + @fast_math + @compute)
+ *   A4: 50,000,000 Sieve of Eratosthenes (shows AXM BitSet 6.25 MB + __builtin_popcountll vs u8 50 MB)
  *   A5: 3,000,000 Collatz Branch Torture (single-core vs @compute multi-core)
- *   A6: Comptime + Zero-Copy StrSlice + Lexical Region Arena (2,000,000 iterations)
+ *   A6: Comptime + Zero-Copy SWAR StrSlice (8-byte fast-path) + Lexical Region Arena (2M iterations)
  *
  * Auto-detects: gcc, g++, clang, rustc, go, python3 (skips missing toolchains honestly).
  * Measures: byte-for-byte stdout parity, median & best wall ms (1 warmup + 5 runs),
@@ -425,6 +425,63 @@ pub fn main() -> i32 {
   io.print("nbody={chk}")
   return 0
 }`,
+    axmComputeSrc: `struct Body { px: f64, py: f64, pz: f64, vx: f64, vy: f64, vz: f64 }
+@fast
+@compute
+fn nbody_soa_fast(n: i32, steps: i32) -> i64 {
+  require n > 0
+  let b = soa_alloc<Body>(n)
+  for i in 0..n {
+    b.px[i] = (i % 100) * 0.1
+    b.py[i] = ((i / 100) % 100) * 0.1
+    b.pz[i] = (i % 17) * 0.2
+    b.vx[i] = 0.0
+    b.vy[i] = 0.0
+    b.vz[i] = 0.0
+  }
+  let dt: f64 = 0.01
+  let eps: f64 = 0.001
+  for s in 0..steps {
+    @compute for i in 0..n {
+      let mut fx: f64 = 0.0
+      let mut fy: f64 = 0.0
+      let mut fz: f64 = 0.0
+      let xi: f64 = b.px[i]
+      let yi: f64 = b.py[i]
+      let zi: f64 = b.pz[i]
+      for j in 0..n {
+        let dx: f64 = b.px[j] - xi
+        let dy: f64 = b.py[j] - yi
+        let dz: f64 = b.pz[j] - zi
+        let d2: f64 = dx * dx + dy * dy + dz * dz + eps
+        let inv: f64 = 1.0 / (d2 * sqrt(d2))
+        fx = fx + dx * inv
+        fy = fy + dy * inv
+        fz = fz + dz * inv
+      }
+      b.vx[i] = b.vx[i] + fx * dt
+      b.vy[i] = b.vy[i] + fy * dt
+      b.vz[i] = b.vz[i] + fz * dt
+    }
+    for i in 0..n {
+      b.px[i] = b.px[i] + b.vx[i] * dt
+      b.py[i] = b.py[i] + b.vy[i] * dt
+      b.pz[i] = b.pz[i] + b.vz[i] * dt
+    }
+  }
+  let mut energy: f64 = 0.0
+  for i in 0..n {
+    energy = energy + b.px[i] + b.py[i] + b.pz[i]
+  }
+  soa_free(b)
+  return energy
+}
+pub fn main() -> i32 {
+  let chk: i64 = nbody_soa_fast(2000, 25)
+  io.print("nbody={chk}")
+  return 0
+}`,
+    needsOmpAxm: true,
     cSrc: `#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -529,33 +586,27 @@ fn main() {
   },
   {
     id: 'A4_sieve_50m',
-    title: '50,000,000 Sieve of Eratosthenes (RAM Bandwidth)',
+    title: '50,000,000 Sieve of Eratosthenes (AXM BitSet 6.25 MB vs u8 50 MB)',
     axmSrc: `@fast
 fn sieve_count(limit: i32) -> i64 {
   require limit > 2
-  let mut count: i64 = 0
-  region {
-    let flags: [u8] = region_alloc_u8(limit + 1)
-    for i in 0..=limit {
-      flags[i] = 1
-    }
-    flags[0] = 0
-    flags[1] = 0
-    let mut p: i32 = 2
-    while p * p <= limit {
-      if flags[p] == 1 {
-        let mut m: i32 = p * p
-        while m <= limit {
-          flags[m] = 0
-          m = m + p
-        }
+  let bs: BitSet = bitset_new(limit + 1)
+  bitset_fill(bs, 1)
+  bitset_clear(bs, 0)
+  bitset_clear(bs, 1)
+  let mut p: i32 = 2
+  while p * p <= limit {
+    if bitset_get(bs, p) == 1 {
+      let mut m: i32 = p * p
+      while m <= limit {
+        bitset_clear(bs, m)
+        m = m + p
       }
-      p = p + 1
     }
-    for i in 2..=limit {
-      count = count + flags[i]
-    }
+    p = p + 1
   }
+  let count: i64 = bitset_popcount_range(bs, 0, limit + 1)
+  bitset_free(bs)
   return count
 }
 pub fn main() -> i32 {
@@ -905,7 +956,7 @@ function main(): void {
         results.push(r);
       }
 
-      // 2. AXM v6.0 (single-core GCC)
+      // 2. AXM v7.0 (single-core GCC)
       if (gccVer) {
         const t0 = performance.now();
         const compiled = compileAxm(w.axmSrc, toml, `${w.id}.axm`);
@@ -918,6 +969,8 @@ function main(): void {
             strengthReduced: s.strengthReduced ?? 0,
             fmaContracted: s.fmaContracted ?? 0,
             cseEliminated: s.cseEliminated ?? 0,
+            licmHoisted: s.licmHoisted ?? 0,
+            autoNoalias: s.autoNoalias ?? 0,
             fusionsApplied: s.fusionsApplied ?? 0,
             loopsTiled: s.loopsTiled ?? 0,
           },
@@ -929,25 +982,28 @@ function main(): void {
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('gcc', flags);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, 'AXM v6.0 (1T)', [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, 'AXM v7.0 (1T)', [bin], bin, compileMs, expectedOut));
       }
 
-      // 3. AXM v6.0 (@compute multi-core OpenMP)
+      // 3. AXM v7.0 (@compute multi-core OpenMP; adds -ffast-math when @fast_math present)
       if (gccVer && w.axmComputeSrc && w.needsOmpAxm) {
         const t0 = performance.now();
-        const compiled = compileAxm(w.axmComputeSrc, toml, `${w.id}_compute.axm`);
+        const isFastMath = w.axmComputeSrc.includes('@fast_math');
+        const compiled = compileAxm(w.axmComputeSrc, toml, `${w.id}_compute.axm`, isFastMath ? { fastMath: true } : undefined);
         if (!compiled.success) throw new Error(`AXM @compute failed for ${w.id}: ${JSON.stringify(compiled.diagnostics)}`);
         const cFile = path.join(tmpDir, `${w.id}_axm_omp.c`);
         const bin = path.join(tmpDir, `${w.id}_axm_omp`);
         fs.writeFileSync(cFile, compiled.c11, 'utf8');
         const flags = ['-O3', '-march=native', '-mtune=native', '-flto', '-funroll-loops', '-fomit-frame-pointer', '-fno-plt', '-fopenmp', '-std=c11', cFile, '-o', bin];
+        if (isFastMath) flags.push('-ffast-math', '-fno-math-errno');
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('gcc', flags);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, `AXM v6.0 (@compute ${cores}T)`, [bin], bin, compileMs, expectedOut));
+        const label = isFastMath ? `AXM v7.0 (@compute+@fast_math ${cores}T)` : `AXM v7.0 (@compute ${cores}T)`;
+        results.push(benchBin(w.id, label, [bin], bin, compileMs, expectedOut));
       }
 
-      // 4. AXM v6.0 (Clang auto-detected)
+      // 4. AXM v7.0 (Clang auto-detected)
       if (clangVer) {
         const t0 = performance.now();
         const compiled = compileAxm(w.axmSrc, toml, `${w.id}_clang.axm`);
@@ -958,7 +1014,7 @@ function main(): void {
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('clang', flags);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, 'AXM v6.0 (Clang)', [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, 'AXM v7.0 (Clang)', [bin], bin, compileMs, expectedOut));
       }
 
       // 5. C++20 (g++ -O3 -march=native -flto)
@@ -1024,9 +1080,9 @@ function main(): void {
         ) + '\n'
       );
     } else {
-      console.log(`AXM-LANG v6.0 APEX Benchmark Arena (${process.platform}/${process.arch}, ${cores} cores, warmup=${WARMUP}, runs=${RUNS})`);
+      console.log(`AXM-LANG v7.0 SINGULARITY Benchmark Arena (${process.platform}/${process.arch}, ${cores} cores, warmup=${WARMUP}, runs=${RUNS})`);
       console.log(`Toolchains: gcc=${gccVer ?? 'missing'} | g++=${gppVer ?? 'missing'} | clang=${clangVer ?? 'missing'} | rustc=${rustVer ?? 'missing'} | go=${goVer ?? 'missing'} | python3=${skipPython ? 'skipped (--no-python)' : (pyVer ?? 'missing')}\n`);
-      console.log('### AXM v6.0 Verified Compiler Pass Telemetry');
+      console.log('### AXM v7.0 Verified Compiler Pass Telemetry');
       for (const rep of irReports) {
         console.log(`- ${rep.id}: ${JSON.stringify(rep.stats)}`);
       }
