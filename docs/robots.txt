@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://hackoilll000.github.io/AXM-LANG/sitemap.xml
