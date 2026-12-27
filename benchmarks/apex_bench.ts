@@ -963,28 +963,33 @@ function main(): void {
   };
 
   try {
+    const allowFastMath = process.argv.includes('--fast-math');
+    const commonOptFlags = ['-O3', '-march=native', '-flto', '-s'];
+    if (allowFastMath) commonOptFlags.push('-ffast-math');
+    const mathNote = allowFastMath ? 'fast-math (ALL)' : 'strict IEEE-754';
+
     for (const w of WORKLOADS) {
       let expectedOut: string | null = null;
 
-      // 1. Pure C (GCC -O3 -march=native -flto)
+      // 1. Pure C (1T, identical flags)
       if (gccVer) {
         const cFile = path.join(tmpDir, `${w.id}_c.c`);
         const bin = path.join(tmpDir, `${w.id}_c`);
         fs.writeFileSync(cFile, w.cSrc, 'utf8');
-        const flags = ['-O3', '-march=native', '-flto', '-std=c11', cFile, '-o', bin];
+        const flags = [...commonOptFlags, '-std=c11', cFile, '-o', bin];
         if (w.needsMath) flags.push('-lm');
         const t0 = performance.now();
         execFileSync('gcc', flags);
         const compileMs = performance.now() - t0;
-        const r = benchBin(w.id, 'Pure C (-O3)', [bin], bin, compileMs, null);
+        const r = benchBin(w.id, `Pure C [1T] (${mathNote})`, [bin], bin, compileMs, null);
         expectedOut = r.stdout;
         results.push(r);
       }
 
-      // 2. AXM v8.0 (single-core GCC)
+      // 2. AXM (1T, identical flags — zero hidden GCC flags)
       if (gccVer) {
         const t0 = performance.now();
-        const compiled = compileAxm(w.axmSrc, toml, `${w.id}.axm`);
+        const compiled = compileAxm(w.axmSrc, toml, `${w.id}.axm`, { fastMath: allowFastMath });
         if (!compiled.success) throw new Error(`AXM compile failed for ${w.id}: ${JSON.stringify(compiled.diagnostics)}`);
         const s = compiled.ir.stats;
         irReports.push({
@@ -1004,67 +1009,64 @@ function main(): void {
         const cFile = path.join(tmpDir, `${w.id}_axm_gcc.c`);
         const bin = path.join(tmpDir, `${w.id}_axm_gcc`);
         fs.writeFileSync(cFile, compiled.c11, 'utf8');
-        const flags = ['-O3', '-march=native', '-mtune=native', '-flto', '-funroll-loops', '-fomit-frame-pointer', '-fno-plt', '-std=c11', cFile, '-o', bin];
+        const flags = [...commonOptFlags, '-std=c11', cFile, '-o', bin];
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('gcc', flags);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, 'AXM v8.0 (1T)', [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, `AXM v9.1 [1T] (${mathNote})`, [bin], bin, compileMs, expectedOut));
       }
 
-      // 3. AXM v8.0 (@compute multi-core OpenMP; adds -ffast-math when @fast_math present)
+      // 3. AXM (@compute OpenMP MT track — identical base flags + -fopenmp, same IEEE-754 rules)
       if (gccVer && w.axmComputeSrc && w.needsOmpAxm) {
         const t0 = performance.now();
-        const isFastMath = w.axmComputeSrc.includes('@fast_math');
-        const compiled = compileAxm(w.axmComputeSrc, toml, `${w.id}_compute.axm`, isFastMath ? { fastMath: true } : undefined);
+        const compiled = compileAxm(w.axmComputeSrc, toml, `${w.id}_compute.axm`, { fastMath: allowFastMath });
         if (!compiled.success) throw new Error(`AXM @compute failed for ${w.id}: ${JSON.stringify(compiled.diagnostics)}`);
         const cFile = path.join(tmpDir, `${w.id}_axm_omp.c`);
         const bin = path.join(tmpDir, `${w.id}_axm_omp`);
         fs.writeFileSync(cFile, compiled.c11, 'utf8');
-        const flags = ['-O3', '-march=native', '-mtune=native', '-flto', '-funroll-loops', '-fomit-frame-pointer', '-fno-plt', '-fopenmp', '-std=c11', cFile, '-o', bin];
-        if (isFastMath) flags.push('-ffast-math', '-fno-math-errno');
+        const flags = [...commonOptFlags, '-fopenmp', '-std=c11', cFile, '-o', bin];
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('gcc', flags);
         const compileMs = performance.now() - t0;
-        const label = isFastMath ? `AXM v8.0 (@compute+@fast_math ${cores}T)` : `AXM v8.0 (@compute ${cores}T)`;
-        results.push(benchBin(w.id, label, [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, `AXM v9.1 [MT ${cores}T @compute]`, [bin], bin, compileMs, expectedOut));
       }
 
-      // 4. AXM v8.0 (Clang auto-detected)
+      // 4. AXM (Clang auto-detected, identical flags)
       if (clangVer) {
         const t0 = performance.now();
-        const compiled = compileAxm(w.axmSrc, toml, `${w.id}_clang.axm`);
+        const compiled = compileAxm(w.axmSrc, toml, `${w.id}_clang.axm`, { fastMath: allowFastMath });
         const cFile = path.join(tmpDir, `${w.id}_axm_clang.c`);
         const bin = path.join(tmpDir, `${w.id}_axm_clang`);
         fs.writeFileSync(cFile, compiled.c11, 'utf8');
-        const flags = ['-O3', '-march=native', '-flto', '-funroll-loops', '-fomit-frame-pointer', '-std=c11', cFile, '-o', bin];
+        const flags = [...commonOptFlags, '-std=c11', cFile, '-o', bin];
         if (w.needsMath || compiled.c11.includes('#include <math.h>')) flags.push('-lm');
         execFileSync('clang', flags);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, 'AXM v8.0 (Clang)', [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, `AXM v9.1 Clang [1T] (${mathNote})`, [bin], bin, compileMs, expectedOut));
       }
 
-      // 5. C++20 (g++ -O3 -march=native -flto)
+      // 5. C++20 (1T, identical flags)
       if (gppVer) {
         const cppFile = path.join(tmpDir, `${w.id}.cpp`);
         const bin = path.join(tmpDir, `${w.id}_cpp`);
         fs.writeFileSync(cppFile, w.cppSrc, 'utf8');
-        const flags = ['-O3', '-march=native', '-flto', '-std=c++20', cppFile, '-o', bin];
+        const flags = [...commonOptFlags, '-std=c++20', cppFile, '-o', bin];
         if (w.needsMath) flags.push('-lm');
         const t0 = performance.now();
         execFileSync('g++', flags);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, 'C++20 (-O3)', [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, `C++20 [1T] (${mathNote})`, [bin], bin, compileMs, expectedOut));
       }
 
-      // 6. Rust (auto-detected)
+      // 6. Rust (1T, auto-detected)
       if (rustVer && w.rustSrc) {
         const rsFile = path.join(tmpDir, `${w.id}.rs`);
         const bin = path.join(tmpDir, `${w.id}_rs`);
         fs.writeFileSync(rsFile, w.rustSrc, 'utf8');
         const t0 = performance.now();
-        execFileSync('rustc', ['-C', 'opt-level=3', '-C', 'target-cpu=native', '-C', 'lto=fat', rsFile, '-o', bin]);
+        execFileSync('rustc', ['-C', 'opt-level=3', '-C', 'target-cpu=native', '-C', 'lto=fat', '-C', 'strip=symbols', rsFile, '-o', bin]);
         const compileMs = performance.now() - t0;
-        results.push(benchBin(w.id, 'Rust (-O3)', [bin], bin, compileMs, expectedOut));
+        results.push(benchBin(w.id, 'Rust [1T] (-O3 native)', [bin], bin, compileMs, expectedOut));
       }
 
       // 7. Python 3 (1 run, skip gracefully if >90s)
@@ -1089,6 +1091,8 @@ function main(): void {
             environment: {
               platform: `${process.platform}/${process.arch}`,
               cores,
+              flags: commonOptFlags.join(' '),
+              math: mathNote,
               gcc: gccVer,
               gpp: gppVer,
               clang: clangVer,
@@ -1106,9 +1110,10 @@ function main(): void {
         ) + '\n'
       );
     } else {
-      console.log(`AXM-LANG v8.0 OMNI-SOVEREIGN Benchmark Arena (${process.platform}/${process.arch}, ${cores} cores, warmup=${WARMUP}, runs=${RUNS})`);
+      console.log(`AXM-LANG v9.1 Ergonomics & Compiler-Pass Arena (${process.platform}/${process.arch}, ${cores} cores, flags="${commonOptFlags.join(' ')}", math=${mathNote}, warmup=${WARMUP}, runs=${RUNS})`);
+      console.log(`NOTE: For strict apples-to-apples Track A (identical algorithm, layout, flags, and thread count), run: npx tsx benchmarks/fair_bench.ts`);
       console.log(`Toolchains: gcc=${gccVer ?? 'missing'} | g++=${gppVer ?? 'missing'} | clang=${clangVer ?? 'missing'} | rustc=${rustVer ?? 'missing'} | go=${goVer ?? 'missing'} | python3=${skipPython ? 'skipped (--no-python)' : (pyVer ?? 'missing')}\n`);
-      console.log('### AXM v8.0 Verified Compiler Pass Telemetry');
+      console.log('### AXM v9.1 Verified Compiler Pass Telemetry');
       for (const rep of irReports) {
         console.log(`- ${rep.id}: ${JSON.stringify(rep.stats)}`);
       }

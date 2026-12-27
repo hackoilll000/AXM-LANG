@@ -1,0 +1,1000 @@
+/// AXM-LANG v10.0B Self-Hosted Compiler — Pure Freestanding WebAssembly (.wasm) Binary Emitter
+/// Emits compact, standalone WebAssembly MVP binaries directly from the AST without Node or clang.
+
+import "ast"
+
+fn vt_i32() -> i64 { return 127 }
+fn vt_i64() -> i64 { return 126 }
+fn vt_f32() -> i64 { return 125 }
+fn vt_f64() -> i64 { return 124 }
+fn vt_void() -> i64 { return 64 }
+
+fn axm_type_to_vt(t: str) -> i64 {
+  if str_eq(t, "") || str_eq(t, "void") || str_eq(t, "()") { return 0 }
+  if str_eq(t, "bool") || str_eq(t, "i32") || str_eq(t, "u32") || str_eq(t, "i16") || str_eq(t, "u16") || str_eq(t, "i8") || str_eq(t, "u8") || str_eq(t, "u1") {
+    return vt_i32()
+  }
+  if str_eq(t, "f32") { return vt_f32() }
+  if str_eq(t, "f64") || str_eq(t, "float") { return vt_f64() }
+  return vt_i64()
+}
+
+fn push_u32_leb(out: VecI64, val: i64) -> void {
+  let mut v: i64 = val
+  if v < 0 { v = 0 }
+  while true {
+    let b: i64 = v & 127
+    v = v >> 7
+    if v == 0 {
+      vec_i64_push(out, b)
+      break
+    }
+    vec_i64_push(out, b | 128)
+  }
+}
+
+fn push_s64_leb(out: VecI64, val: i64) -> void {
+  let mut v: i64 = val
+  while true {
+    let b: i64 = v & 127
+    if v >= 0 {
+      v = v >> 7
+    } else {
+      v = (v - b) / 128
+    }
+    let done: bool = (v == 0 && (b & 64) == 0) || (v == -1 && (b & 64) != 0)
+    if done {
+      vec_i64_push(out, b)
+      break
+    }
+    vec_i64_push(out, b | 128)
+  }
+}
+
+fn push_wasm_str(out: VecI64, s: str) -> void {
+  let n: i64 = str_len(s)
+  push_u32_leb(out, n)
+  for i in 0..n {
+    vec_i64_push(out, str_char_at(s, i) & 255)
+  }
+}
+
+fn push_section(out: VecI64, sec_id: i64, payload: VecI64) -> void {
+  vec_i64_push(out, sec_id & 255)
+  let n: i64 = vec_i64_len(payload)
+  push_u32_leb(out, n)
+  for i in 0..n {
+    vec_i64_push(out, vec_i64_get(payload, i) & 255)
+  }
+}
+
+fn push_vec(dst: VecI64, src: VecI64) -> void {
+  let n: i64 = vec_i64_len(src)
+  for i in 0..n {
+    vec_i64_push(dst, vec_i64_get(src, i) & 255)
+  }
+}
+
+struct WasmCtx {
+  p: AstPool,
+  fn_idx: HashMapStrI64,
+  fn_ret_vt: HashMapStrI64,
+  fn_decls: VecI64,
+}
+
+fn emit_wasm_cast(code: VecI64, from_vt: i64, to_vt: i64) -> void {
+  if from_vt == to_vt || to_vt == 0 { return }
+  if from_vt == vt_i64() && to_vt == vt_i32() { vec_i64_push(code, 167); return }
+  if from_vt == vt_f32() && to_vt == vt_i32() { vec_i64_push(code, 168); return }
+  if from_vt == vt_f64() && to_vt == vt_i32() { vec_i64_push(code, 170); return }
+  if from_vt == vt_i32() && to_vt == vt_i64() { vec_i64_push(code, 172); return }
+  if from_vt == vt_f32() && to_vt == vt_i64() { vec_i64_push(code, 174); return }
+  if from_vt == vt_f64() && to_vt == vt_i64() { vec_i64_push(code, 176); return }
+  if from_vt == vt_i32() && to_vt == vt_f32() { vec_i64_push(code, 178); return }
+  if from_vt == vt_i64() && to_vt == vt_f32() { vec_i64_push(code, 180); return }
+  if from_vt == vt_f64() && to_vt == vt_f32() { vec_i64_push(code, 182); return }
+  if from_vt == vt_i32() && to_vt == vt_f64() { vec_i64_push(code, 183); return }
+  if from_vt == vt_i64() && to_vt == vt_f64() { vec_i64_push(code, 185); return }
+  if from_vt == vt_f32() && to_vt == vt_f64() { vec_i64_push(code, 187); return }
+}
+
+fn wasm_promote_vt(a: i64, b: i64) -> i64 {
+  if a == vt_f64() || b == vt_f64() { return vt_f64() }
+  if a == vt_f32() || b == vt_f32() { return vt_f32() }
+  if a == vt_i64() || b == vt_i64() { return vt_i64() }
+  return vt_i32()
+}
+
+fn infer_expr_vt(w: WasmCtx, eid: i64, local_vts: HashMapStrI64, hint_vt: i64) -> i64 {
+  if eid < 0 { return vt_i64() }
+  let p: AstPool = w.p
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_bool() { return vt_i32() }
+  if k == ek_float() {
+    if hint_vt == vt_f32() { return vt_f32() }
+    return vt_f64()
+  }
+  if k == ek_int() {
+    if hint_vt == vt_i32() || hint_vt == vt_i64() || hint_vt == vt_f32() || hint_vt == vt_f64() {
+      return hint_vt
+    }
+    return vt_i64()
+  }
+  if k == ek_ident() {
+    let nm: str = vec_str_get(p.e_s1, eid)
+    let vt: i64 = map_str_i64_get(local_vts, nm)
+    if vt != 0 { return vt }
+    return vt_i64()
+  }
+  if k == ek_cast() {
+    return axm_type_to_vt(vec_str_get(p.e_s1, eid))
+  }
+  if k == ek_unary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    if str_eq(op, "!") { return vt_i32() }
+    return infer_expr_vt(w, vec_i64_get(p.e_a, eid), local_vts, hint_vt)
+  }
+  if k == ek_binary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    if str_eq(op, "==") || str_eq(op, "!=") || str_eq(op, "<") || str_eq(op, "<=") || str_eq(op, ">") || str_eq(op, ">=") || str_eq(op, "&&") || str_eq(op, "||") {
+      return vt_i32()
+    }
+    let l: i64 = vec_i64_get(p.e_a, eid)
+    let r: i64 = vec_i64_get(p.e_b, eid)
+    let lk: i64 = vec_i64_get(p.e_kind, l)
+    let rk: i64 = vec_i64_get(p.e_kind, r)
+    if lk == ek_int() && rk != ek_int() {
+      return infer_expr_vt(w, r, local_vts, hint_vt)
+    }
+    if rk == ek_int() && lk != ek_int() {
+      return infer_expr_vt(w, l, local_vts, hint_vt)
+    }
+    let lv: i64 = infer_expr_vt(w, l, local_vts, hint_vt)
+    let rv: i64 = infer_expr_vt(w, r, local_vts, hint_vt)
+    return wasm_promote_vt(lv, rv)
+  }
+  if k == ek_call() {
+    let cal: i64 = vec_i64_get(p.e_a, eid)
+    if vec_i64_get(p.e_kind, cal) == ek_ident() {
+      let nm: str = vec_str_get(p.e_s1, cal)
+      if str_eq(nm, "sqrt") || str_eq(nm, "floor") || str_eq(nm, "ceil") || str_eq(nm, "fabs") {
+        if hint_vt == vt_f32() { return vt_f32() }
+        return vt_f64()
+      }
+      if map_str_i64_has(w.fn_ret_vt, nm) {
+        return map_str_i64_get(w.fn_ret_vt, nm)
+      }
+    }
+    return vt_i64()
+  }
+  if k == ek_call_arg_mut() || k == ek_call_arg_move() {
+    return infer_expr_vt(w, vec_i64_get(p.e_a, eid), local_vts, hint_vt)
+  }
+  return vt_i64()
+}
+
+fn emit_float_lit_wasm(code: VecI64, raw: str, target_vt: i64) -> void {
+  let n: i64 = str_len(raw)
+  let mut neg: i64 = 0
+  let mut i: i64 = 0
+  if n > 0 && str_char_at(raw, 0) == 45 {
+    neg = 1
+    i = 1
+  }
+  let mut num: i64 = 0
+  let mut denom: i64 = 1
+  let mut after_dot: i64 = 0
+  let mut frac_digits: i64 = 0
+  while i < n {
+    let ch: i64 = str_char_at(raw, i)
+    if ch == 46 {
+      after_dot = 1
+      i = i + 1
+      continue
+    }
+    if ch >= 48 && ch <= 57 {
+      if after_dot == 0 || frac_digits < 15 {
+        num = num * 10 + (ch - 48)
+        if after_dot != 0 {
+          denom = denom * 10
+          frac_digits = frac_digits + 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  if neg != 0 { num = 0 - num }
+  vec_i64_push(code, 66)
+  push_s64_leb(code, num)
+  vec_i64_push(code, 185)
+  if denom > 1 {
+    vec_i64_push(code, 66)
+    push_s64_leb(code, denom)
+    vec_i64_push(code, 185)
+    vec_i64_push(code, 163)
+  }
+  if target_vt == vt_f32() {
+    vec_i64_push(code, 182)
+  }
+}
+
+fn emit_expr_wasm(
+  w: WasmCtx, code: VecI64, eid: i64, local_idxs: HashMapStrI64, local_vts: HashMapStrI64, want_vt: i64
+) -> i64 {
+  if eid < 0 { return 0 }
+  let p: AstPool = w.p
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+
+  if k == ek_int() {
+    let iv: i64 = str_to_i64(vec_str_get(p.e_s1, eid))
+    if want_vt == vt_i32() {
+      vec_i64_push(code, 65)
+      push_s64_leb(code, iv)
+      return vt_i32()
+    }
+    vec_i64_push(code, 66)
+    push_s64_leb(code, iv)
+    if want_vt == vt_f64() {
+      vec_i64_push(code, 185)
+      return vt_f64()
+    }
+    if want_vt == vt_f32() {
+      vec_i64_push(code, 180)
+      return vt_f32()
+    }
+    return vt_i64()
+  }
+
+  if k == ek_float() {
+    let mut fvt: i64 = vt_f64()
+    if want_vt == vt_f32() { fvt = vt_f32() }
+    emit_float_lit_wasm(code, vec_str_get(p.e_s1, eid), fvt)
+    emit_wasm_cast(code, fvt, want_vt)
+    if want_vt != 0 { return want_vt }
+    return fvt
+  }
+
+  if k == ek_bool() {
+    vec_i64_push(code, 65)
+    push_s64_leb(code, vec_i64_get(p.e_a, eid))
+    if want_vt != 0 {
+      emit_wasm_cast(code, vt_i32(), want_vt)
+      return want_vt
+    }
+    return vt_i32()
+  }
+
+  if k == ek_ident() {
+    let nm: str = vec_str_get(p.e_s1, eid)
+    let mut got_vt: i64 = vt_i64()
+    if map_str_i64_has(local_idxs, nm) {
+      let idx: i64 = map_str_i64_get(local_idxs, nm)
+      got_vt = map_str_i64_get(local_vts, nm)
+      vec_i64_push(code, 32)
+      push_u32_leb(code, idx)
+    } else {
+      vec_i64_push(code, 66)
+      push_s64_leb(code, 0)
+    }
+    if want_vt != 0 {
+      emit_wasm_cast(code, got_vt, want_vt)
+      return want_vt
+    }
+    return got_vt
+  }
+
+  if k == ek_cast() {
+    let to_vt: i64 = axm_type_to_vt(vec_str_get(p.e_s1, eid))
+    let from_vt: i64 = emit_expr_wasm(w, code, vec_i64_get(p.e_a, eid), local_idxs, local_vts, 0)
+    emit_wasm_cast(code, from_vt, to_vt)
+    if want_vt != 0 {
+      emit_wasm_cast(code, to_vt, want_vt)
+      return want_vt
+    }
+    return to_vt
+  }
+
+  if k == ek_call_arg_mut() || k == ek_call_arg_move() {
+    return emit_expr_wasm(w, code, vec_i64_get(p.e_a, eid), local_idxs, local_vts, want_vt)
+  }
+
+  if k == ek_unary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let inner: i64 = vec_i64_get(p.e_a, eid)
+    if str_eq(op, "!") {
+      let ivt: i64 = emit_expr_wasm(w, code, inner, local_idxs, local_vts, 0)
+      if ivt == vt_i64() {
+        vec_i64_push(code, 80)
+      } else {
+        emit_wasm_cast(code, ivt, vt_i32())
+        vec_i64_push(code, 69)
+      }
+      if want_vt != 0 {
+        emit_wasm_cast(code, vt_i32(), want_vt)
+        return want_vt
+      }
+      return vt_i32()
+    }
+    if str_eq(op, "-") {
+      let ivt: i64 = infer_expr_vt(w, inner, local_vts, want_vt)
+      if ivt == vt_f64() {
+        emit_expr_wasm(w, code, inner, local_idxs, local_vts, vt_f64())
+        vec_i64_push(code, 154)
+      } else {
+        if ivt == vt_f32() {
+          emit_expr_wasm(w, code, inner, local_idxs, local_vts, vt_f32())
+          vec_i64_push(code, 140)
+        } else {
+          if ivt == vt_i32() {
+            vec_i64_push(code, 65)
+            push_s64_leb(code, 0)
+            emit_expr_wasm(w, code, inner, local_idxs, local_vts, vt_i32())
+            vec_i64_push(code, 107)
+          } else {
+            vec_i64_push(code, 66)
+            push_s64_leb(code, 0)
+            emit_expr_wasm(w, code, inner, local_idxs, local_vts, vt_i64())
+            vec_i64_push(code, 125)
+          }
+        }
+      }
+      if want_vt != 0 {
+        emit_wasm_cast(code, ivt, want_vt)
+        return want_vt
+      }
+      return ivt
+    }
+    if str_eq(op, "~") {
+      let ivt: i64 = infer_expr_vt(w, inner, local_vts, want_vt)
+      if ivt == vt_i32() {
+        emit_expr_wasm(w, code, inner, local_idxs, local_vts, vt_i32())
+        vec_i64_push(code, 65)
+        push_s64_leb(code, -1)
+        vec_i64_push(code, 115)
+        return vt_i32()
+      }
+      emit_expr_wasm(w, code, inner, local_idxs, local_vts, vt_i64())
+      vec_i64_push(code, 66)
+      push_s64_leb(code, -1)
+      vec_i64_push(code, 133)
+      return vt_i64()
+    }
+  }
+
+  if k == ek_binary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let l: i64 = vec_i64_get(p.e_a, eid)
+    let r: i64 = vec_i64_get(p.e_b, eid)
+
+    if str_eq(op, "&&") {
+      emit_expr_wasm(w, code, l, local_idxs, local_vts, vt_i32())
+      vec_i64_push(code, 4)
+      vec_i64_push(code, vt_i32())
+      emit_expr_wasm(w, code, r, local_idxs, local_vts, vt_i32())
+      vec_i64_push(code, 65)
+      push_s64_leb(code, 0)
+      vec_i64_push(code, 71)
+      vec_i64_push(code, 5)
+      vec_i64_push(code, 65)
+      push_s64_leb(code, 0)
+      vec_i64_push(code, 11)
+      if want_vt != 0 {
+        emit_wasm_cast(code, vt_i32(), want_vt)
+        return want_vt
+      }
+      return vt_i32()
+    }
+    if str_eq(op, "||") {
+      emit_expr_wasm(w, code, l, local_idxs, local_vts, vt_i32())
+      vec_i64_push(code, 4)
+      vec_i64_push(code, vt_i32())
+      vec_i64_push(code, 65)
+      push_s64_leb(code, 1)
+      vec_i64_push(code, 5)
+      emit_expr_wasm(w, code, r, local_idxs, local_vts, vt_i32())
+      vec_i64_push(code, 65)
+      push_s64_leb(code, 0)
+      vec_i64_push(code, 71)
+      vec_i64_push(code, 11)
+      if want_vt != 0 {
+        emit_wasm_cast(code, vt_i32(), want_vt)
+        return want_vt
+      }
+      return vt_i32()
+    }
+
+    let is_cmp: bool = str_eq(op, "==") || str_eq(op, "!=") || str_eq(op, "<") || str_eq(op, "<=") || str_eq(op, ">") || str_eq(op, ">=")
+    let mut op_hint: i64 = want_vt
+    if is_cmp { op_hint = 0 }
+    let lk: i64 = vec_i64_get(p.e_kind, l)
+    let rk: i64 = vec_i64_get(p.e_kind, r)
+    let mut common_vt: i64 = vt_i64()
+    if lk == ek_int() && rk != ek_int() {
+      common_vt = infer_expr_vt(w, r, local_vts, op_hint)
+    } else {
+      if rk == ek_int() && lk != ek_int() {
+        common_vt = infer_expr_vt(w, l, local_vts, op_hint)
+      } else {
+        let lv: i64 = infer_expr_vt(w, l, local_vts, op_hint)
+        let rv: i64 = infer_expr_vt(w, r, local_vts, op_hint)
+        common_vt = wasm_promote_vt(lv, rv)
+      }
+    }
+
+    emit_expr_wasm(w, code, l, local_idxs, local_vts, common_vt)
+    emit_expr_wasm(w, code, r, local_idxs, local_vts, common_vt)
+
+    if is_cmp {
+      if common_vt == vt_i32() {
+        if str_eq(op, "==") { vec_i64_push(code, 70) }
+        if str_eq(op, "!=") { vec_i64_push(code, 71) }
+        if str_eq(op, "<") { vec_i64_push(code, 72) }
+        if str_eq(op, ">") { vec_i64_push(code, 74) }
+        if str_eq(op, "<=") { vec_i64_push(code, 76) }
+        if str_eq(op, ">=") { vec_i64_push(code, 78) }
+      } else {
+        if common_vt == vt_f32() {
+          if str_eq(op, "==") { vec_i64_push(code, 91) }
+          if str_eq(op, "!=") { vec_i64_push(code, 92) }
+          if str_eq(op, "<") { vec_i64_push(code, 93) }
+          if str_eq(op, ">") { vec_i64_push(code, 94) }
+          if str_eq(op, "<=") { vec_i64_push(code, 95) }
+          if str_eq(op, ">=") { vec_i64_push(code, 96) }
+        } else {
+          if common_vt == vt_f64() {
+            if str_eq(op, "==") { vec_i64_push(code, 97) }
+            if str_eq(op, "!=") { vec_i64_push(code, 98) }
+            if str_eq(op, "<") { vec_i64_push(code, 99) }
+            if str_eq(op, ">") { vec_i64_push(code, 100) }
+            if str_eq(op, "<=") { vec_i64_push(code, 101) }
+            if str_eq(op, ">=") { vec_i64_push(code, 102) }
+          } else {
+            if str_eq(op, "==") { vec_i64_push(code, 81) }
+            if str_eq(op, "!=") { vec_i64_push(code, 82) }
+            if str_eq(op, "<") { vec_i64_push(code, 83) }
+            if str_eq(op, ">") { vec_i64_push(code, 85) }
+            if str_eq(op, "<=") { vec_i64_push(code, 87) }
+            if str_eq(op, ">=") { vec_i64_push(code, 89) }
+          }
+        }
+      }
+      if want_vt != 0 {
+        emit_wasm_cast(code, vt_i32(), want_vt)
+        return want_vt
+      }
+      return vt_i32()
+    }
+
+    if common_vt == vt_i32() {
+      if str_eq(op, "+") || str_eq(op, "+%") { vec_i64_push(code, 106) }
+      if str_eq(op, "-") || str_eq(op, "-%") { vec_i64_push(code, 107) }
+      if str_eq(op, "*") || str_eq(op, "*%") { vec_i64_push(code, 108) }
+      if str_eq(op, "/") { vec_i64_push(code, 109) }
+      if str_eq(op, "%") { vec_i64_push(code, 111) }
+      if str_eq(op, "&") { vec_i64_push(code, 113) }
+      if str_eq(op, "|") { vec_i64_push(code, 114) }
+      if str_eq(op, "^") { vec_i64_push(code, 115) }
+      if str_eq(op, "<<") { vec_i64_push(code, 116) }
+      if str_eq(op, ">>") { vec_i64_push(code, 117) }
+    } else {
+      if common_vt == vt_f32() {
+        if str_eq(op, "+") { vec_i64_push(code, 146) }
+        if str_eq(op, "-") { vec_i64_push(code, 147) }
+        if str_eq(op, "*") { vec_i64_push(code, 148) }
+        if str_eq(op, "/") { vec_i64_push(code, 149) }
+      } else {
+        if common_vt == vt_f64() {
+          if str_eq(op, "+") { vec_i64_push(code, 160) }
+          if str_eq(op, "-") { vec_i64_push(code, 161) }
+          if str_eq(op, "*") { vec_i64_push(code, 162) }
+          if str_eq(op, "/") { vec_i64_push(code, 163) }
+        } else {
+          if str_eq(op, "+") || str_eq(op, "+%") { vec_i64_push(code, 124) }
+          if str_eq(op, "-") || str_eq(op, "-%") { vec_i64_push(code, 125) }
+          if str_eq(op, "*") || str_eq(op, "*%") { vec_i64_push(code, 126) }
+          if str_eq(op, "/") { vec_i64_push(code, 127) }
+          if str_eq(op, "%") { vec_i64_push(code, 129) }
+          if str_eq(op, "&") { vec_i64_push(code, 131) }
+          if str_eq(op, "|") { vec_i64_push(code, 132) }
+          if str_eq(op, "^") { vec_i64_push(code, 133) }
+          if str_eq(op, "<<") { vec_i64_push(code, 134) }
+          if str_eq(op, ">>") { vec_i64_push(code, 135) }
+        }
+      }
+    }
+    if want_vt != 0 {
+      emit_wasm_cast(code, common_vt, want_vt)
+      return want_vt
+    }
+    return common_vt
+  }
+
+  if k == ek_call() {
+    let cal: i64 = vec_i64_get(p.e_a, eid)
+    let astart: i64 = vec_i64_get(p.e_b, eid)
+    let acnt: i64 = vec_i64_get(p.e_c, eid)
+    if vec_i64_get(p.e_kind, cal) == ek_ident() {
+      let fnm: str = vec_str_get(p.e_s1, cal)
+      if str_eq(fnm, "sqrt") && acnt >= 1 {
+        let mut fvt: i64 = vt_f64()
+        if want_vt == vt_f32() { fvt = vt_f32() }
+        emit_expr_wasm(w, code, vec_i64_get(p.list_idx, astart), local_idxs, local_vts, fvt)
+        if fvt == vt_f32() { vec_i64_push(code, 145) } else { vec_i64_push(code, 159) }
+        if want_vt != 0 {
+          emit_wasm_cast(code, fvt, want_vt)
+          return want_vt
+        }
+        return fvt
+      }
+      if map_str_i64_has(w.fn_idx, fnm) {
+        let fidx: i64 = map_str_i64_get(w.fn_idx, fnm)
+        let di: i64 = vec_i64_get(w.fn_decls, fidx)
+        let pstart: i64 = vec_i64_get(p.d_a, di)
+        let pcnt: i64 = vec_i64_get(p.d_b, di)
+        for ai in 0..acnt {
+          let mut pvt: i64 = vt_i64()
+          if ai < pcnt {
+            pvt = axm_type_to_vt(vec_str_get(p.str_b, pstart + ai))
+          }
+          emit_expr_wasm(w, code, vec_i64_get(p.list_idx, astart + ai), local_idxs, local_vts, pvt)
+        }
+        vec_i64_push(code, 16)
+        push_u32_leb(code, fidx)
+        let rvt: i64 = map_str_i64_get(w.fn_ret_vt, fnm)
+        if rvt != 0 && want_vt != 0 {
+          emit_wasm_cast(code, rvt, want_vt)
+          return want_vt
+        }
+        return rvt
+      }
+    }
+    vec_i64_push(code, 66)
+    push_s64_leb(code, 0)
+    if want_vt != 0 {
+      emit_wasm_cast(code, vt_i64(), want_vt)
+      return want_vt
+    }
+    return vt_i64()
+  }
+
+  vec_i64_push(code, 66)
+  push_s64_leb(code, 0)
+  if want_vt != 0 {
+    emit_wasm_cast(code, vt_i64(), want_vt)
+    return want_vt
+  }
+  return vt_i64()
+}
+
+fn ensure_wasm_local(
+  nm: str, vt: i64, local_idxs: HashMapStrI64, local_vts: HashMapStrI64, extra_vts: VecI64, base_params: i64
+) -> i64 {
+  if map_str_i64_has(local_idxs, nm) {
+    return map_str_i64_get(local_idxs, nm)
+  }
+  let idx: i64 = base_params + vec_i64_len(extra_vts)
+  vec_i64_push(extra_vts, vt)
+  map_str_i64_set(local_idxs, nm, idx)
+  map_str_i64_set(local_vts, nm, vt)
+  return idx
+}
+
+fn collect_wasm_locals(
+  w: WasmCtx, start: i64, cnt: i64, local_idxs: HashMapStrI64, local_vts: HashMapStrI64, extra_vts: VecI64, base_params: i64
+) -> void {
+  let p: AstPool = w.p
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_let() {
+      let vn: str = vec_str_get(p.s_s1, sid)
+      let vty: str = vec_str_get(p.s_s2, sid)
+      let mut vt: i64 = axm_type_to_vt(vty)
+      if vt == 0 {
+        vt = infer_expr_vt(w, vec_i64_get(p.s_b, sid), local_vts, 0)
+      }
+      ensure_wasm_local(vn, vt, local_idxs, local_vts, extra_vts, base_params)
+    }
+    if k == sk_if() {
+      collect_wasm_locals(w, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), local_idxs, local_vts, extra_vts, base_params)
+      collect_wasm_locals(w, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), local_idxs, local_vts, extra_vts, base_params)
+    }
+    if k == sk_while() || k == sk_region() || k == sk_comptime() || k == sk_scope() {
+      collect_wasm_locals(w, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), local_idxs, local_vts, extra_vts, base_params)
+    }
+    if k == sk_provide() {
+      collect_wasm_locals(w, vec_i64_get(p.s_c, sid), vec_i64_get(p.s_d, sid), local_idxs, local_vts, extra_vts, base_params)
+    }
+    if k == sk_for() {
+      let iter: str = vec_str_get(p.s_s1, sid)
+      ensure_wasm_local(iter, vt_i64(), local_idxs, local_vts, extra_vts, base_params)
+      let end_nm: str = str_concat("_w_end_", i64_to_str(sid))
+      ensure_wasm_local(end_nm, vt_i64(), local_idxs, local_vts, extra_vts, base_params)
+      collect_wasm_locals(w, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), local_idxs, local_vts, extra_vts, base_params)
+    }
+  }
+}
+
+fn emit_stmts_wasm(
+  w: WasmCtx, code: VecI64, start: i64, cnt: i64,
+  local_idxs: HashMapStrI64, local_vts: HashMapStrI64, ret_vt: i64,
+  depth_box: VecI64, brk_frames: VecI64, cont_frames: VecI64
+) -> void {
+  let p: AstPool = w.p
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+
+    if k == sk_require() || k == sk_ensure() || k == sk_defer() {
+      continue
+    }
+
+    if k == sk_let() {
+      let vn: str = vec_str_get(p.s_s1, sid)
+      let idx: i64 = map_str_i64_get(local_idxs, vn)
+      let vt: i64 = map_str_i64_get(local_vts, vn)
+      emit_expr_wasm(w, code, vec_i64_get(p.s_b, sid), local_idxs, local_vts, vt)
+      vec_i64_push(code, 33)
+      push_u32_leb(code, idx)
+      continue
+    }
+
+    if k == sk_assign() {
+      let lhs: i64 = vec_i64_get(p.s_a, sid)
+      let rhs: i64 = vec_i64_get(p.s_b, sid)
+      let op: str = vec_str_get(p.s_s1, sid)
+      if vec_i64_get(p.e_kind, lhs) == ek_ident() {
+        let vn: str = vec_str_get(p.e_s1, lhs)
+        let idx: i64 = map_str_i64_get(local_idxs, vn)
+        let vt: i64 = map_str_i64_get(local_vts, vn)
+        if str_eq(op, "=") {
+          emit_expr_wasm(w, code, rhs, local_idxs, local_vts, vt)
+        } else {
+          vec_i64_push(code, 32)
+          push_u32_leb(code, idx)
+          emit_expr_wasm(w, code, rhs, local_idxs, local_vts, vt)
+          if vt == vt_i32() {
+            if str_eq(op, "+=") { vec_i64_push(code, 106) }
+            if str_eq(op, "-=") { vec_i64_push(code, 107) }
+            if str_eq(op, "*=") { vec_i64_push(code, 108) }
+            if str_eq(op, "/=") { vec_i64_push(code, 109) }
+          } else {
+            if vt == vt_f32() {
+              if str_eq(op, "+=") { vec_i64_push(code, 146) }
+              if str_eq(op, "-=") { vec_i64_push(code, 147) }
+              if str_eq(op, "*=") { vec_i64_push(code, 148) }
+              if str_eq(op, "/=") { vec_i64_push(code, 149) }
+            } else {
+              if vt == vt_f64() {
+                if str_eq(op, "+=") { vec_i64_push(code, 160) }
+                if str_eq(op, "-=") { vec_i64_push(code, 161) }
+                if str_eq(op, "*=") { vec_i64_push(code, 162) }
+                if str_eq(op, "/=") { vec_i64_push(code, 163) }
+              } else {
+                if str_eq(op, "+=") { vec_i64_push(code, 124) }
+                if str_eq(op, "-=") { vec_i64_push(code, 125) }
+                if str_eq(op, "*=") { vec_i64_push(code, 126) }
+                if str_eq(op, "/=") { vec_i64_push(code, 127) }
+              }
+            }
+          }
+        }
+        vec_i64_push(code, 33)
+        push_u32_leb(code, idx)
+      }
+      continue
+    }
+
+    if k == sk_return() {
+      let ve: i64 = vec_i64_get(p.s_a, sid)
+      if ve >= 0 && ret_vt != 0 {
+        emit_expr_wasm(w, code, ve, local_idxs, local_vts, ret_vt)
+      }
+      vec_i64_push(code, 15)
+      continue
+    }
+
+    if k == sk_expr() {
+      let gvt: i64 = emit_expr_wasm(w, code, vec_i64_get(p.s_a, sid), local_idxs, local_vts, 0)
+      if gvt != 0 { vec_i64_push(code, 26) }
+      continue
+    }
+
+    if k == sk_break() {
+      let nb: i64 = vec_i64_len(brk_frames)
+      if nb > 0 {
+        let tgt: i64 = vec_i64_get(brk_frames, nb - 1)
+        let cd: i64 = vec_i64_get(depth_box, 0)
+        vec_i64_push(code, 12)
+        push_u32_leb(code, (cd - 1) - tgt)
+      }
+      continue
+    }
+
+    if k == sk_continue() {
+      let nc: i64 = vec_i64_len(cont_frames)
+      if nc > 0 {
+        let tgt: i64 = vec_i64_get(cont_frames, nc - 1)
+        let cd: i64 = vec_i64_get(depth_box, 0)
+        vec_i64_push(code, 12)
+        push_u32_leb(code, (cd - 1) - tgt)
+      }
+      continue
+    }
+
+    if k == sk_if() {
+      emit_expr_wasm(w, code, vec_i64_get(p.s_a, sid), local_idxs, local_vts, vt_i32())
+      vec_i64_push(code, 4)
+      vec_i64_push(code, vt_void())
+      let cd0: i64 = vec_i64_get(depth_box, 0)
+      vec_i64_set(depth_box, 0, cd0 + 1)
+      emit_stmts_wasm(w, code, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), local_idxs, local_vts, ret_vt, depth_box, brk_frames, cont_frames)
+      let ec: i64 = vec_i64_get(p.s_e, sid)
+      if ec > 0 {
+        vec_i64_push(code, 5)
+        emit_stmts_wasm(w, code, vec_i64_get(p.s_d, sid), ec, local_idxs, local_vts, ret_vt, depth_box, brk_frames, cont_frames)
+      }
+      vec_i64_set(depth_box, 0, cd0)
+      vec_i64_push(code, 11)
+      continue
+    }
+
+    if k == sk_while() {
+      let d0: i64 = vec_i64_get(depth_box, 0)
+      vec_i64_push(code, 2)
+      vec_i64_push(code, vt_void())
+      vec_i64_push(brk_frames, d0)
+      vec_i64_push(code, 3)
+      vec_i64_push(code, vt_void())
+      vec_i64_push(cont_frames, d0 + 1)
+      vec_i64_set(depth_box, 0, d0 + 2)
+
+      emit_expr_wasm(w, code, vec_i64_get(p.s_a, sid), local_idxs, local_vts, vt_i32())
+      vec_i64_push(code, 69)
+      vec_i64_push(code, 13)
+      push_u32_leb(code, 1)
+
+      emit_stmts_wasm(w, code, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), local_idxs, local_vts, ret_vt, depth_box, brk_frames, cont_frames)
+
+      vec_i64_push(code, 12)
+      push_u32_leb(code, 0)
+      vec_i64_push(code, 11)
+      vec_i64_push(code, 11)
+      vec_i64_pop(cont_frames)
+      vec_i64_pop(brk_frames)
+      vec_i64_set(depth_box, 0, d0)
+      continue
+    }
+
+    if k == sk_for() {
+      let iter: str = vec_str_get(p.s_s1, sid)
+      let i_idx: i64 = map_str_i64_get(local_idxs, iter)
+      let end_nm: str = str_concat("_w_end_", i64_to_str(sid))
+      let end_idx: i64 = map_str_i64_get(local_idxs, end_nm)
+      let incl: i64 = vec_i64_get(p.s_c, sid)
+
+      emit_expr_wasm(w, code, vec_i64_get(p.s_a, sid), local_idxs, local_vts, vt_i64())
+      vec_i64_push(code, 33)
+      push_u32_leb(code, i_idx)
+
+      emit_expr_wasm(w, code, vec_i64_get(p.s_b, sid), local_idxs, local_vts, vt_i64())
+      vec_i64_push(code, 33)
+      push_u32_leb(code, end_idx)
+
+      let d0: i64 = vec_i64_get(depth_box, 0)
+      vec_i64_push(code, 2)
+      vec_i64_push(code, vt_void())
+      vec_i64_push(brk_frames, d0)
+      vec_i64_push(code, 3)
+      vec_i64_push(code, vt_void())
+
+      vec_i64_push(code, 32)
+      push_u32_leb(code, i_idx)
+      vec_i64_push(code, 32)
+      push_u32_leb(code, end_idx)
+      if incl != 0 { vec_i64_push(code, 85) } else { vec_i64_push(code, 89) }
+      vec_i64_push(code, 13)
+      push_u32_leb(code, 1)
+
+      vec_i64_push(code, 2)
+      vec_i64_push(code, vt_void())
+      vec_i64_push(cont_frames, d0 + 2)
+      vec_i64_set(depth_box, 0, d0 + 3)
+
+      emit_stmts_wasm(w, code, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), local_idxs, local_vts, ret_vt, depth_box, brk_frames, cont_frames)
+
+      vec_i64_pop(cont_frames)
+      vec_i64_set(depth_box, 0, d0 + 2)
+      vec_i64_push(code, 11)
+
+      vec_i64_push(code, 32)
+      push_u32_leb(code, i_idx)
+      vec_i64_push(code, 66)
+      push_s64_leb(code, 1)
+      vec_i64_push(code, 124)
+      vec_i64_push(code, 33)
+      push_u32_leb(code, i_idx)
+
+      vec_i64_push(code, 12)
+      push_u32_leb(code, 0)
+      vec_i64_push(code, 11)
+      vec_i64_push(code, 11)
+      vec_i64_pop(brk_frames)
+      vec_i64_set(depth_box, 0, d0)
+      continue
+    }
+
+    if k == sk_region() || k == sk_comptime() || k == sk_scope() {
+      emit_stmts_wasm(w, code, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), local_idxs, local_vts, ret_vt, depth_box, brk_frames, cont_frames)
+      continue
+    }
+    if k == sk_provide() {
+      emit_stmts_wasm(w, code, vec_i64_get(p.s_c, sid), vec_i64_get(p.s_d, sid), local_idxs, local_vts, ret_vt, depth_box, brk_frames, cont_frames)
+      continue
+    }
+  }
+}
+
+pub fn emit_wasm_bytes(p: AstPool) -> VecI64 {
+  let out: VecI64 = vec_i64_with_capacity(1024)
+  # WASM magic + version 1
+  vec_i64_push(out, 0)
+  vec_i64_push(out, 97)
+  vec_i64_push(out, 115)
+  vec_i64_push(out, 109)
+  vec_i64_push(out, 1)
+  vec_i64_push(out, 0)
+  vec_i64_push(out, 0)
+  vec_i64_push(out, 0)
+
+  let w: WasmCtx = WasmCtx {
+    p: p,
+    fn_idx: map_str_i64_new(),
+    fn_ret_vt: map_str_i64_new(),
+    fn_decls: vec_i64_new(),
+  }
+
+  let nd: i64 = vec_i64_len(p.d_kind)
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) == dk_fn() {
+      let fnm: str = vec_str_get(p.d_s1, di)
+      let fidx: i64 = vec_i64_len(w.fn_decls)
+      vec_i64_push(w.fn_decls, di)
+      map_str_i64_set(w.fn_idx, fnm, fidx)
+      map_str_i64_set(w.fn_ret_vt, fnm, axm_type_to_vt(vec_str_get(p.d_s2, di)))
+    }
+  }
+
+  let nf: i64 = vec_i64_len(w.fn_decls)
+
+  # Section 1: Type section (one entry per function)
+  let sec_type: VecI64 = vec_i64_new()
+  push_u32_leb(sec_type, nf)
+  for fi in 0..nf {
+    let di: i64 = vec_i64_get(w.fn_decls, fi)
+    let pstart: i64 = vec_i64_get(p.d_a, di)
+    let pcnt: i64 = vec_i64_get(p.d_b, di)
+    vec_i64_push(sec_type, 96)
+    push_u32_leb(sec_type, pcnt)
+    for pi in 0..pcnt {
+      vec_i64_push(sec_type, axm_type_to_vt(vec_str_get(p.str_b, pstart + pi)))
+    }
+    let rvt: i64 = axm_type_to_vt(vec_str_get(p.d_s2, di))
+    if rvt == 0 {
+      push_u32_leb(sec_type, 0)
+    } else {
+      push_u32_leb(sec_type, 1)
+      vec_i64_push(sec_type, rvt)
+    }
+  }
+  if nf > 0 { push_section(out, 1, sec_type) }
+  vec_i64_free(sec_type)
+
+  # Section 3: Function section
+  let sec_func: VecI64 = vec_i64_new()
+  push_u32_leb(sec_func, nf)
+  for fi in 0..nf {
+    push_u32_leb(sec_func, fi)
+  }
+  if nf > 0 { push_section(out, 3, sec_func) }
+  vec_i64_free(sec_func)
+
+  # Section 7: Export section (all pub functions + main)
+  let exp_idxs: VecI64 = vec_i64_new()
+  for fi in 0..nf {
+    let di: i64 = vec_i64_get(w.fn_decls, fi)
+    let mask: i64 = vec_i64_get(p.d_e, di)
+    let fnm: str = vec_str_get(p.d_s1, di)
+    if (mask & 1) != 0 || str_eq(fnm, "main") {
+      vec_i64_push(exp_idxs, fi)
+    }
+  }
+  let nexp: i64 = vec_i64_len(exp_idxs)
+  if nexp > 0 {
+    let sec_exp: VecI64 = vec_i64_new()
+    push_u32_leb(sec_exp, nexp)
+    for ei in 0..nexp {
+      let fi: i64 = vec_i64_get(exp_idxs, ei)
+      let di: i64 = vec_i64_get(w.fn_decls, fi)
+      push_wasm_str(sec_exp, vec_str_get(p.d_s1, di))
+      vec_i64_push(sec_exp, 0)
+      push_u32_leb(sec_exp, fi)
+    }
+    push_section(out, 7, sec_exp)
+    vec_i64_free(sec_exp)
+  }
+  vec_i64_free(exp_idxs)
+
+  # Section 10: Code section
+  let sec_code: VecI64 = vec_i64_new()
+  push_u32_leb(sec_code, nf)
+  for fi in 0..nf {
+    let di: i64 = vec_i64_get(w.fn_decls, fi)
+    let pstart: i64 = vec_i64_get(p.d_a, di)
+    let pcnt: i64 = vec_i64_get(p.d_b, di)
+    let bs: i64 = vec_i64_get(p.d_c, di)
+    let bc: i64 = vec_i64_get(p.d_d, di)
+    let rvt: i64 = axm_type_to_vt(vec_str_get(p.d_s2, di))
+
+    let local_idxs: HashMapStrI64 = map_str_i64_new()
+    let local_vts: HashMapStrI64 = map_str_i64_new()
+    let extra_vts: VecI64 = vec_i64_new()
+    for pi in 0..pcnt {
+      let pn: str = vec_str_get(p.str_a, pstart + pi)
+      let pvt: i64 = axm_type_to_vt(vec_str_get(p.str_b, pstart + pi))
+      map_str_i64_set(local_idxs, pn, pi)
+      map_str_i64_set(local_vts, pn, pvt)
+    }
+    collect_wasm_locals(w, bs, bc, local_idxs, local_vts, extra_vts, pcnt)
+
+    let body: VecI64 = vec_i64_new()
+    let ne: i64 = vec_i64_len(extra_vts)
+    push_u32_leb(body, ne)
+    for li in 0..ne {
+      push_u32_leb(body, 1)
+      vec_i64_push(body, vec_i64_get(extra_vts, li))
+    }
+
+    let depth_box: VecI64 = vec_i64_new()
+    vec_i64_push(depth_box, 0)
+    let brk_frames: VecI64 = vec_i64_new()
+    let cont_frames: VecI64 = vec_i64_new()
+    emit_stmts_wasm(w, body, bs, bc, local_idxs, local_vts, rvt, depth_box, brk_frames, cont_frames)
+    if rvt != 0 {
+      if bc == 0 {
+        vec_i64_push(body, 0)
+      } else {
+        let last_sid: i64 = vec_i64_get(p.list_idx, bs + bc - 1)
+        if vec_i64_get(p.s_kind, last_sid) != sk_return() {
+          vec_i64_push(body, 0)
+        }
+      }
+    }
+    vec_i64_push(body, 11)
+
+    push_u32_leb(sec_code, vec_i64_len(body))
+    push_vec(sec_code, body)
+
+    vec_i64_free(body)
+    vec_i64_free(depth_box)
+    vec_i64_free(brk_frames)
+    vec_i64_free(cont_frames)
+    vec_i64_free(extra_vts)
+    map_str_i64_free(local_idxs)
+    map_str_i64_free(local_vts)
+  }
+  if nf > 0 { push_section(out, 10, sec_code) }
+  vec_i64_free(sec_code)
+
+  map_str_i64_free(w.fn_idx)
+  map_str_i64_free(w.fn_ret_vt)
+  vec_i64_free(w.fn_decls)
+  return out
+}
+
+pub fn emit_wasm_file(p: AstPool, out_path: str) -> bool uses fs.write {
+  let bytes: VecI64 = emit_wasm_bytes(p)
+  let ok: bool = fs_write_u8_vec(out_path, bytes)
+  vec_i64_free(bytes)
+  return ok
+}

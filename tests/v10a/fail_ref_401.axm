@@ -1,0 +1,7 @@
+type Month = u8 where self >= 1 && self <= 12
+
+pub fn main() -> i32 {
+  let bad: Month = 13
+  io.print("{bad}")
+  return 0
+}

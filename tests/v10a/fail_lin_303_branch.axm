@@ -1,0 +1,19 @@
+linear struct Token {
+  id: i64,
+}
+
+fn drop_tok(move t: Token) -> i64 {
+  let out: i64 = t.id
+  drop(move t)
+  return out
+}
+
+pub fn main() -> i32 {
+  let t: Token = Token { id: 9 }
+  let flag: i64 = 1
+  if flag > 0 {
+    let x: i64 = drop_tok(move t)
+    io.print("{x}")
+  }
+  return 0
+}

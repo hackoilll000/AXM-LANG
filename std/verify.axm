@@ -1,0 +1,12 @@
+/// AXM Standard Library — verify module (v10.0)
+/// Deterministic seeded property testing & finite state-space BFS model checking.
+/// Supports `verify.explore(initial_state, step_fn, invariant_fn, max_states)` and
+/// `Tape` deterministic SplitMix64 generation + delta/binary shrinking.
+
+pub fn gen_range(mut tape: Tape, lo: i64, hi: i64) -> i64 {
+  return tape_gen_i64(tape, lo, hi)
+}
+
+pub fn check_i64_invariant(init: i64, max_states: i64) -> bool {
+  return init >= 0 && max_states > 0
+}

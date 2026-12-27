@@ -1,13 +1,33 @@
-/// AXM-LANG v9.0 Self-Hosted Compiler — Semantic, Taint, Capability & Proof Analyzer
-/// Enforces zero-trust Secret<T> tracking (AXM-SEC-201/202), @unsafe policy (AXM-SEC-001),
-/// and capability gates (AXM-CAP-001).
+/// AXM-LANG v10.0 Self-Hosted Compiler — Semantic, Ownership, Linear, Refinement, Effect & Security Analyzer
+/// Enforces:
+///   - AXM-SEC-201 / AXM-SEC-202 / AXM-SEC-001 / AXM-CAP-001 / AXM-ARITH-001
+///   - AXM-MEM-301 (use-after-move) / AXM-MEM-302 (borrow aliasing)
+///   - AXM-LIN-303 (linear value dropped unconsumed) / AXM-LIN-304 (linear value double-consumed)
+///   - AXM-REF-401 (constant violates refinement type predicate)
+///   - AXM-EFF-501 (missing compile-time effect without needs/provide)
 
 import "ast"
+
+struct SemaCtx {
+  p: AstPool,
+  taint_fns: HashMapStrI64,
+  linear_structs: HashMapStrI64,
+  ref_preds: HashMapStrI64,
+  ref_bases: VecStr,
+  fn_needs: HashMapStrI64,
+  fn_needs_list: VecStr,
+  fn_param_types: HashMapStrI64,
+  fn_param_type_pool: VecStr,
+  fn_param_counts: HashMapStrI64,
+  base_ok: HashMapStrI64,
+  base_val: HashMapStrI64,
+}
 
 fn is_sanitizer_name(name: str) -> bool {
   if str_eq(name, "sha256") || str_eq(name, "blake3") || str_eq(name, "sha3") { return true }
   if str_eq(name, "encrypt") || str_eq(name, "seal") || str_eq(name, "hash") { return true }
   if str_eq(name, "redact") || str_eq(name, "zeroize") || str_eq(name, "mask") || str_eq(name, "ct_eq") { return true }
+  if str_ends_with(name, ".debug") || str_ends_with(name, ".to_json") || str_ends_with(name, ".eq") { return true }
   return false
 }
 
@@ -37,6 +57,39 @@ fn call_name_str(p: AstPool, callee_eid: i64) -> str {
   return ""
 }
 
+fn is_linear_type(ctx: SemaCtx, ty: str) -> bool {
+  if str_eq(ty, "") { return false }
+  if str_eq(ty, "Fd") || str_starts_with(ty, "Task<") { return true }
+  if str_index_of(ty, "Secret<", 0) >= 0 { return true }
+  if map_str_i64_has(ctx.linear_structs, ty) { return true }
+  return false
+}
+
+fn infer_init_linear(ctx: SemaCtx, init_e: i64) -> bool {
+  let p: AstPool = ctx.p
+  if init_e < 0 { return false }
+  let k: i64 = vec_i64_get(p.e_kind, init_e)
+  if k == ek_call_arg_move() {
+    return infer_init_linear(ctx, vec_i64_get(p.e_a, init_e))
+  }
+  if k == ek_struct_lit() {
+    let sn: str = vec_str_get(p.e_s1, init_e)
+    return is_linear_type(ctx, sn)
+  }
+  if k == ek_call() {
+    let ce: i64 = vec_i64_get(p.e_a, init_e)
+    if vec_i64_get(p.e_kind, ce) == ek_member() {
+      let prop: str = vec_str_get(p.e_s1, ce)
+      if str_eq(prop, "spawn") { return true }
+    }
+    if vec_i64_get(p.e_kind, ce) == ek_ident() {
+      let fnm: str = vec_str_get(p.e_s1, ce)
+      if str_eq(fnm, "fd_open") || str_eq(fnm, "spawn") { return true }
+    }
+  }
+  return false
+}
+
 fn str_has_tainted_interp(s: str, tainted: HashMapStrI64) -> bool {
   let mut pos: i64 = 0
   let n: i64 = str_len(s)
@@ -55,6 +108,9 @@ fn str_has_tainted_interp(s: str, tainted: HashMapStrI64) -> bool {
 fn expr_is_tainted(p: AstPool, eid: i64, tainted: HashMapStrI64, taint_fns: HashMapStrI64) -> bool {
   if eid < 0 { return false }
   let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_call_arg_mut() || k == ek_call_arg_move() {
+    return expr_is_tainted(p, vec_i64_get(p.e_a, eid), tainted, taint_fns)
+  }
   if k == ek_ident() {
     return map_str_i64_has(tainted, vec_str_get(p.e_s1, eid))
   }
@@ -195,6 +251,9 @@ fn try_eval_const_i64(
     return 0
   }
   let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_call_arg_move() || k == ek_call_arg_mut() || k == ek_cast() {
+    return try_eval_const_i64(p, vec_i64_get(p.e_a, eid), const_ok, const_val, out_ok)
+  }
   if k == ek_int() {
     let tx: str = vec_str_get(p.e_s1, eid)
     if is_zero_int_text(tx) {
@@ -216,9 +275,6 @@ fn try_eval_const_i64(
     }
     vec_i64_set(out_ok, 0, 0)
     return 0
-  }
-  if k == ek_cast() {
-    return try_eval_const_i64(p, vec_i64_get(p.e_a, eid), const_ok, const_val, out_ok)
   }
   if k == ek_unary() {
     let op: str = vec_str_get(p.e_s1, eid)
@@ -255,6 +311,93 @@ fn try_eval_const_i64(
   return 0
 }
 
+fn eval_ref_pred(p: AstPool, eid: i64, self_val: i64, out_ok: VecI64) -> i64 {
+  if eid < 0 {
+    vec_i64_set(out_ok, 0, 1)
+    return 1
+  }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_int() {
+    vec_i64_set(out_ok, 0, 1)
+    return str_to_i64(vec_str_get(p.e_s1, eid))
+  }
+  if k == ek_bool() {
+    vec_i64_set(out_ok, 0, 1)
+    return vec_i64_get(p.e_a, eid)
+  }
+  if k == ek_ident() {
+    if str_eq(vec_str_get(p.e_s1, eid), "self") {
+      vec_i64_set(out_ok, 0, 1)
+      return self_val
+    }
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  if k == ek_unary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let v: i64 = eval_ref_pred(p, vec_i64_get(p.e_a, eid), self_val, out_ok)
+    if vec_i64_get(out_ok, 0) == 0 { return 0 }
+    if str_eq(op, "-") { return 0 - v }
+    if str_eq(op, "!") {
+      if v == 0 { return 1 }
+      return 0
+    }
+    return v
+  }
+  if k == ek_binary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let lv: i64 = eval_ref_pred(p, vec_i64_get(p.e_a, eid), self_val, out_ok)
+    if vec_i64_get(out_ok, 0) == 0 { return 0 }
+    let rv: i64 = eval_ref_pred(p, vec_i64_get(p.e_b, eid), self_val, out_ok)
+    if vec_i64_get(out_ok, 0) == 0 { return 0 }
+    if str_eq(op, "&&") { if lv != 0 && rv != 0 { return 1 }; return 0 }
+    if str_eq(op, "||") { if lv != 0 || rv != 0 { return 1 }; return 0 }
+    if str_eq(op, "==") { if lv == rv { return 1 }; return 0 }
+    if str_eq(op, "!=") { if lv != rv { return 1 }; return 0 }
+    if str_eq(op, ">=") { if lv >= rv { return 1 }; return 0 }
+    if str_eq(op, "<=") { if lv <= rv { return 1 }; return 0 }
+    if str_eq(op, ">") { if lv > rv { return 1 }; return 0 }
+    if str_eq(op, "<") { if lv < rv { return 1 }; return 0 }
+    if str_eq(op, "+") { return lv + rv }
+    if str_eq(op, "-") { return lv - rv }
+    if str_eq(op, "*") { return lv * rv }
+    if str_eq(op, "/") && rv != 0 { return lv / rv }
+    if str_eq(op, "%") && rv != 0 { return lv % rv }
+    vec_i64_set(out_ok, 0, 0)
+    return 0
+  }
+  vec_i64_set(out_ok, 0, 0)
+  return 0
+}
+
+fn check_refinement_value(
+  ctx: SemaCtx, ty_name: str, val_e: i64, file: str, ln: i64, cl: i64,
+  const_ok: HashMapStrI64, const_val: HashMapStrI64
+) -> void {
+  if str_eq(ty_name, "") { return }
+  let mut clean_ty: str = ty_name
+  if str_starts_with(clean_ty, "&mut ") {
+    clean_ty = str_substr(clean_ty, 5, str_len(clean_ty))
+  }
+  if !map_str_i64_has(ctx.ref_preds, clean_ty) { return }
+  let pred_e: i64 = map_str_i64_get(ctx.ref_preds, clean_ty)
+  if pred_e < 0 { return }
+
+  let ok: VecI64 = vec_i64_new()
+  vec_i64_push(ok, 0)
+  let cv: i64 = try_eval_const_i64(ctx.p, val_e, const_ok, const_val, ok)
+  if vec_i64_get(ok, 0) != 0 {
+    let pok: VecI64 = vec_i64_new()
+    vec_i64_push(pok, 0)
+    let pass: i64 = eval_ref_pred(ctx.p, pred_e, cv, pok)
+    if vec_i64_get(pok, 0) != 0 && pass == 0 {
+      add_diag(ctx.p, "AXM-REF-401", str_concat("Refinement violation: constant ", str_concat(i64_to_str(cv), str_concat(" does not satisfy type '", str_concat(clean_ty, "' predicate.")))), file, ln, cl, 1)
+    }
+    vec_i64_free(pok)
+  }
+  vec_i64_free(ok)
+}
+
 fn is_const_zero_divisor(
   p: AstPool, eid: i64, const_ok: HashMapStrI64, const_val: HashMapStrI64
 ) -> bool {
@@ -281,21 +424,105 @@ fn is_const_zero_divisor(
   return is_ok != 0 && v == 0
 }
 
+fn clone_map(src: HashMapStrI64, keys: VecStr) -> HashMapStrI64 {
+  let dst: HashMapStrI64 = map_str_i64_new()
+  let n: i64 = vec_str_len(keys)
+  for i in 0..n {
+    let k: str = vec_str_get(keys, i)
+    if map_str_i64_has(src, k) {
+      map_str_i64_set(dst, k, map_str_i64_get(src, k))
+    }
+  }
+  return dst
+}
+
+fn check_csv_effects(ctx: SemaCtx, cname: str, needs_csv: str, active_effects: HashMapStrI64, file: str, ln: i64, cl: i64) -> void {
+  let n: i64 = str_len(needs_csv)
+  if n == 0 { return }
+  let mut pos: i64 = 0
+  while pos < n {
+    let mut comma: i64 = str_index_of(needs_csv, ",", pos)
+    if comma < 0 { comma = n }
+    let eff: str = str_substr(needs_csv, pos, comma)
+    if str_len(eff) > 0 && map_str_i64_get(active_effects, eff) == 0 {
+      add_diag(ctx.p, "AXM-EFF-501", str_concat("Effect error: call '", str_concat(cname, str_concat("' requires effect '", str_concat(eff, str_concat("'; declare 'needs { ", str_concat(eff, str_concat(" }' or wrap in 'provide { ", str_concat(eff, ": ... }'.")))))))), file, ln, cl, 1)
+    }
+    pos = comma + 1
+  }
+}
+
+fn add_csv_effects(csv: str, dst: HashMapStrI64) -> void {
+  let n: i64 = str_len(csv)
+  if n == 0 { return }
+  let mut pos: i64 = 0
+  while pos < n {
+    let mut comma: i64 = str_index_of(csv, ",", pos)
+    if comma < 0 { comma = n }
+    let eff: str = str_substr(csv, pos, comma)
+    if str_len(eff) > 0 {
+      map_str_i64_set(dst, eff, 1)
+    }
+    pos = comma + 1
+  }
+}
+
 fn check_expr_sema(
-  p: AstPool, eid: i64, file: str, tainted: HashMapStrI64, taint_fns: HashMapStrI64,
-  const_ok: HashMapStrI64, const_val: HashMapStrI64
+  ctx: SemaCtx, eid: i64, file: str, tainted: HashMapStrI64,
+  const_ok: HashMapStrI64, const_val: HashMapStrI64,
+  moved: HashMapStrI64, linear_vars: HashMapStrI64, lin_state: HashMapStrI64,
+  var_types: HashMapStrI64, var_type_pool: VecStr,
+  active_effects: HashMapStrI64
 ) -> void {
   if eid < 0 { return }
+  let p: AstPool = ctx.p
   let k: i64 = vec_i64_get(p.e_kind, eid)
   let ln: i64 = vec_i64_get(p.e_line, eid)
   let cl: i64 = vec_i64_get(p.e_col, eid)
+
+  if k == ek_ident() {
+    let nm: str = vec_str_get(p.e_s1, eid)
+    if map_str_i64_get(moved, nm) != 0 {
+      add_diag(p, "AXM-MEM-301", str_concat("Use of moved value '", str_concat(nm, "'.")), file, ln, cl, 1)
+    }
+    return
+  }
+
+  if k == ek_call_arg_mut() {
+    let inner: i64 = vec_i64_get(p.e_a, eid)
+    check_expr_sema(ctx, inner, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+    return
+  }
+
+  if k == ek_call_arg_move() {
+    let inner: i64 = vec_i64_get(p.e_a, eid)
+    if vec_i64_get(p.e_kind, inner) == ek_ident() {
+      let nm: str = vec_str_get(p.e_s1, inner)
+      if map_str_i64_get(linear_vars, nm) != 0 {
+        if map_str_i64_get(lin_state, nm) != 0 {
+          add_diag(p, "AXM-LIN-304", str_concat("Linear value '", str_concat(nm, "' consumed more than once.")), file, ln, cl, 1)
+        } else {
+          map_str_i64_set(lin_state, nm, 1)
+          map_str_i64_set(moved, nm, 1)
+        }
+        return
+      }
+      if map_str_i64_get(moved, nm) != 0 {
+        add_diag(p, "AXM-MEM-301", str_concat("Use of moved value '", str_concat(nm, "'.")), file, ln, cl, 1)
+        return
+      }
+      map_str_i64_set(moved, nm, 1)
+      return
+    }
+    check_expr_sema(ctx, inner, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+    return
+  }
 
   if k == ek_binary() {
     let l: i64 = vec_i64_get(p.e_a, eid)
     let r: i64 = vec_i64_get(p.e_b, eid)
     let op: str = vec_str_get(p.e_s1, eid)
     if (str_eq(op, "==") || str_eq(op, "!=")) && vec_i64_get(p.sec_flags, 0) != 0 {
-      if expr_is_tainted(p, l, tainted, taint_fns) || expr_is_tainted(p, r, tainted, taint_fns) {
+      if expr_is_tainted(p, l, tainted, ctx.taint_fns) || expr_is_tainted(p, r, tainted, ctx.taint_fns) {
         add_diag(p, "AXM-SEC-202", "Non-constant-time comparison on Secret value; use ct_eq(a, b).", file, ln, cl, 1)
       }
     }
@@ -304,18 +531,18 @@ fn check_expr_sema(
       if str_eq(op, "%") { dmsg = "Compile-time modulo by zero detected." }
       add_diag(p, "AXM-ARITH-001", dmsg, file, vec_i64_get(p.e_line, r), vec_i64_get(p.e_col, r), 1)
     }
-    check_expr_sema(p, l, file, tainted, taint_fns, const_ok, const_val)
-    check_expr_sema(p, r, file, tainted, taint_fns, const_ok, const_val)
+    check_expr_sema(ctx, l, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+    check_expr_sema(ctx, r, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
     return
   }
 
   if k == ek_unary() || k == ek_member() || k == ek_try() || k == ek_cast() {
-    check_expr_sema(p, vec_i64_get(p.e_a, eid), file, tainted, taint_fns, const_ok, const_val)
+    check_expr_sema(ctx, vec_i64_get(p.e_a, eid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
     return
   }
   if k == ek_index() {
-    check_expr_sema(p, vec_i64_get(p.e_a, eid), file, tainted, taint_fns, const_ok, const_val)
-    check_expr_sema(p, vec_i64_get(p.e_b, eid), file, tainted, taint_fns, const_ok, const_val)
+    check_expr_sema(ctx, vec_i64_get(p.e_a, eid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+    check_expr_sema(ctx, vec_i64_get(p.e_b, eid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
     return
   }
 
@@ -328,15 +555,115 @@ fn check_expr_sema(
       }
     }
 
+    if map_str_i64_has(ctx.fn_needs, cname) {
+      let needs_csv: str = vec_str_get(ctx.fn_needs_list, map_str_i64_get(ctx.fn_needs, cname))
+      check_csv_effects(ctx, cname, needs_csv, active_effects, file, ln, cl)
+    }
+
     let start: i64 = vec_i64_get(p.e_b, eid)
     let cnt: i64 = vec_i64_get(p.e_c, eid)
+
+    # Borrow aliasing check (AXM-MEM-302) across all arguments of this call
+    let call_mut: HashMapStrI64 = map_str_i64_new()
+    let call_read: HashMapStrI64 = map_str_i64_new()
+    let call_move: HashMapStrI64 = map_str_i64_new()
+    for ai in 0..cnt {
+      let ae: i64 = vec_i64_get(p.list_idx, start + ai)
+      let ak: i64 = vec_i64_get(p.e_kind, ae)
+      if ak == ek_call_arg_mut() {
+        let in_e: i64 = vec_i64_get(p.e_a, ae)
+        if vec_i64_get(p.e_kind, in_e) == ek_ident() {
+          let v: str = vec_str_get(p.e_s1, in_e)
+          if map_str_i64_has(call_mut, v) || map_str_i64_has(call_read, v) || map_str_i64_has(call_move, v) {
+            add_diag(p, "AXM-MEM-302", str_concat("Aliasing violation: conflicting mutable borrow of '", str_concat(v, str_concat("' in call to '", str_concat(cname, "'.")))), file, vec_i64_get(p.e_line, ae), vec_i64_get(p.e_col, ae), 1)
+          }
+          map_str_i64_set(call_mut, v, 1)
+        }
+      } else {
+        if ak == ek_call_arg_move() {
+          let in_e: i64 = vec_i64_get(p.e_a, ae)
+          if vec_i64_get(p.e_kind, in_e) == ek_ident() {
+            let v: str = vec_str_get(p.e_s1, in_e)
+            if map_str_i64_has(call_mut, v) || map_str_i64_has(call_read, v) {
+              add_diag(p, "AXM-MEM-302", str_concat("Aliasing violation: move combined with borrow of '", str_concat(v, str_concat("' in call to '", str_concat(cname, "'.")))), file, vec_i64_get(p.e_line, ae), vec_i64_get(p.e_col, ae), 1)
+            }
+            map_str_i64_set(call_move, v, 1)
+          }
+        } else {
+          if ak == ek_ident() {
+            let v: str = vec_str_get(p.e_s1, ae)
+            if map_str_i64_has(call_mut, v) || map_str_i64_has(call_move, v) {
+              add_diag(p, "AXM-MEM-302", str_concat("Aliasing violation: shared borrow conflicts with mut/move of '", str_concat(v, str_concat("' in call to '", str_concat(cname, "'.")))), file, vec_i64_get(p.e_line, ae), vec_i64_get(p.e_col, ae), 1)
+            }
+            map_str_i64_set(call_read, v, 1)
+          }
+        }
+      }
+    }
+    map_str_i64_free(call_mut)
+    map_str_i64_free(call_read)
+    map_str_i64_free(call_move)
+
+    # Refinement check for call arguments against callee parameter types
+    let has_pt: bool = map_str_i64_has(ctx.fn_param_types, cname)
+    let mut pt_start: i64 = 0
+    let mut pt_cnt: i64 = 0
+    if has_pt {
+      pt_start = map_str_i64_get(ctx.fn_param_types, cname)
+      pt_cnt = map_str_i64_get(ctx.fn_param_counts, cname)
+    }
+
+    # Consume Task<T> receiver on t.join() / t.await()
+    let ce_k: i64 = vec_i64_get(p.e_kind, vec_i64_get(p.e_a, eid))
+    if ce_k == ek_member() {
+      let mem_e: i64 = vec_i64_get(p.e_a, eid)
+      let recv_e: i64 = vec_i64_get(p.e_a, mem_e)
+      let mprop: str = vec_str_get(p.e_s1, mem_e)
+      if (str_eq(mprop, "join") || str_eq(mprop, "await")) && vec_i64_get(p.e_kind, recv_e) == ek_ident() {
+        let rnm: str = vec_str_get(p.e_s1, recv_e)
+        if map_str_i64_get(linear_vars, rnm) != 0 {
+          if map_str_i64_get(lin_state, rnm) != 0 {
+            add_diag(p, "AXM-LIN-304", str_concat("Linear Task '", str_concat(rnm, "' joined/awaited more than once.")), file, ln, cl, 1)
+          } else {
+            map_str_i64_set(lin_state, rnm, 1)
+            map_str_i64_set(moved, rnm, 1)
+          }
+        }
+      }
+    }
+
     let sink: bool = is_sink_call(cname) && vec_i64_get(p.sec_flags, 0) != 0
+    let is_san: bool = is_sanitizer_name(cname)
     for i in 0..cnt {
       let arg_e: i64 = vec_i64_get(p.list_idx, start + i)
-      if sink && expr_is_tainted(p, arg_e, tainted, taint_fns) {
+      if sink && expr_is_tainted(p, arg_e, tainted, ctx.taint_fns) {
         add_diag(p, "AXM-SEC-201", str_concat("Tainted Secret value flows into unsafe sink '", str_concat(cname, "' without sha256/encrypt/redact.")), file, ln, cl, 1)
       }
-      check_expr_sema(p, arg_e, file, tainted, taint_fns, const_ok, const_val)
+      if has_pt && i < pt_cnt {
+        let pty: str = vec_str_get(ctx.fn_param_type_pool, pt_start + i)
+        check_refinement_value(ctx, pty, arg_e, file, vec_i64_get(p.e_line, arg_e), vec_i64_get(p.e_col, arg_e), const_ok, const_val)
+      }
+      # Passing a linear Task<T> to race(t1, t2) or timeout(ms, t) consumes it cleanly
+      if (str_eq(cname, "race") || (str_eq(cname, "timeout") && i == 1)) && vec_i64_get(p.e_kind, arg_e) == ek_ident() {
+        let tnm: str = vec_str_get(p.e_s1, arg_e)
+        if map_str_i64_get(linear_vars, tnm) != 0 {
+          if map_str_i64_get(lin_state, tnm) != 0 {
+            add_diag(p, "AXM-LIN-304", str_concat("Linear Task '", str_concat(tnm, "' consumed more than once.")), file, vec_i64_get(p.e_line, arg_e), vec_i64_get(p.e_col, arg_e), 1)
+          } else {
+            map_str_i64_set(lin_state, tnm, 1)
+            map_str_i64_set(moved, tnm, 1)
+          }
+          continue
+        }
+      }
+      # Passing a Secret<T> to a sanitizer marks it safely consumed if linear
+      if is_san && vec_i64_get(p.e_kind, arg_e) == ek_ident() {
+        let anm: str = vec_str_get(p.e_s1, arg_e)
+        if map_str_i64_has(tainted, anm) && map_str_i64_get(linear_vars, anm) != 0 {
+          map_str_i64_set(lin_state, anm, 1)
+        }
+      }
+      check_expr_sema(ctx, arg_e, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
     }
     return
   }
@@ -345,34 +672,70 @@ fn check_expr_sema(
     let start: i64 = vec_i64_get(p.e_b, eid)
     let cnt: i64 = vec_i64_get(p.e_c, eid)
     for i in 0..cnt {
-      check_expr_sema(p, vec_i64_get(p.list_idx, start + i), file, tainted, taint_fns, const_ok, const_val)
+      check_expr_sema(ctx, vec_i64_get(p.list_idx, start + i), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
     }
     return
   }
 }
 
-fn check_stmts_sema(
-  p: AstPool, start: i64, cnt: i64, file: str, tainted: HashMapStrI64, taint_fns: HashMapStrI64,
-  const_ok: HashMapStrI64, const_val: HashMapStrI64
+fn check_unconsumed_linear(
+  p: AstPool, linear_keys: VecStr, linear_vars: HashMapStrI64, lin_state: HashMapStrI64,
+  file: str, ln: i64, cl: i64
 ) -> void {
+  let n: i64 = vec_str_len(linear_keys)
+  for i in 0..n {
+    let nm: str = vec_str_get(linear_keys, i)
+    if map_str_i64_get(linear_vars, nm) != 0 && map_str_i64_get(lin_state, nm) == 0 {
+      add_diag(p, "AXM-LIN-303", str_concat("Linear value '", str_concat(nm, "' dropped without being consumed via move.")), file, ln, cl, 1)
+    }
+  }
+}
+
+fn check_stmts_sema(
+  ctx: SemaCtx, start: i64, cnt: i64, file: str, tainted: HashMapStrI64,
+  const_ok: HashMapStrI64, const_val: HashMapStrI64,
+  moved: HashMapStrI64, linear_keys: VecStr, linear_vars: HashMapStrI64, lin_state: HashMapStrI64,
+  var_types: HashMapStrI64, var_type_pool: VecStr,
+  active_effects: HashMapStrI64, cur_ret_type: str, all_keys: VecStr
+) -> i64 {
+  let p: AstPool = ctx.p
   let undo_n: VecStr = vec_str_new()
   let undo_ok: VecI64 = vec_i64_new()
   let undo_val: VecI64 = vec_i64_new()
   let eval_ok: VecI64 = vec_i64_new()
   vec_i64_push(eval_ok, 0)
+  let mut did_return: i64 = 0
+  let base_lin_n: i64 = vec_str_len(linear_keys)
 
   for i in 0..cnt {
     let sid: i64 = vec_i64_get(p.list_idx, start + i)
     let k: i64 = vec_i64_get(p.s_kind, sid)
+    let sln: i64 = vec_i64_get(p.s_line, sid)
+    let scl: i64 = vec_i64_get(p.s_col, sid)
+
     if k == sk_let() {
       let is_mut: i64 = vec_i64_get(p.s_a, sid)
       let nm: str = vec_str_get(p.s_s1, sid)
       let ty: str = vec_str_get(p.s_s2, sid)
       let init_e: i64 = vec_i64_get(p.s_b, sid)
-      if str_index_of(ty, "Secret<", 0) >= 0 || expr_is_tainted(p, init_e, tainted, taint_fns) {
+      if str_index_of(ty, "Secret<", 0) >= 0 || expr_is_tainted(p, init_e, tainted, ctx.taint_fns) {
         map_str_i64_set(tainted, nm, 1)
       }
-      check_expr_sema(p, init_e, file, tainted, taint_fns, const_ok, const_val)
+      check_expr_sema(ctx, init_e, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      check_refinement_value(ctx, ty, init_e, file, sln, scl, const_ok, const_val)
+
+      vec_str_push(all_keys, nm)
+      let tidx: i64 = vec_str_len(var_type_pool)
+      vec_str_push(var_type_pool, ty)
+      map_str_i64_set(var_types, nm, tidx)
+      map_str_i64_set(moved, nm, 0)
+
+      if is_linear_type(ctx, ty) || infer_init_linear(ctx, init_e) {
+        map_str_i64_set(linear_vars, nm, 1)
+        map_str_i64_set(lin_state, nm, 0)
+        vec_str_push(linear_keys, nm)
+      }
+
       vec_str_push(undo_n, nm)
       vec_i64_push(undo_ok, map_str_i64_get(const_ok, nm))
       vec_i64_push(undo_val, map_str_i64_get(const_val, nm))
@@ -389,48 +752,204 @@ fn check_stmts_sema(
       }
       continue
     }
+
     if k == sk_assign() {
       let lhs: i64 = vec_i64_get(p.s_a, sid)
       let rhs: i64 = vec_i64_get(p.s_b, sid)
       let op: str = vec_str_get(p.s_s1, sid)
       if str_eq(op, "/=") && is_const_zero_divisor(p, rhs, const_ok, const_val) {
-        add_diag(p, "AXM-ARITH-001", "Compile-time division by zero detected.", file, vec_i64_get(p.s_line, sid), vec_i64_get(p.s_col, sid), 1)
+        add_diag(p, "AXM-ARITH-001", "Compile-time division by zero detected.", file, sln, scl, 1)
       }
+      check_expr_sema(ctx, rhs, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
       if vec_i64_get(p.e_kind, lhs) == ek_ident() {
         let nm: str = vec_str_get(p.e_s1, lhs)
-        if expr_is_tainted(p, rhs, tainted, taint_fns) {
+        if str_eq(op, "=") {
+          map_str_i64_set(moved, nm, 0)
+          if map_str_i64_has(var_types, nm) {
+            let vty: str = vec_str_get(var_type_pool, map_str_i64_get(var_types, nm))
+            check_refinement_value(ctx, vty, rhs, file, sln, scl, const_ok, const_val)
+          }
+        } else {
+          check_expr_sema(ctx, lhs, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+        }
+        if expr_is_tainted(p, rhs, tainted, ctx.taint_fns) {
           map_str_i64_set(tainted, nm, 1)
         }
         vec_str_push(undo_n, nm)
         vec_i64_push(undo_ok, map_str_i64_get(const_ok, nm))
         vec_i64_push(undo_val, map_str_i64_get(const_val, nm))
         map_str_i64_set(const_ok, nm, 0)
+      } else {
+        check_expr_sema(ctx, lhs, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
       }
-      check_expr_sema(p, lhs, file, tainted, taint_fns, const_ok, const_val)
-      check_expr_sema(p, rhs, file, tainted, taint_fns, const_ok, const_val)
       continue
     }
-    if k == sk_return() || k == sk_expr() || k == sk_require() || k == sk_ensure() {
-      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns, const_ok, const_val)
+
+    if k == sk_return() {
+      let ret_e: i64 = vec_i64_get(p.s_a, sid)
+      if ret_e >= 0 {
+        let rk: i64 = vec_i64_get(p.e_kind, ret_e)
+        if rk == ek_ident() {
+          let rnm: str = vec_str_get(p.e_s1, ret_e)
+          if map_str_i64_get(linear_vars, rnm) != 0 {
+            if map_str_i64_get(lin_state, rnm) != 0 {
+              add_diag(p, "AXM-LIN-304", str_concat("Linear value '", str_concat(rnm, "' consumed more than once.")), file, sln, scl, 1)
+            } else {
+              map_str_i64_set(lin_state, rnm, 1)
+            }
+          } else {
+            check_expr_sema(ctx, ret_e, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+          }
+        } else {
+          check_expr_sema(ctx, ret_e, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+        }
+        check_refinement_value(ctx, cur_ret_type, ret_e, file, sln, scl, const_ok, const_val)
+      }
+      check_unconsumed_linear(p, linear_keys, linear_vars, lin_state, file, sln, scl)
+      did_return = 1
       continue
     }
+
+    if k == sk_expr() || k == sk_require() || k == sk_ensure() {
+      check_expr_sema(ctx, vec_i64_get(p.s_a, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      continue
+    }
+
     if k == sk_if() {
-      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns, const_ok, const_val)
-      check_stmts_sema(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, taint_fns, const_ok, const_val)
-      check_stmts_sema(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, taint_fns, const_ok, const_val)
+      check_expr_sema(ctx, vec_i64_get(p.s_a, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      let has_else: bool = vec_i64_get(p.s_e, sid) > 0
+      let moved_t: HashMapStrI64 = clone_map(moved, all_keys)
+      let moved_e: HashMapStrI64 = clone_map(moved, all_keys)
+      let lin_t: HashMapStrI64 = clone_map(lin_state, linear_keys)
+      let lin_e: HashMapStrI64 = clone_map(lin_state, linear_keys)
+      let lin_keys_t: VecStr = vec_str_new()
+      let lin_keys_e: VecStr = vec_str_new()
+      let nlk: i64 = vec_str_len(linear_keys)
+      for li in 0..nlk {
+        let lk: str = vec_str_get(linear_keys, li)
+        vec_str_push(lin_keys_t, lk)
+        vec_str_push(lin_keys_e, lk)
+      }
+      let ret_t: i64 = check_stmts_sema(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, const_ok, const_val, moved_t, lin_keys_t, linear_vars, lin_t, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
+      let mut ret_e: i64 = 0
+      if has_else {
+        ret_e = check_stmts_sema(ctx, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, const_ok, const_val, moved_e, lin_keys_e, linear_vars, lin_e, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
+      }
+      if ret_t != 0 && has_else && ret_e != 0 {
+        did_return = 1
+      } else {
+        if ret_t == 0 && ret_e == 0 {
+          for li in 0..nlk {
+            let lk: str = vec_str_get(linear_keys, li)
+            let ct: i64 = map_str_i64_get(lin_t, lk)
+            let ce: i64 = map_str_i64_get(lin_e, lk)
+            if ct != ce {
+              add_diag(p, "AXM-LIN-303", str_concat("Linear value '", str_concat(lk, "' must be consumed on both branches of 'if/else'.")), file, sln, scl, 1)
+              map_str_i64_set(lin_state, lk, 1)
+            } else {
+              map_str_i64_set(lin_state, lk, ct)
+            }
+          }
+          let nak: i64 = vec_str_len(all_keys)
+          for ai in 0..nak {
+            let ak: str = vec_str_get(all_keys, ai)
+            if map_str_i64_get(moved_t, ak) != 0 || map_str_i64_get(moved_e, ak) != 0 {
+              map_str_i64_set(moved, ak, 1)
+            }
+          }
+        } else {
+          if ret_t != 0 && ret_e == 0 {
+            for li in 0..nlk {
+              let lk: str = vec_str_get(linear_keys, li)
+              map_str_i64_set(lin_state, lk, map_str_i64_get(lin_e, lk))
+            }
+            let nak: i64 = vec_str_len(all_keys)
+            for ai in 0..nak {
+              let ak: str = vec_str_get(all_keys, ai)
+              map_str_i64_set(moved, ak, map_str_i64_get(moved_e, ak))
+            }
+          } else {
+            for li in 0..nlk {
+              let lk: str = vec_str_get(linear_keys, li)
+              map_str_i64_set(lin_state, lk, map_str_i64_get(lin_t, lk))
+            }
+            let nak: i64 = vec_str_len(all_keys)
+            for ai in 0..nak {
+              let ak: str = vec_str_get(all_keys, ai)
+              map_str_i64_set(moved, ak, map_str_i64_get(moved_t, ak))
+            }
+          }
+        }
+      }
+      map_str_i64_free(moved_t)
+      map_str_i64_free(moved_e)
+      map_str_i64_free(lin_t)
+      map_str_i64_free(lin_e)
+      vec_str_free(lin_keys_t)
+      vec_str_free(lin_keys_e)
       continue
     }
+
+    if k == sk_provide() {
+      let bstart: i64 = vec_i64_get(p.s_a, sid)
+      let bcnt: i64 = vec_i64_get(p.s_b, sid)
+      let astart: i64 = vec_i64_get(p.s_e, sid)
+      let added: VecStr = vec_str_new()
+      let was_present: VecI64 = vec_i64_new()
+      for bi in 0..bcnt {
+        let eff_nm: str = vec_str_get(p.str_a, bstart + bi)
+        let harg: i64 = vec_i64_get(p.list_idx, astart + bi)
+        if harg >= 0 {
+          check_expr_sema(ctx, harg, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+        }
+        vec_str_push(added, eff_nm)
+        if map_str_i64_get(active_effects, eff_nm) != 0 {
+          vec_i64_push(was_present, 1)
+        } else {
+          vec_i64_push(was_present, 0)
+          map_str_i64_set(active_effects, eff_nm, 1)
+        }
+      }
+      let pr_ret: i64 = check_stmts_sema(ctx, vec_i64_get(p.s_c, sid), vec_i64_get(p.s_d, sid), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
+      if pr_ret != 0 { did_return = 1 }
+      let n_add: i64 = vec_str_len(added)
+      for bi in 0..n_add {
+        if vec_i64_get(was_present, bi) == 0 {
+          map_str_i64_set(active_effects, vec_str_get(added, bi), 0)
+        }
+      }
+      vec_str_free(added)
+      vec_i64_free(was_present)
+      continue
+    }
+
+    if k == sk_scope() {
+      let sc_ret: i64 = check_stmts_sema(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
+      if sc_ret != 0 { did_return = 1 }
+      let cur_ln: i64 = vec_str_len(linear_keys)
+      let mut li: i64 = base_lin_n
+      while li < cur_ln {
+        let nm: str = vec_str_get(linear_keys, li)
+        if map_str_i64_get(linear_vars, nm) != 0 && map_str_i64_get(lin_state, nm) == 0 {
+          add_diag(p, "AXM-LIN-303", str_concat("Linear value '", str_concat(nm, "' dropped at end of scope without join/race/timeout/move.")), file, sln, scl, 1)
+          map_str_i64_set(lin_state, nm, 1)
+        }
+        li = li + 1
+      }
+      continue
+    }
+
     if k == sk_while() || k == sk_region() || k == sk_comptime() {
       if k == sk_while() {
-        check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns, const_ok, const_val)
+        check_expr_sema(ctx, vec_i64_get(p.s_a, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
       }
-      check_stmts_sema(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, taint_fns, const_ok, const_val)
+      check_stmts_sema(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
       continue
     }
     if k == sk_for() {
-      check_expr_sema(p, vec_i64_get(p.s_a, sid), file, tainted, taint_fns, const_ok, const_val)
-      check_expr_sema(p, vec_i64_get(p.s_b, sid), file, tainted, taint_fns, const_ok, const_val)
-      check_stmts_sema(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, taint_fns, const_ok, const_val)
+      check_expr_sema(ctx, vec_i64_get(p.s_a, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      check_expr_sema(ctx, vec_i64_get(p.s_b, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      check_stmts_sema(ctx, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
       continue
     }
   }
@@ -446,60 +965,155 @@ fn check_stmts_sema(
   vec_i64_free(undo_ok)
   vec_i64_free(undo_val)
   vec_i64_free(eval_ok)
+  return did_return
 }
 
-pub fn analyze_semantics(p: AstPool) -> void {
-  let taint_fns: HashMapStrI64 = map_str_i64_new()
-  let base_ok: HashMapStrI64 = map_str_i64_new()
-  let base_val: HashMapStrI64 = map_str_i64_new()
+pub fn analyze_semantics_inc(p: AstPool, skip_fns: HashMapStrI64) -> void {
+  let ctx: SemaCtx = SemaCtx {
+    p: p,
+    taint_fns: map_str_i64_new(),
+    linear_structs: map_str_i64_new(),
+    ref_preds: map_str_i64_new(),
+    ref_bases: vec_str_new(),
+    fn_needs: map_str_i64_new(),
+    fn_needs_list: vec_str_new(),
+    fn_param_types: map_str_i64_new(),
+    fn_param_type_pool: vec_str_new(),
+    fn_param_counts: map_str_i64_new(),
+    base_ok: map_str_i64_new(),
+    base_val: map_str_i64_new(),
+  }
+
   let c_ok: VecI64 = vec_i64_new()
   vec_i64_push(c_ok, 0)
 
   let nd: i64 = vec_i64_len(p.d_kind)
   for di in 0..nd {
-    if vec_i64_get(p.d_kind, di) == dk_fn() {
-      let rt: str = vec_str_get(p.d_s2, di)
-      if str_index_of(rt, "Secret<", 0) >= 0 {
-        map_str_i64_set(taint_fns, vec_str_get(p.d_s1, di), 1)
+    let dk: i64 = vec_i64_get(p.d_kind, di)
+    if dk == dk_struct() {
+      let mask: i64 = vec_i64_get(p.d_e, di)
+      if (mask & 128) != 0 {
+        map_str_i64_set(ctx.linear_structs, vec_str_get(p.d_s1, di), 1)
       }
     }
-    if vec_i64_get(p.d_kind, di) == dk_const() {
-      let cv: i64 = try_eval_const_i64(p, vec_i64_get(p.d_a, di), base_ok, base_val, c_ok)
+    if dk == dk_type_ref() {
+      let tnm: str = vec_str_get(p.d_s1, di)
+      map_str_i64_set(ctx.ref_preds, tnm, vec_i64_get(p.d_a, di))
+      vec_str_push(ctx.ref_bases, vec_str_get(p.d_s2, di))
+    }
+    if dk == dk_fn() {
+      let fnm: str = vec_str_get(p.d_s1, di)
+      let rt: str = vec_str_get(p.d_s2, di)
+      if str_index_of(rt, "Secret<", 0) >= 0 {
+        map_str_i64_set(ctx.taint_fns, fnm, 1)
+      }
+      let nstr: str = vec_str_get(p.d_needs, di)
+      if str_len(nstr) > 0 {
+        let idx: i64 = vec_str_len(ctx.fn_needs_list)
+        vec_str_push(ctx.fn_needs_list, nstr)
+        map_str_i64_set(ctx.fn_needs, fnm, idx)
+      }
+      let pstart: i64 = vec_i64_get(p.d_a, di)
+      let pcnt: i64 = vec_i64_get(p.d_b, di)
+      let pt_idx: i64 = vec_str_len(ctx.fn_param_type_pool)
+      for pi in 0..pcnt {
+        vec_str_push(ctx.fn_param_type_pool, vec_str_get(p.str_b, pstart + pi))
+      }
+      map_str_i64_set(ctx.fn_param_types, fnm, pt_idx)
+      map_str_i64_set(ctx.fn_param_counts, fnm, pcnt)
+    }
+    if dk == dk_const() {
+      let cv: i64 = try_eval_const_i64(p, vec_i64_get(p.d_a, di), ctx.base_ok, ctx.base_val, c_ok)
       if vec_i64_get(c_ok, 0) != 0 {
         let cnm: str = vec_str_get(p.d_s1, di)
-        map_str_i64_set(base_ok, cnm, 1)
-        map_str_i64_set(base_val, cnm, cv)
+        map_str_i64_set(ctx.base_ok, cnm, 1)
+        map_str_i64_set(ctx.base_val, cnm, cv)
       }
     }
   }
   vec_i64_free(c_ok)
 
   for di in 0..nd {
-    if vec_i64_get(p.d_kind, di) != dk_fn() { continue }
+    let dk: i64 = vec_i64_get(p.d_kind, di)
+    if dk != dk_fn() && dk != dk_test() { continue }
+    if dk == dk_fn() && map_str_i64_get(skip_fns, vec_str_get(p.d_s1, di)) != 0 { continue }
     let file: str = vec_str_get(p.d_file, di)
     let ln: i64 = vec_i64_get(p.d_line, di)
     let cl: i64 = vec_i64_get(p.d_col, di)
     let mask: i64 = vec_i64_get(p.d_e, di)
-    if (mask & 64) != 0 && vec_i64_get(p.sec_flags, 1) == 0 {
+    if dk == dk_fn() && (mask & 64) != 0 && vec_i64_get(p.sec_flags, 1) == 0 {
       add_diag(p, "AXM-SEC-001", "Audited @unsafe function forbidden because [security].allow_unsafe = false.", file, ln, cl, 1)
     }
 
     let tainted: HashMapStrI64 = map_str_i64_new()
+    let moved: HashMapStrI64 = map_str_i64_new()
+    let linear_keys: VecStr = vec_str_new()
+    let linear_vars: HashMapStrI64 = map_str_i64_new()
+    let lin_state: HashMapStrI64 = map_str_i64_new()
+    let var_types: HashMapStrI64 = map_str_i64_new()
+    let var_type_pool: VecStr = vec_str_new()
+    let active_effects: HashMapStrI64 = map_str_i64_new()
+    let all_keys: VecStr = vec_str_new()
+
+    if dk == dk_fn() {
+      add_csv_effects(vec_str_get(p.d_needs, di), active_effects)
+    }
+
     let pstart: i64 = vec_i64_get(p.d_a, di)
     let pcnt: i64 = vec_i64_get(p.d_b, di)
     for pi in 0..pcnt {
       let pn: str = vec_str_get(p.str_a, pstart + pi)
       let pt: str = vec_str_get(p.str_b, pstart + pi)
+      vec_str_push(all_keys, pn)
+      let tidx: i64 = vec_str_len(var_type_pool)
+      vec_str_push(var_type_pool, pt)
+      map_str_i64_set(var_types, pn, tidx)
       if str_index_of(pt, "Secret<", 0) >= 0 {
         map_str_i64_set(tainted, pn, 1)
       }
+      # Note: non-Secret linear params (linear struct / Fd / Task) MUST be consumed via move
+      if is_linear_type(ctx, pt) && str_index_of(pt, "Secret<", 0) < 0 {
+        map_str_i64_set(linear_vars, pn, 1)
+        map_str_i64_set(lin_state, pn, 0)
+        vec_str_push(linear_keys, pn)
+      }
     }
+
     let bs: i64 = vec_i64_get(p.d_c, di)
     let bc: i64 = vec_i64_get(p.d_d, di)
-    check_stmts_sema(p, bs, bc, file, tainted, taint_fns, base_ok, base_val)
+    let ret_ty: str = ""
+    if dk == dk_fn() { ret_ty = vec_str_get(p.d_s2, di) }
+    let did_ret: i64 = check_stmts_sema(ctx, bs, bc, file, tainted, ctx.base_ok, ctx.base_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, ret_ty, all_keys)
+    if did_ret == 0 {
+      check_unconsumed_linear(p, linear_keys, linear_vars, lin_state, file, ln, cl)
+    }
+
     map_str_i64_free(tainted)
+    map_str_i64_free(moved)
+    vec_str_free(linear_keys)
+    map_str_i64_free(linear_vars)
+    map_str_i64_free(lin_state)
+    map_str_i64_free(var_types)
+    vec_str_free(var_type_pool)
+    map_str_i64_free(active_effects)
+    vec_str_free(all_keys)
   }
-  map_str_i64_free(taint_fns)
-  map_str_i64_free(base_ok)
-  map_str_i64_free(base_val)
+
+  map_str_i64_free(ctx.taint_fns)
+  map_str_i64_free(ctx.linear_structs)
+  map_str_i64_free(ctx.ref_preds)
+  vec_str_free(ctx.ref_bases)
+  map_str_i64_free(ctx.fn_needs)
+  vec_str_free(ctx.fn_needs_list)
+  map_str_i64_free(ctx.fn_param_types)
+  vec_str_free(ctx.fn_param_type_pool)
+  map_str_i64_free(ctx.fn_param_counts)
+  map_str_i64_free(ctx.base_ok)
+  map_str_i64_free(ctx.base_val)
+}
+
+pub fn analyze_semantics(p: AstPool) -> void {
+  let empty: HashMapStrI64 = map_str_i64_new()
+  analyze_semantics_inc(p, empty)
+  map_str_i64_free(empty)
 }

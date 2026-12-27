@@ -1,0 +1,15 @@
+struct Boxed {
+  v: i64,
+}
+
+fn take(move b: Boxed) -> i64 {
+  return b.v
+}
+
+pub fn main() -> i32 {
+  let b: Boxed = Boxed { v: 10 }
+  let a: i64 = take(move b)
+  let c: i64 = b.v
+  io.print("{a} {c}")
+  return 0
+}

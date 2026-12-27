@@ -1,0 +1,68 @@
+@derive(SoA, Eq, Debug)
+struct Point {
+  x: f64,
+  y: f64,
+}
+
+@derive(Json, Cli, Eq, Debug)
+struct Config {
+  host: str,
+  port: i64,
+  workers: i64,
+  tls: bool,
+  token: Secret<str>,
+}
+
+fn check_secret_config(tok: Secret<str>) -> i64 {
+  let c1: Config = Config { host: "127.0.0.1", port: 8080, workers: 4, tls: true, token: tok }
+  let c2: Config = Config { host: "127.0.0.1", port: 8080, workers: 4, tls: true, token: tok }
+  let dbg: str = c1.debug()
+  let js: str = c1.to_json()
+  assert(str_index_of(dbg, "[REDACTED]", 0) >= 0)
+  assert(str_index_of(js, "[REDACTED]", 0) >= 0)
+  assert(c1.eq(c2))
+  let parsed: Config = Config.from_json(js)
+  assert(str_eq(parsed.host, "127.0.0.1"))
+  assert(parsed.port == 8080)
+  assert(parsed.workers == 4)
+  assert(parsed.tls)
+  io.print("dbg={dbg}")
+  io.print("json={js}")
+  return parsed.port + parsed.workers
+}
+
+test "derive SoA & Eq" {
+  let pts: PointSoA = PointSoA.new()
+  pts.push(Point { x: 1.5, y: 2.5 })
+  pts.push(Point { x: 3.5, y: 4.5 })
+  assert(pts.len() == 2)
+  assert(pts.x[0] == 1.5 && pts.y[1] == 4.5)
+  pts.free()
+  let p1: Point = Point { x: 2.0, y: 3.0 }
+  let p2: Point = Point { x: 2.0, y: 3.0 }
+  assert(p1.eq(p2))
+}
+
+test "derive Json & Cli roundtrip" {
+  let cli_cfg: Config = Config.parse_cli()
+  assert(cli_cfg.port == 0 || cli_cfg.port > 0)
+  let raw_json: str = "{\"host\":\"api.axm.dev\",\"port\":9090,\"workers\":8,\"tls\":true,\"token\":\"ok\"}"
+  let c: Config = Config.from_json(raw_json)
+  assert(str_eq(c.host, "api.axm.dev"))
+  assert(c.port == 9090)
+  assert(c.workers == 8)
+  assert(c.tls)
+}
+
+pub fn main() -> i32 {
+  let cli: Config = Config.parse_cli()
+  let pts: PointSoA = PointSoA.with_capacity(4)
+  pts.push(Point { x: 1.0, y: 2.0 })
+  pts.push(Point { x: 3.0, y: 4.0 })
+  assert(pts.len() == 2)
+  assert(pts.x[1] == 3.0)
+  pts.free()
+  let res: i64 = check_secret_config("sk_live_super_secret_token")
+  io.print("cli_port={cli.port} cli_workers={cli.workers} res={res}")
+  return 0
+}

@@ -1,0 +1,24 @@
+linear struct Handle {
+  id: i64,
+}
+
+fn bump(mut x: i64, delta: i64) -> void {
+  x = x + delta
+}
+
+fn consume(move h: Handle) -> i64 {
+  let out: i64 = h.id * 10
+  drop(move h)
+  return out
+}
+
+pub fn main() -> i32 {
+  let mut count: i64 = 5
+  bump(mut count, 7)
+  let h: Handle = Handle { id: 4 }
+  let res: i64 = consume(move h)
+  let fd: Fd = fd_open(7)
+  fd_close(move fd)
+  io.print("count={count} res={res}")
+  return 0
+}

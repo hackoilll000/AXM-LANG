@@ -26,6 +26,11 @@ pub fn ek_array() -> i64 { return 12 }
 pub fn ek_try() -> i64 { return 13 }
 pub fn ek_cast() -> i64 { return 14 }
 pub fn ek_none() -> i64 { return 15 }
+pub fn ek_call_arg_mut() -> i64 { return 16 }
+pub fn ek_call_arg_move() -> i64 { return 17 }
+pub fn ek_spawn() -> i64 { return 18 }
+pub fn ek_race() -> i64 { return 19 }
+pub fn ek_timeout() -> i64 { return 20 }
 
 pub fn sk_let() -> i64 { return 1 }
 pub fn sk_assign() -> i64 { return 2 }
@@ -41,11 +46,15 @@ pub fn sk_ensure() -> i64 { return 11 }
 pub fn sk_defer() -> i64 { return 12 }
 pub fn sk_region() -> i64 { return 13 }
 pub fn sk_comptime() -> i64 { return 14 }
+pub fn sk_provide() -> i64 { return 15 }
+pub fn sk_scope() -> i64 { return 16 }
 
 pub fn dk_fn() -> i64 { return 1 }
 pub fn dk_struct() -> i64 { return 2 }
 pub fn dk_const() -> i64 { return 3 }
 pub fn dk_trait() -> i64 { return 4 }
+pub fn dk_type_ref() -> i64 { return 5 }
+pub fn dk_test() -> i64 { return 6 }
 
 struct LexerTokens {
   kind: VecI64,
@@ -87,6 +96,7 @@ struct AstPool {
   d_s1: VecStr,
   d_s2: VecStr,
   d_s3: VecStr,
+  d_needs: VecStr,
   d_file: VecStr,
 
   list_idx: VecI64,
@@ -164,6 +174,7 @@ pub fn ast_pool_new() -> AstPool {
     d_s1: vec_str_with_capacity(256),
     d_s2: vec_str_with_capacity(256),
     d_s3: vec_str_with_capacity(256),
+    d_needs: vec_str_with_capacity(256),
     d_file: vec_str_with_capacity(256),
 
     list_idx: vec_i64_with_capacity(4096),
@@ -239,8 +250,15 @@ pub fn add_decl(
   vec_str_push(p.d_s1, s1)
   vec_str_push(p.d_s2, s2)
   vec_str_push(p.d_s3, s3)
+  vec_str_push(p.d_needs, "")
   vec_str_push(p.d_file, file)
   return id
+}
+
+pub fn set_decl_needs(p: AstPool, decl_id: i64, needs_str: str) -> void {
+  if decl_id >= 0 && decl_id < vec_str_len(p.d_needs) {
+    vec_str_set(p.d_needs, decl_id, needs_str)
+  }
 }
 
 pub fn commit_idx_list(p: AstPool, tmp: VecI64) -> i64 {

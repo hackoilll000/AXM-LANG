@@ -1,0 +1,57 @@
+fn fast_work(val: i64) -> i64 {
+  sleep_ms(10)
+  return val * 2
+}
+
+fn slow_cancellable(val: i64) -> i64 {
+  let mut i: i64 = 0
+  while i < 50 {
+    if is_cancelled() {
+      return -1
+    }
+    sleep_ms(10)
+    i = i + 1
+  }
+  return val * 10
+}
+
+fn compute_sum(a: i64, b: i64) -> i64 {
+  return a + b
+}
+
+pub fn main() -> i32 {
+  let mut r_join: i64 = 0
+  let mut r_await: i64 = 0
+  let mut r_race: i64 = 0
+  let mut r_to_ok: i64 = 0
+  let mut r_to_err: i64 = 0
+
+  scope |s| {
+    let t1: Task<i64> = s.spawn(compute_sum(20, 22))
+    let t2: Task<i64> = s.spawn(compute_sum(10, 5))
+    r_join = t1.join()
+    r_await = t2.await()
+
+    let rf: Task<i64> = s.spawn(fast_work(21))
+    let rs: Task<i64> = s.spawn(slow_cancellable(99))
+    r_race = race(rf, rs)
+
+    let tok: Task<i64> = s.spawn(fast_work(33))
+    let res_ok: ResultI64 = timeout(500, tok)
+    assert(result_is_ok_i64(res_ok))
+    r_to_ok = result_unwrap_i64(res_ok, 0)
+
+    let terr: Task<i64> = s.spawn(slow_cancellable(77))
+    let res_err: ResultI64 = timeout(15, terr)
+    assert(!result_is_ok_i64(res_err))
+    r_to_err = 1
+  }
+
+  assert(r_join == 42)
+  assert(r_await == 15)
+  assert(r_race == 42)
+  assert(r_to_ok == 66)
+  assert(r_to_err == 1)
+  io.print("join={r_join} await={r_await} race={r_race} to_ok={r_to_ok} to_err={r_to_err}")
+  return 0
+}

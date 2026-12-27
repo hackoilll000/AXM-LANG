@@ -4,10 +4,10 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-9.0.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 9.0.0" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-9.1.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 9.1.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
   <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-250%2F250%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="250/250 TS tests passing" /></a>
-  <a href="./axm-lang/"><img src="https://img.shields.io/badge/Rust%20tests-42%2F42%20passing-FB923C?style=flat-square&amp;labelColor=0F172A" alt="42/42 Rust tests passing" /></a>
+  <a href="./.github/workflows/verify-and-bench.yml"><img src="https://github.com/hackoilll000/AXM-LANG/actions/workflows/verify-and-bench.yml/badge.svg" alt="Independent Proof &amp; Fair Benchmarks" /></a>
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10"><img src="https://img.shields.io/badge/YouTube-Benchmark%20Walkthrough-EF4444?style=flat-square&amp;labelColor=0F172A" alt="YouTube Benchmark Walkthrough" /></a>
 </p>
 
@@ -17,48 +17,52 @@
   </a>
 </p>
 
-# AXM-LANG (v9.0 SOVEREIGN SELF-HOST)
+# AXM-LANG (v9.1 — Self-Hosted, Audit-Verified Zero-Trust Compiler)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **self-hosting, zero-trust systems programming language** and multi-target **compiler** created by **Ayush Mondal (TRB FireOps)**. Version **v9.0 SOVEREIGN SELF-HOST** introduces **`compiler_axm/`**, a genuine pure-`.axm` compiler that achieves a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `308 KB` standalone native binary with zero Node.js/V8 dependencies, **`1.89 ms` cold start**, **`11.5×–19.1×` faster native compilation** than Stage-0, and **20/20** cookbook + **6/6** `A1`–`A6` stdout parity) while preserving the **6/6 clean sweep** over Pure C and C++20, `Secret<T>` taint tracking, `epoll` async HTTP/1.1, portable SIMD, `axm lsp`, `axm pkg`, and **250/250 passing tests**.
+**AXM** (`.axm`) is an open-source, offline-first, **self-hosting C11-backend systems language** created by **Ayush Mondal (TRB FireOps)**. It delivers **C/C++-class native speed and ~14–16 KB stripped binaries**, a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `SHA-256: 759b664980ab877f08d813fe28dfe442dfd6421817d37bedd9ca53cf55d47f3e`, `358 KB` standalone native binary with zero Node.js/V8 dependencies), **compile-time `Secret<T>` taint tracking** (`AXM-SEC-201`), **`-O3`-verified memory wiping** with a compiler memory barrier (`movb $0x0,(%rdx)` verified via `objdump -d`), **real RFC 8439 ChaCha20-Poly1305 AEAD** (`encrypt()`/`decrypt()` with OS CSPRNG 96-bit nonces), **NIST FIPS 180-4 SHA-256**, and **250/250 passing tests**.
+
+Every claim is backed by runnable verification scripts and a public GitHub Actions workflow ([`.github/workflows/verify-and-bench.yml`](./.github/workflows/verify-and-bench.yml)):
+- `bash scripts/bootstrap.sh` — 3-stage self-host fixed-point SHA-256 + `ldd` check
+- `bash scripts/verify_security.sh` — `AXM-SEC-201` check + `-O3` `objdump -d` wipe proof + RFC 8439 Section 2.8.2 & FIPS 180-4 vectors
+- `npx tsx benchmarks/fair_bench.ts` — strict two-track fair benchmark suite exporting raw JSON/CSV to `benchmarks/results/`
 
 ---
 
-## Verified Benchmarks Summary
+## Verified Fair Benchmarks (`benchmarks/fair_bench.ts`)
 
-Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, byte-for-byte stdout parity verified across every workload; strict IEEE-754 arithmetic, full methodology in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)):
+Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, **identical flags `-O3 -march=native -flto -s`**, strict **IEEE-754** math with **zero `-ffast-math`**, **5 warmup + 20 timed runs**, **100% byte-for-byte stdout parity**). `clang`, `rustc`, and `go` are auto-detected when installed (skipped honestly in this container; full matrix runs in GitHub Actions). Raw data: [`benchmarks/results/latest.json`](./benchmarks/results/latest.json) · [`latest.csv`](./benchmarks/results/latest.csv) · Full notes: [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
 
-### 1. v8.0 OMNI-SOVEREIGN Benchmark Arena (`npx tsx benchmarks/apex_bench.ts --no-python`)
-| Workload | AXM v8.0 (1T) | AXM v8.0 (`@compute 2T`) | Pure C (-O3) | C++20 (-O3) | Key Result (22/22 Parity PASS) |
-|---|---:|---:|---:|---:|---|
-| **A1 — Naive `i-j-k` `512x512` GEMM** | 64.15 ms | **57.20 ms** | 184.03 ms | 557.67 ms | **3.22× faster than C, 9.75× vs C++20** (auto `32x32` tiling) |
-| **A2 — `10M` Fused Map+Reduce** | **6.20 ms** (5.8 MB) | — | 191.86 ms (82 MB) | 197.96 ms (85 MB) | **30.9× faster & 14.0× less RAM vs C** (loop fusion) |
-| **A3 — `2,000`-Body N-Body (IEEE)** | 422.77 ms (SoA) | **401.08 ms** (SoA) | 511.02 ms (AoS) | 494.84 ms (AoS) | **1.27× faster than C, 1.23× vs C++20** (11 FMAs + 12 LICM) |
-| **A4 — `50M` Sieve (`BitSet`)** | **206.63 ms** (9.7 MB) | — | 852.95 ms (53 MB) | 832.31 ms (56 MB) | **4.13× faster & 5.4× less RAM vs C** (`popcountll`) |
-| **A5 — `3M` Collatz Branch Torture** | 870.48 ms | **456.42 ms** | 838.79 ms | 833.01 ms | **1.84× faster than C, 1.83× vs C++20** (dynamic OpenMP) |
-| **A6 — `2M` Comptime + `StrSlice`** | **5.09 ms** | **4.54 ms** | 5.32 ms | 5.49 ms | **1T & 2T both beat C & C++20** (BCE + `memcmp(7)` + len fold) |
+### Track A — Strict Apples-to-Apples (Identical Algorithm, Layout, Flags & Threads)
+| Workload | AXM Stage-0 (ms) | AXM Self-Host (ms) | C GCC (ms) | C++20 G++ (ms) | T | Bin KB | Parity |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **A1 — 50M Integer Arithmetic** | 14.24 | 13.91 | **13.68** | 13.75 | 1T | 14.1 | PASS |
+| **A2 — 3M Collatz Branch Torture** | 897.68 | 950.75 | 833.56 | **824.33** | 1T | 14.1 | PASS |
+| **A3 — 512×512 Cache-Tiled GEMM (32×32)** | **53.69** | 73.34 | 58.65 | 83.78 | 1T | 14.2–14.3 | PASS |
+| **A4 — 2,000-Body N-Body (explicit SoA)** | 466.70 | — | 556.52 | **424.29** | 1T | 14.2–14.3 | PASS |
+| **A5 — 3M Parallel Collatz (OpenMP)** | 630.46 | **573.77** | 594.66 | 615.24 | 2T | 14.2 | PASS |
 
-> `clang`, `rustc`, `go`, `opt`, and `llc` are auto-detected when installed (skipped honestly in this container).
+### Track B — High-Level Ergonomics (Lines of Code & Automatic Optimization)
+| Workload | Language | Role | LOC | Median ms | Bin KB | Parity |
+|---|---|---|---:|---:|---:|---|
+| **B1 — 512×512 GEMM** | **AXM (`@fast` naive `i-j-k`)** | auto-tiled | 33 | **59.43** | 14.2 | PASS |
+| **B1 — 512×512 GEMM** | C (naive `i-j-k`) | naive | 25 | 167.44 | 14.2 | PASS |
+| **B1 — 512×512 GEMM** | C++20 (naive `i-j-k`) | naive | 22 | 531.67 | 14.3 | PASS |
+| **B1 — 512×512 GEMM** | C (hand-tiled 32×32) | hand-tuned | 45 | **58.27** | 14.2 | PASS |
+| **B1 — 512×512 GEMM** | C++20 (hand-tiled 32×32) | hand-tuned | 41 | 79.32 | 14.3 | PASS |
+| **B2 — 2,000-Body N-Body** | **AXM (`soa_alloc<Body>`)** | ergonomic SoA | 53 | 420.92 | 14.2 | PASS |
+| **B2 — 2,000-Body N-Body** | C (naive AoS) | naive AoS | 34 | 495.91 | 14.2 | PASS |
+| **B2 — 2,000-Body N-Body** | C++20 (naive AoS) | naive AoS | 33 | 420.70 | 14.2 | PASS |
+| **B2 — 2,000-Body N-Body** | C (hand-tuned SoA) | hand-tuned SoA | 42 | 552.03 | 14.2 | PASS |
+| **B2 — 2,000-Body N-Body** | C++20 (hand-tuned SoA) | hand-tuned SoA | 36 | **414.34** | 14.3 | PASS |
+| **B3 — 3M Collatz** | **AXM (`@compute 2T`)** | 1-annotation MT | 19 | **609.98** | 14.2 | PASS |
+| **B3 — 3M Collatz** | C (1T baseline) | serial | 17 | 834.49 | 14.1 | PASS |
+| **B3 — 3M Collatz** | C (explicit OpenMP 2T) | hand-parallel | 18 | 659.28 | 14.2 | PASS |
 
-### 2. v5.0 Hardcore Benchmark Arena (`npx tsx benchmarks/hardcore_bench.ts`)
-| Workload | AXM v5.0 (GCC) | AXM v5.0 (`@parallel 2T`) | Pure C (-O3) | C++20 (-O3) | Bin (AXM) |
-|---|---:|---:|---:|---:|---:|
-| **B1 — `512x512` `f64` GEMM** | **63.91 ms** | **53.53 ms** (42.77 best) | 64.58 ms | 66.82 ms | 15.6–16.1 KB |
-| **B2 — `50M` Sieve of Eratosthenes** | **764.05 ms** | — | 795.34 ms | 836.13 ms | 15.6 KB |
-| **B3 — `2,000`-Body 3D N-Body** | 567.22 ms (3.7 MB RSS) | — | 569.85 ms | **424.57 ms** (7.0 MB RSS) | 15.6 KB |
-| **B4 — `3M` Collatz Branch Torture** | 1,201.14 ms (860 best) | **548.75 ms** (442.95 best) | 868.54 ms | 827.39 ms | 15.5–15.9 KB |
-| **B5 — `1M` Vec + HashMap Aggregation** | 27.40 ms | — | **25.21 ms** | 31.87 ms | 15.6 KB |
-
-> `clang`, `rustc`, and `goose` are auto-detected when installed (skipped honestly in this container).
-
-### 2. Core v4.x Suite (`npm run axm -- bench`, 20 timed runs median)
-| Workload | AXM-LANG | Pure C (-O3) | Rust (-O3) | Security / Binary Size |
-|---|---:|---:|---:|---|
-| `01_loop_sum` (50M) | **203.79 ms** | 215.83 ms | 256.27 ms | **15.9 KB** vs 4.6 MB Rust (289× smaller) |
-| `03_secret_vault` | 6.30 ms | **6.14 ms** | 6.99 ms | **9 LOC** (`AXM-SEC-201` + auto wipe) vs 75 C / 59 Rust |
+> **Honest takeaway:** On strict apples-to-apples code (Track A), AXM produces C/C++-class native binaries (~14 KB) — essentially tied with GCC/G++ on integer math, cache-tiled GEMM, and multi-core OpenMP, and ~7–15% behind C/C++ on branch-heavy single-threaded Collatz. Where AXM pulls ahead is **ergonomics + safety** (Track B): naive `i-j-k` GEMM gets auto-tiled to match hand-tuned C (**59.4 ms vs 167.4 ms naive C**), `@compute` adds OpenMP in one annotation, and `Secret<T>` leaks are blocked at compile time.
 
 ---
 
@@ -90,42 +94,37 @@ Sealing a secret key, comparing tags in constant time, securely zeroing memory, 
 
 ```rust
 fn seal_key(secret: Secret<str>) -> str uses crypto {
-  return encrypt(secret, "ML_KEM_1024")
+  return encrypt(secret, "vault-master-key-v1")
 }
 
 fn main() -> i32 uses crypto {
   let token = seal_key("axm_vault_master_key_2026")
-  let ok = ct_eq(token, token)
+  let ok = ct_eq(decrypt(token, "vault-master-key-v1"), "axm_vault_master_key_2026")
   io.print("vault_ok={ok}")
   return 0
 }
 ```
 
 - **Compile-time leak check:** `AXM-SEC-201` blocks `io.print(secret)`
+- **Authenticated encryption:** real **RFC 8439 ChaCha20-Poly1305 AEAD** with CSPRNG 96-bit nonce (`getrandom` / `/dev/urandom`) + 128-bit Poly1305 tag (NOT ML-KEM)
 - **Constant-time check:** `AXM-SEC-202` + built-in `ct_eq`
-- **Auto memory wipe:** emits `axm_secure_zero()` automatically
-- **Release binary:** `16,160 B` · `6.30 ms` median
+- **Auto memory wipe:** emits `axm_secure_zero()` with compiler memory barrier (verified via `objdump -d` under `-O3`)
+- **Automated proof:** `bash scripts/verify_security.sh`
 
 </td>
 <td valign="top">
 
 ```c
-/* Full 75-LOC implementation: benchmarks/run_benchmarks.ts */
-static void secure_zero(volatile void *ptr, size_t len) { /* ... */ }
-static uint32_t rotr32(uint32_t x, uint32_t n) { /* ... */ }
-static void sha256_transform(uint32_t st[8], const uint8_t blk[64]) {
-  static const uint32_t K[64] = { /* 64 round constants */ };
-  /* message schedule + 64 compression rounds (45 LOC) */
-}
-static const char *sha256_hex(const char *msg) { /* 23 LOC */ }
-static int ct_eq(const char *a, const char *b) { /* 8 LOC */ }
-
+/* Pure C11 requires manually writing & auditing:
+ * - RFC 8439 ChaCha20 quarter-rounds + Poly1305 5x26-bit MAC
+ * - OS CSPRNG 96-bit nonce (getrandom / /dev/urandom)
+ * - FIPS 180-4 SHA-256 + volatile wipe + compiler barrier
+ * - Constant-time tag comparison (ct_eq)
+ * - And C still has NO compile-time Secret<T> taint check!
+ */
 int main(void) {
   char secret[] = "axm_vault_master_key_2026";
-  static char sealed[128];
-  snprintf(sealed, sizeof(sealed), "ML_KEM_1024:%.24s", sha256_hex(secret));
-  secure_zero(secret, sizeof(secret));
-  printf("vault_ok=%s\n", ct_eq(sealed, sealed) ? "true" : "false");
+  printf("%s\n", secret); /* Compiles silently in C! */
   return 0;
 }
 ```
@@ -196,9 +195,22 @@ AXM-LANG ships machine-readable entrypoints so AI coding agents write valid, sec
 
 ## Architecture & Toolchains
 
-1. **Self-Hosted Native AXM Compiler (`compiler_axm/`, `axmc_stage2`)** — Pure `.axm` lexer, Pratt parser, `Secret<T>` taint analyzer, optimizer, and ISO C11 backend compiled via 3-stage bit-exact bootstrap (`npm run bootstrap`, `308 KB` libc-only binary, `1.89 ms` cold start, **`11.5×–19.1×` faster** compilation than Stage-0).
+1. **Self-Hosted Native AXM Compiler (`compiler_axm/`, `axmc_stage2`)** — Pure `.axm` lexer, Pratt parser, ownership/linear/refinement/effect checker, `Secret<T>` taint analyzer, optimizer, ISO C11 backend (`@derive`, `scope`/`spawn`/`race`/`timeout`), incremental `$HOME/.cache/axm` checker, and freestanding `--target=wasm` binary emitter compiled via 3-stage bit-exact bootstrap (`bash scripts/bootstrap.sh`, `stage2.c === stage3.c` `SHA-256: 875cb0df759073f829b4ec8ba21f63e3a9e5f6d26266b95109cf9ee22ff42d30`, `647,000` bytes with zero Node.js/V8 dependencies).
 2. **TypeScript Compiler Workbench & CLI (`src/`)** — **250/250 tests passing**, **E-Graph equality saturation + loop fusion + 32x32 GEMM tiling**, strict **C11 codegen** + **direct LLVM IR (`--target=llvm`)**, VM, reactive Web HTML, GPU WGSL shaders (`@compute`), IEEE 1800-2017 SystemVerilog RTL, and browser IDE.
 3. **Native Zero-Unsafe Rust Toolchain (`axm-lang/`)** — 9-crate Cargo workspace (`unsafe_code = "forbid"`, zero external crates), **42/42 tests passing**, 0 clippy warnings, basic-block SSA IR with E-Graph superoptimizer, pure-Rust FIPS 180-4 SHA-256 / HMAC / HKDF / ChaCha20-Poly1305 AEAD, and native `axm` binary.
+
+### Self-Hosted v10.0A / v10.0B Verification & Early Pre-Alpha / Known Gaps
+- **Compile-Time Safety (`tests/v10a/`):** Call-site `mut`/`move` ownership (`AXM-MEM-301/302`), linear `struct`/`Fd`/`Task` (`AXM-LIN-303/304`), `type ... where ...` refinements (`AXM-REF-401`), `needs`/`provide` effects (`AXM-EFF-501`), and bounded BFS `verify.explore` — **11/11 passing** on `build/axmc_stage2`.
+- **Ergonomics, Concurrency & Portable Targets (`tests/v10b/`):**
+  - `@derive(SoA, Json, Cli, Eq, Debug)` with automatic `Secret<*>` `[REDACTED]` formatting and constant-time `axm_ct_eq` equality (`pass_derive.axm`).
+  - Structured concurrency (`scope |s|`, `s.spawn`, `.join()`, `.await()`, `race`, `timeout`, `is_cancelled()`) compiled with `-pthread` and verified **race-free under GCC `-fsanitize=thread` (TSAN)**; unjoined `Task` handles rejected at compile time with `AXM-LIN-303` (`fail_lin_303_task.axm`).
+  - Freestanding `--target=wasm` emitted directly from pure AXM (`tests/v10b/wasm_kernel.axm` -> **167 bytes raw / 167 bytes gzip -9**, verified in Node.js `WebAssembly.instantiate`).
+  - Incremental AST hashing (`--incremental`, `--changed`) stored exclusively outside the repo in `$HOME/.cache/axm` (e.g., 196-function compiler rechecks only 1 modified function; unchanged `--changed` test suites finish in **7 ms**).
+- **Early Pre-Alpha / Known Gaps:**
+  - The self-hosted compiler's `v10.0A/B` language features (`linear`, `where`, `needs`/`provide`, `scope`/`spawn`, `@derive(...)`, `--target=wasm`, `--incremental`) are implemented natively in `axmc_stage2`, while the legacy TypeScript workbench (`src/axm/`) targets baseline v4–v9.1 stability.
+  - `--target=wasm` currently targets **freestanding pure numeric/control-flow kernels** (`i32`, `i64`, `f32`, `f64`, `bool`, loops, branches, sibling/recursive calls); WASI host I/O, linear heap memory strings/structs, and SIMD v128 are not yet emitted.
+  - Incremental `check --incremental` / `test --changed` invalidates across file-local + imported `AstPool` functions in-memory (AST lexing/parsing still runs each invocation — **~739–760 ms** on the full self-hosted compiler codebase and **~11–12 ms** on typical modules).
+  - `@derive(Json)` uses a lightweight single-object C11 scanner (suitable for flat config/DTO structs, not nested arrays/objects), and `verify.explore` checks discrete state invariants up to a configurable BFS state bound (`65536` default).
 
 ### Everyday CLI Commands
 

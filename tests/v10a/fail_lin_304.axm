@@ -1,0 +1,17 @@
+linear struct FileHandle {
+  fd: i64,
+}
+
+fn close_fd(move f: FileHandle) -> i64 {
+  let out: i64 = f.fd
+  drop(move f)
+  return out
+}
+
+pub fn main() -> i32 {
+  let f: FileHandle = FileHandle { fd: 3 }
+  let a: i64 = close_fd(move f)
+  let b: i64 = close_fd(move f)
+  io.print("{a} {b}")
+  return 0
+}

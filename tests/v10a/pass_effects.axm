@@ -1,0 +1,17 @@
+fn audit_write(path: str, data: str) -> i64 needs { Fs, Clock } {
+  Fs.write(path, data)
+  return Clock.now()
+}
+
+fn read_back(path: str) -> str needs { Fs } {
+  return Fs.read(path)
+}
+
+pub fn main() -> i32 {
+  provide { Fs: MemFs, Clock: FixedClock(42) } {
+    let ts: i64 = audit_write("/mem/cfg.txt", "ok-v10")
+    let msg: str = read_back("/mem/cfg.txt")
+    io.print("ts={ts} msg={msg}")
+  }
+  return 0
+}

@@ -1,0 +1,11 @@
+fn bg_job(x: i64) -> i64 {
+  return x + 1
+}
+
+pub fn main() -> i32 {
+  scope |s| {
+    let t: Task<i64> = s.spawn(bg_job(41))
+    io.print("spawned without join/race/timeout")
+  }
+  return 0
+}

@@ -990,7 +990,7 @@ export function emitC11WithDiagnostics(
       if (name === 'map_i64_get' || name === 'map_i64_len') return 'int64_t';
       if (name === 'map_i64_has') return 'axm_bool';
       if (name === 'fs_read_file' || name === 'net_http_get' || name === 'net_recv' || name === 'json_get_str') return 'const char *';
-      if (name === 'fs_write_file' || name === 'fs_exists' || name === 'json_has_key') return 'axm_bool';
+      if (name === 'fs_write_file' || name === 'fs_write_u8_vec' || name === 'fs_exists' || name === 'json_has_key') return 'axm_bool';
       if (name === 'fs_file_size' || name === 'json_get_i64') return 'int64_t';
       if (name === 'net_tcp_listen' || name === 'net_tcp_accept' || name === 'net_tcp_connect' || name === 'net_send' || name === 'net_tcp_close') return 'int32_t';
       if (name === 'result_ok_i64' || name === 'result_err_i64') return 'AxmResultI64';
@@ -1031,7 +1031,7 @@ export function emitC11WithDiagnostics(
       if (name === 'sqrt' || name === 'floor' || name === 'ceil') return 'double';
       if (name === 'strbuf_new' || name === 'strbuf_with_capacity') return 'AxmStrBuf *';
       if (name === 'strbuf_len' || name === 'str_char_at' || name === 'str_index_of' || name === 'str_to_i64' || name === 'sys_argc' || name === 'sys_time_ms') return 'int64_t';
-      if (name === 'strbuf_finish' || name === 'str_substr' || name === 'str_concat' || name === 'i64_to_str' || name === 'char_to_str' || name === 'sys_argv' || name === 'sys_tmp_path' || name === 'sys_path_dir' || name === 'sys_path_join') return 'const char *';
+      if (name === 'strbuf_finish' || name === 'str_substr' || name === 'str_concat' || name === 'i64_to_str' || name === 'char_to_str' || name === 'sys_argv' || name === 'sys_getenv' || name === 'sys_tmp_path' || name === 'sys_path_dir' || name === 'sys_path_join') return 'const char *';
       if (name === 'sys_exec' || name === 'sys_remove_file') return 'int32_t';
       if (name === 'strbuf_push' || name === 'strbuf_push_char' || name === 'strbuf_push_i64' || name === 'strbuf_clear' || name === 'strbuf_free' || name === 'sys_eprintln' || name === 'sys_eprint' || name === 'sys_print_raw' || name === 'vec_str_set') return 'void';
       if (name === 'abs' || name === 'min' || name === 'max') {
@@ -1292,6 +1292,9 @@ export function emitC11WithDiagnostics(
           if (fn === 'encrypt' || fn === 'seal') {
             return `axm_encrypt(${expr.args.map((a) => renderExprC(a, localTypes, closureMap, preStmts, indent)).join(', ')})`;
           }
+          if (fn === 'decrypt' || fn === 'open') {
+            return `axm_decrypt(${expr.args.map((a) => renderExprC(a, localTypes, closureMap, preStmts, indent)).join(', ')})`;
+          }
           if (fn === 'blake3' || fn === 'sha3' || fn === 'sha256' || fn === 'hash') {
             return `axm_blake3(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           }
@@ -1375,6 +1378,7 @@ export function emitC11WithDiagnostics(
           if (fn === 'sys_argc') return 'axm_sys_argc()';
           if (fn === 'sys_argv') return `axm_sys_argv((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'sys_exec') return `axm_sys_exec(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_getenv') return `axm_sys_getenv(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_eprintln') return `axm_sys_eprintln(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_eprint') return `axm_sys_eprint(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_print_raw') return `axm_sys_print_raw(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
@@ -1399,6 +1403,7 @@ export function emitC11WithDiagnostics(
           // Native FS, POSIX TCP/HTTP, JSON & zero-overhead Result builtins (v5.0)
           if (fn === 'fs_read_file') return `axm_fs_read_file(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'fs_write_file') return `axm_fs_write_file(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'fs_write_u8_vec') return `axm_fs_write_u8_vec(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'fs_exists') return `axm_fs_exists(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'fs_file_size') return `axm_fs_file_size(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'net_tcp_listen') return `axm_net_tcp_listen((int)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
@@ -2247,7 +2252,7 @@ export function emitC11WithDiagnostics(
   const needVecStr = usesAny(['AxmVecStr', 'axm_vec_str_']);
   const needMapStr = usesAny(['AxmMapStrI64', 'axm_map_str_i64_']);
   const needMapI64 = usesAny(['AxmMapI64', 'axm_map_i64_']);
-  const needFs = usesAny(['axm_fs_read_file', 'axm_fs_write_file', 'axm_fs_exists', 'axm_fs_file_size']);
+  const needFs = usesAny(['axm_fs_read_file', 'axm_fs_write_file', 'axm_fs_write_u8_vec', 'axm_fs_exists', 'axm_fs_file_size']);
   const needNet = usesAny([
     'axm_net_tcp_listen', 'axm_net_tcp_accept', 'axm_net_tcp_connect',
     'axm_net_send', 'axm_net_recv', 'axm_net_tcp_close', 'axm_net_http_get',
@@ -2267,7 +2272,8 @@ export function emitC11WithDiagnostics(
   const needSimd = usesAny(['axm_f64x4', 'axm_f32x8', 'axm_i32x8']);
   const needAsyncNet = usesAny(['axm_async_http_serve']);
   const needSoa = soaLines.length > 0;
-  const needSha256 = uses('axm_sha256_hex') || uses('axm_blake3') || uses('axm_encrypt');
+  const needAead = uses('axm_encrypt') || uses('axm_decrypt');
+  const needSha256 = uses('axm_sha256_hex') || uses('axm_blake3') || needAead;
   const needStrBuf = usesAny(['AxmStrBuf', 'axm_strbuf_']);
   const needStrHeap = usesAny(['axm_str_substr', 'axm_str_concat', 'axm_i64_to_str', 'axm_char_to_str', 'axm_sys_path_dir', 'axm_sys_path_join', 'axm_sys_tmp_path']);
   const needSysArgs = usesAny(['axm_sys_argc', 'axm_sys_argv']);
@@ -2275,8 +2281,8 @@ export function emitC11WithDiagnostics(
   const needSysTime = uses('axm_sys_time_ms');
   const needSysTmp = uses('axm_sys_tmp_path');
   const needAlloc =
-    uses('axm_alloc_f64') || uses('axm_alloc_f32') || uses('axm_alloc_i32') || uses('axm_alloc_u8') || uses('axm_alloc_aligned64') || uses('free(') ||
-    needArena || needBitSet || needChanI64 || needAsyncNet || needSoa || needVecI64 || needVecF64 || needVecStr || needMapStr || needMapI64 || needFs || needNet || needJson || needStrBuf || needStrHeap || needSysExec;
+    uses('axm_alloc_f64') || uses('axm_alloc_f32') || uses('axm_alloc_i32') || uses('axm_alloc_u8') || uses('axm_alloc_aligned64') || uses('free(') || uses('axm_sys_getenv') ||
+    needAead || needSha256 || needArena || needBitSet || needChanI64 || needAsyncNet || needSoa || needVecI64 || needVecF64 || needVecStr || needMapStr || needMapI64 || needFs || needNet || needJson || needStrBuf || needStrHeap || needSysExec;
   const needMath = uses('sqrt(') || uses('floor(') || uses('ceil(') || uses('fma(') || uses('fmaf(') || needSimd;
   const needAssume = uses('AXM_ASSUME(') || uses('AXM_UNLIKELY(') || uses('AXM_LIKELY(');
   const needNone = uses('AXM_NONE') || uses('axm_coalesce_i64');
@@ -2310,6 +2316,9 @@ export function emitC11WithDiagnostics(
   }
   if (needSysTime) {
     headerLines.push('#include <time.h>');
+  }
+  if (needAead) {
+    headerLines.push('#if defined(__linux__)', '#include <sys/types.h>', '#include <sys/random.h>', '#endif');
   }
   if (needNet || needAsyncNet) {
     headerLines.push(
@@ -2384,12 +2393,15 @@ export function emitC11WithDiagnostics(
   if (needNone) {
     shimLines.push('#define AXM_NONE INT64_MIN', '');
   }
-  if (uses('axm_secure_zero')) {
+  if (uses('axm_secure_zero') || needAead) {
     shimLines.push(
-      '/* Guaranteed volatile wipe for Secret<T> memory */',
+      '/* Guaranteed volatile wipe + compiler memory barrier for Secret<T> memory */',
       'static inline void axm_secure_zero(volatile void *ptr, size_t len) {',
       '    volatile uint8_t *p = (volatile uint8_t *)ptr;',
       '    while (len--) { *p++ = 0; }',
+      '#if defined(__GNUC__) || defined(__clang__)',
+      '    __asm__ __volatile__("" : : "r"(ptr) : "memory");',
+      '#endif',
       '}',
       ''
     );
@@ -2429,40 +2441,170 @@ export function emitC11WithDiagnostics(
       '    }',
       '    st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;',
       '}',
-      'static inline const char *axm_sha256_hex(const char *msg) {',
-      '    static char hex_out[65];',
-      '    static const char HEX[] = "0123456789abcdef";',
+      'static inline void axm_sha256_raw(const uint8_t *msg, size_t len, uint8_t out[32]) {',
       '    uint32_t st[8] = {0x6a09e667U,0xbb67ae85U,0x3c6ef372U,0xa54ff53aU,0x510e527fU,0x9b05688cU,0x1f83d9abU,0x5be0cd19U};',
-      '    size_t len = msg ? strlen(msg) : 0, pos = 0;',
+      '    size_t pos = 0;',
       '    uint8_t blk[64];',
       '    while (len - pos >= 64) { memcpy(blk, msg + pos, 64); axm_sha256_transform(st, blk); pos += 64; }',
       '    size_t rem = len - pos;',
       '    memset(blk, 0, 64);',
-      '    if (rem > 0) memcpy(blk, msg + pos, rem);',
+      '    if (rem > 0 && msg) memcpy(blk, msg + pos, rem);',
       '    blk[rem] = 0x80;',
       '    if (rem >= 56) { axm_sha256_transform(st, blk); memset(blk, 0, 64); }',
       '    uint64_t bitlen = (uint64_t)len * 8ULL;',
       '    for (int i = 0; i < 8; i++) blk[63 - i] = (uint8_t)(bitlen >> (i * 8));',
       '    axm_sha256_transform(st, blk);',
       '    for (int i = 0; i < 8; i++) {',
-      '        hex_out[i*8+0]=HEX[(st[i]>>28)&15]; hex_out[i*8+1]=HEX[(st[i]>>24)&15];',
-      '        hex_out[i*8+2]=HEX[(st[i]>>20)&15]; hex_out[i*8+3]=HEX[(st[i]>>16)&15];',
-      '        hex_out[i*8+4]=HEX[(st[i]>>12)&15]; hex_out[i*8+5]=HEX[(st[i]>>8)&15];',
-      '        hex_out[i*8+6]=HEX[(st[i]>>4)&15];  hex_out[i*8+7]=HEX[st[i]&15];',
+      '        out[i*4+0]=(uint8_t)(st[i]>>24); out[i*4+1]=(uint8_t)(st[i]>>16);',
+      '        out[i*4+2]=(uint8_t)(st[i]>>8);  out[i*4+3]=(uint8_t)(st[i]);',
       '    }',
+      '}',
+      'static inline const char *axm_sha256_hex(const char *msg) {',
+      '    char *hex_out = (char *)malloc(65);',
+      '    if (!hex_out) return "";',
+      '    static const char HEX[] = "0123456789abcdef";',
+      '    uint8_t digest[32];',
+      '    const char *s = msg ? msg : "";',
+      '    axm_sha256_raw((const uint8_t *)s, strlen(s), digest);',
+      '    for (int i = 0; i < 32; i++) { hex_out[i*2] = HEX[(digest[i] >> 4) & 15]; hex_out[i*2+1] = HEX[digest[i] & 15]; }',
       '    hex_out[64] = \'\\0\';',
       '    return hex_out;',
       '}',
       ''
     );
   }
-  if (uses('axm_encrypt')) {
+  if (needAead) {
     shimLines.push(
-      'static inline const char *axm_encrypt(const char *plain, const char *alg) {',
-      '    static char sealed[128];',
-      '    const char *d = axm_sha256_hex(plain ? plain : "");',
-      '    snprintf(sealed, sizeof(sealed), "%s:%.24s", alg ? alg : "ML_KEM_1024", d);',
-      '    return sealed;',
+      '/* Real RFC 8439 ChaCha20-Poly1305 AEAD (pure ISO C11, CSPRNG 96-bit nonce) */',
+      'static inline uint32_t axm_rotl32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }',
+      'static inline uint32_t axm_load32_le(const uint8_t *p) { return ((uint32_t)p[0])|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }',
+      'static inline void axm_store32_le(uint8_t *p, uint32_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); p[2]=(uint8_t)(v>>16); p[3]=(uint8_t)(v>>24); }',
+      'static inline void axm_store64_le(uint8_t *p, uint64_t v) { axm_store32_le(p,(uint32_t)v); axm_store32_le(p+4,(uint32_t)(v>>32)); }',
+      'static inline void axm_chacha20_qr(uint32_t s[16], int a, int b, int c, int d) {',
+      '    s[a]+=s[b]; s[d]^=s[a]; s[d]=axm_rotl32(s[d],16); s[c]+=s[d]; s[b]^=s[c]; s[b]=axm_rotl32(s[b],12);',
+      '    s[a]+=s[b]; s[d]^=s[a]; s[d]=axm_rotl32(s[d],8);  s[c]+=s[d]; s[b]^=s[c]; s[b]=axm_rotl32(s[b],7);',
+      '}',
+      'static inline void axm_chacha20_block(uint8_t out[64], const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12]) {',
+      '    uint32_t st[16] = {0x61707865U,0x3320646eU,0x79622d32U,0x6b206574U,axm_load32_le(key),axm_load32_le(key+4),axm_load32_le(key+8),axm_load32_le(key+12),axm_load32_le(key+16),axm_load32_le(key+20),axm_load32_le(key+24),axm_load32_le(key+28),ctr,axm_load32_le(nonce),axm_load32_le(nonce+4),axm_load32_le(nonce+8)};',
+      '    uint32_t w[16]; memcpy(w, st, sizeof(w));',
+      '    for (int i = 0; i < 10; i++) { axm_chacha20_qr(w,0,4,8,12); axm_chacha20_qr(w,1,5,9,13); axm_chacha20_qr(w,2,6,10,14); axm_chacha20_qr(w,3,7,11,15); axm_chacha20_qr(w,0,5,10,15); axm_chacha20_qr(w,1,6,11,12); axm_chacha20_qr(w,2,7,8,13); axm_chacha20_qr(w,3,4,9,14); }',
+      '    for (int i = 0; i < 16; i++) axm_store32_le(out + i*4, w[i] + st[i]);',
+      '    axm_secure_zero(w, sizeof(w));',
+      '}',
+      'static inline void axm_chacha20_xor(uint8_t *out, const uint8_t *in, size_t len, const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12]) {',
+      '    uint8_t ks[64]; size_t pos = 0;',
+      '    while (pos < len) { axm_chacha20_block(ks, key, ctr++, nonce); size_t n = (len - pos < 64) ? (len - pos) : 64; for (size_t i = 0; i < n; i++) out[pos+i] = in[pos+i] ^ ks[i]; pos += n; }',
+      '    axm_secure_zero(ks, sizeof(ks));',
+      '}',
+      'typedef struct AxmPoly1305 { uint32_t r[5], h[5], pad[4]; size_t left; uint8_t buf[16]; } AxmPoly1305;',
+      'static inline void axm_poly1305_init(AxmPoly1305 *st, const uint8_t key[32]) {',
+      '    st->r[0]=axm_load32_le(key)&0x3ffffffU; st->r[1]=(axm_load32_le(key+3)>>2)&0x3ffff03U; st->r[2]=(axm_load32_le(key+6)>>4)&0x3ffc0ffU; st->r[3]=(axm_load32_le(key+9)>>6)&0x3f03fffU; st->r[4]=(axm_load32_le(key+12)>>8)&0x00fffffU;',
+      '    st->h[0]=st->h[1]=st->h[2]=st->h[3]=st->h[4]=0; st->left=0;',
+      '    st->pad[0]=axm_load32_le(key+16); st->pad[1]=axm_load32_le(key+20); st->pad[2]=axm_load32_le(key+24); st->pad[3]=axm_load32_le(key+28);',
+      '}',
+      'static inline void axm_poly1305_blocks(AxmPoly1305 *st, const uint8_t *m, size_t bytes, int is_final) {',
+      '    uint32_t hibit = is_final ? 0U : (1U << 24);',
+      '    uint32_t r0=st->r[0],r1=st->r[1],r2=st->r[2],r3=st->r[3],r4=st->r[4];',
+      '    uint32_t s1=r1*5,s2=r2*5,s3=r3*5,s4=r4*5;',
+      '    uint32_t h0=st->h[0],h1=st->h[1],h2=st->h[2],h3=st->h[3],h4=st->h[4];',
+      '    while (bytes >= 16) {',
+      '        h0+=axm_load32_le(m)&0x3ffffffU; h1+=(axm_load32_le(m+3)>>2)&0x3ffffffU; h2+=(axm_load32_le(m+6)>>4)&0x3ffffffU; h3+=(axm_load32_le(m+9)>>6)&0x3ffffffU; h4+=(axm_load32_le(m+12)>>8)|hibit;',
+      '        uint64_t d0=(uint64_t)h0*r0+(uint64_t)h1*s4+(uint64_t)h2*s3+(uint64_t)h3*s2+(uint64_t)h4*s1;',
+      '        uint64_t d1=(uint64_t)h0*r1+(uint64_t)h1*r0+(uint64_t)h2*s4+(uint64_t)h3*s3+(uint64_t)h4*s2;',
+      '        uint64_t d2=(uint64_t)h0*r2+(uint64_t)h1*r1+(uint64_t)h2*r0+(uint64_t)h3*s4+(uint64_t)h4*s3;',
+      '        uint64_t d3=(uint64_t)h0*r3+(uint64_t)h1*r2+(uint64_t)h2*r1+(uint64_t)h3*r0+(uint64_t)h4*s4;',
+      '        uint64_t d4=(uint64_t)h0*r4+(uint64_t)h1*r3+(uint64_t)h2*r2+(uint64_t)h3*r1+(uint64_t)h4*r0;',
+      '        uint32_t c; c=(uint32_t)(d0>>26); h0=(uint32_t)d0&0x3ffffffU; d1+=c;',
+      '        c=(uint32_t)(d1>>26); h1=(uint32_t)d1&0x3ffffffU; d2+=c;',
+      '        c=(uint32_t)(d2>>26); h2=(uint32_t)d2&0x3ffffffU; d3+=c;',
+      '        c=(uint32_t)(d3>>26); h3=(uint32_t)d3&0x3ffffffU; d4+=c;',
+      '        c=(uint32_t)(d4>>26); h4=(uint32_t)d4&0x3ffffffU; h0+=c*5;',
+      '        c=h0>>26; h0&=0x3ffffffU; h1+=c; m+=16; bytes-=16;',
+      '    }',
+      '    st->h[0]=h0; st->h[1]=h1; st->h[2]=h2; st->h[3]=h3; st->h[4]=h4;',
+      '}',
+      'static inline void axm_poly1305_update(AxmPoly1305 *st, const uint8_t *m, size_t bytes) {',
+      '    if (st->left) { size_t want = 16 - st->left; if (want > bytes) want = bytes; memcpy(st->buf + st->left, m, want); bytes -= want; m += want; st->left += want; if (st->left < 16) return; axm_poly1305_blocks(st, st->buf, 16, 0); st->left = 0; }',
+      '    if (bytes >= 16) { size_t want = bytes & ~((size_t)15); axm_poly1305_blocks(st, m, want, 0); m += want; bytes -= want; }',
+      '    if (bytes) { memcpy(st->buf, m, bytes); st->left = bytes; }',
+      '}',
+      'static inline void axm_poly1305_finish(AxmPoly1305 *st, uint8_t tag[16]) {',
+      '    if (st->left) { size_t i = st->left; st->buf[i++] = 1; while (i < 16) st->buf[i++] = 0; axm_poly1305_blocks(st, st->buf, 16, 1); }',
+      '    uint32_t h0=st->h[0],h1=st->h[1],h2=st->h[2],h3=st->h[3],h4=st->h[4],c;',
+      '    c=h1>>26; h1&=0x3ffffffU; h2+=c; c=h2>>26; h2&=0x3ffffffU; h3+=c; c=h3>>26; h3&=0x3ffffffU; h4+=c; c=h4>>26; h4&=0x3ffffffU; h0+=c*5; c=h0>>26; h0&=0x3ffffffU; h1+=c;',
+      '    uint32_t g0=h0+5; c=g0>>26; g0&=0x3ffffffU; uint32_t g1=h1+c; c=g1>>26; g1&=0x3ffffffU; uint32_t g2=h2+c; c=g2>>26; g2&=0x3ffffffU; uint32_t g3=h3+c; c=g3>>26; g3&=0x3ffffffU; uint32_t g4=h4+c-(1U<<26);',
+      '    uint32_t mask=(g4>>31)-1U; g0&=mask; g1&=mask; g2&=mask; g3&=mask; g4&=mask; mask=~mask;',
+      '    h0=(h0&mask)|g0; h1=(h1&mask)|g1; h2=(h2&mask)|g2; h3=(h3&mask)|g3; h4=(h4&mask)|g4;',
+      '    h0=((h0)|(h1<<26))&0xffffffffU; h1=((h1>>6)|(h2<<20))&0xffffffffU; h2=((h2>>12)|(h3<<14))&0xffffffffU; h3=((h3>>18)|(h4<<8))&0xffffffffU;',
+      '    uint64_t f; f=(uint64_t)h0+st->pad[0]; h0=(uint32_t)f; f=(uint64_t)h1+st->pad[1]+(f>>32); h1=(uint32_t)f; f=(uint64_t)h2+st->pad[2]+(f>>32); h2=(uint32_t)f; f=(uint64_t)h3+st->pad[3]+(f>>32); h3=(uint32_t)f;',
+      '    axm_store32_le(tag,h0); axm_store32_le(tag+4,h1); axm_store32_le(tag+8,h2); axm_store32_le(tag+12,h3);',
+      '    axm_secure_zero(st, sizeof(*st));',
+      '}',
+      'static inline void axm_aead_tag(uint8_t tag[16], const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, size_t aad_len, const uint8_t *ct, size_t ct_len) {',
+      '    uint8_t otk[64]; static const uint8_t z16[16] = {0}; axm_chacha20_block(otk, key, 0, nonce);',
+      '    AxmPoly1305 p; axm_poly1305_init(&p, otk);',
+      '    if (aad_len) { axm_poly1305_update(&p, aad, aad_len); if (aad_len & 15) axm_poly1305_update(&p, z16, 16 - (aad_len & 15)); }',
+      '    if (ct_len) { axm_poly1305_update(&p, ct, ct_len); if (ct_len & 15) axm_poly1305_update(&p, z16, 16 - (ct_len & 15)); }',
+      '    uint8_t lens[16]; axm_store64_le(lens, (uint64_t)aad_len); axm_store64_le(lens + 8, (uint64_t)ct_len); axm_poly1305_update(&p, lens, 16);',
+      '    axm_poly1305_finish(&p, tag); axm_secure_zero(otk, sizeof(otk));',
+      '}',
+      'static inline void axm_chacha20_poly1305_seal(uint8_t *ct, uint8_t tag[16], const uint8_t *pt, size_t pt_len, const uint8_t *aad, size_t aad_len, const uint8_t key[32], const uint8_t nonce[12]) {',
+      '    axm_chacha20_xor(ct, pt, pt_len, key, 1, nonce); axm_aead_tag(tag, key, nonce, aad, aad_len, ct, pt_len);',
+      '}',
+      'static inline int axm_chacha20_poly1305_open(uint8_t *pt, const uint8_t *ct, size_t ct_len, const uint8_t tag[16], const uint8_t *aad, size_t aad_len, const uint8_t key[32], const uint8_t nonce[12]) {',
+      '    uint8_t exp[16]; axm_aead_tag(exp, key, nonce, aad, aad_len, ct, ct_len);',
+      '    uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= (uint8_t)(exp[i] ^ tag[i]);',
+      '    if (diff != 0) { if (pt && ct_len) axm_secure_zero(pt, ct_len); return -1; }',
+      '    axm_chacha20_xor(pt, ct, ct_len, key, 1, nonce); return 0;',
+      '}',
+      'static inline int axm_csprng_bytes(uint8_t *out, size_t n) {',
+      '    size_t got = 0;',
+      '#if defined(__linux__)',
+      '    while (got < n) { ssize_t r = getrandom(out + got, n - got, 0); if (r <= 0) break; got += (size_t)r; }',
+      '    if (got == n) return 0;',
+      '#endif',
+      '    FILE *f = fopen("/dev/urandom", "rb"); if (!f) return -1;',
+      '    got += fread(out + got, 1, n - got, f); fclose(f); return got == n ? 0 : -1;',
+      '}',
+      'static inline void axm_derive_aead_key(const char *kstr, uint8_t out[32]) {',
+      '    const char *pfx = "AXM-CHACHA20-POLY1305-KEY-V1:"; const char *ks = kstr ? kstr : "";',
+      '    size_t lp = strlen(pfx), lk = strlen(ks); uint8_t *buf = (uint8_t *)malloc(lp + lk);',
+      '    if (!buf) { memset(out, 0, 32); return; }',
+      '    memcpy(buf, pfx, lp); if (lk) memcpy(buf + lp, ks, lk); axm_sha256_raw(buf, lp + lk, out); axm_secure_zero(buf, lp + lk); free(buf);',
+      '}',
+      'static inline int axm_hex_val(char c) { if (c>=\'0\'&&c<=\'9\') return c-\'0\'; if (c>=\'a\'&&c<=\'f\') return c-\'a\'+10; if (c>=\'A\'&&c<=\'F\') return c-\'A\'+10; return -1; }',
+      'static inline const char *axm_encrypt(const char *plain, const char *key_str) {',
+      '    const char *pt = plain ? plain : ""; size_t pt_len = strlen(pt);',
+      '    uint8_t key[32], nonce[12], tag[16]; axm_derive_aead_key(key_str, key);',
+      '    if (axm_csprng_bytes(nonce, 12) != 0) { axm_secure_zero(key, 32); return ""; }',
+      '    uint8_t *ct = (uint8_t *)malloc(pt_len ? pt_len : 1); if (!ct) { axm_secure_zero(key, 32); return ""; }',
+      '    axm_chacha20_poly1305_seal(ct, tag, (const uint8_t *)pt, pt_len, NULL, 0, key, nonce);',
+      '    static const char *HX = "0123456789abcdef"; size_t out_len = 18 + 24 + 1 + pt_len * 2 + 1 + 32;',
+      '    char *out = (char *)malloc(out_len + 1); if (!out) { axm_secure_zero(key, 32); free(ct); return ""; }',
+      '    memcpy(out, "CHACHA20-POLY1305:", 18); size_t pos = 18;',
+      '    for (int i = 0; i < 12; i++) { out[pos++]=HX[(nonce[i]>>4)&15]; out[pos++]=HX[nonce[i]&15]; }',
+      '    out[pos++]=\':\';',
+      '    for (size_t i = 0; i < pt_len; i++) { out[pos++]=HX[(ct[i]>>4)&15]; out[pos++]=HX[ct[i]&15]; }',
+      '    out[pos++]=\':\';',
+      '    for (int i = 0; i < 16; i++) { out[pos++]=HX[(tag[i]>>4)&15]; out[pos++]=HX[tag[i]&15]; }',
+      '    out[pos]=\'\\0\'; axm_secure_zero(key, 32); free(ct); return out;',
+      '}',
+      'static inline const char *axm_decrypt(const char *sealed, const char *key_str) {',
+      '    if (!sealed || strncmp(sealed, "CHACHA20-POLY1305:", 18) != 0) return "";',
+      '    const char *np = sealed + 18; const char *c1 = strchr(np, \':\'); if (!c1 || c1 - np != 24) return "";',
+      '    const char *cp = c1 + 1; const char *c2 = strchr(cp, \':\'); if (!c2 || ((c2 - cp) & 1) != 0) return "";',
+      '    const char *tp = c2 + 1; if (strlen(tp) != 32) return "";',
+      '    uint8_t nonce[12], tag[16], key[32];',
+      '    for (int i = 0; i < 12; i++) { int hi=axm_hex_val(np[i*2]),lo=axm_hex_val(np[i*2+1]); if (hi<0||lo<0) return ""; nonce[i]=(uint8_t)((hi<<4)|lo); }',
+      '    for (int i = 0; i < 16; i++) { int hi=axm_hex_val(tp[i*2]),lo=axm_hex_val(tp[i*2+1]); if (hi<0||lo<0) return ""; tag[i]=(uint8_t)((hi<<4)|lo); }',
+      '    size_t ct_len = (size_t)(c2 - cp) / 2; uint8_t *ct = (uint8_t *)malloc(ct_len ? ct_len : 1); char *pt = (char *)malloc(ct_len + 1);',
+      '    if (!ct || !pt) { free(ct); free(pt); return ""; }',
+      '    for (size_t i = 0; i < ct_len; i++) { int hi=axm_hex_val(cp[i*2]),lo=axm_hex_val(cp[i*2+1]); if (hi<0||lo<0) { free(ct); free(pt); return ""; } ct[i]=(uint8_t)((hi<<4)|lo); }',
+      '    axm_derive_aead_key(key_str, key);',
+      '    int ok = axm_chacha20_poly1305_open((uint8_t *)pt, ct, ct_len, tag, NULL, 0, key, nonce);',
+      '    axm_secure_zero(key, 32); free(ct);',
+      '    if (ok != 0) { axm_secure_zero(pt, ct_len + 1); free(pt); return ""; }',
+      '    pt[ct_len]=\'\\0\'; return pt;',
       '}',
       ''
     );
@@ -3250,6 +3392,9 @@ export function emitC11WithDiagnostics(
       ''
     );
   }
+  if (uses('axm_sys_getenv')) {
+    shimLines.push('static inline const char *axm_sys_getenv(const char *name) { const char *v = name ? getenv(name) : NULL; return v ? v : ""; }', '');
+  }
   if (uses('axm_sys_eprintln')) {
     shimLines.push('static inline void axm_sys_eprintln(const char *s) { fprintf(stderr, "%s\\n", s ? s : ""); }', '');
   }
@@ -3370,6 +3515,9 @@ export function emitC11WithDiagnostics(
       'static inline int axm_fs_exists(const char *path) { if (!path) return 0; FILE *f = fopen(path, "rb"); if (f) { fclose(f); return 1; } return 0; }',
       'static inline int64_t axm_fs_file_size(const char *path) { if (!path) return -1; FILE *f = fopen(path, "rb"); if (!f) return -1; fseek(f, 0, SEEK_END); long sz = ftell(f); fclose(f); return sz >= 0 ? (int64_t)sz : -1; }',
       'static inline int axm_fs_write_file(const char *path, const char *content) { if (!path || !content) return 0; FILE *f = fopen(path, "wb"); if (!f) return 0; size_t n = strlen(content); size_t w = fwrite(content, 1, n, f); fclose(f); return w == n; }',
+      ...(uses('axm_fs_write_u8_vec')
+        ? ['static inline int axm_fs_write_u8_vec(const char *path, const AxmVecI64 *v) { if (!path || !v) return 0; FILE *f = fopen(path, "wb"); if (!f) return 0; for (size_t i = 0; i < v->len; i++) fputc((int)(v->data[i] & 0xFF), f); fclose(f); return 1; }']
+        : []),
       'static inline const char *axm_fs_read_file(const char *path) { if (!path) return ""; FILE *f = fopen(path, "rb"); if (!f) return ""; fseek(f, 0, SEEK_END); long sz = ftell(f); if (sz < 0) { fclose(f); return ""; } fseek(f, 0, SEEK_SET); char *buf = (char *)malloc((size_t)sz + 1); if (!buf) { fclose(f); return ""; } size_t r = fread(buf, 1, (size_t)sz, f); buf[r] = \'\\0\'; fclose(f); return buf; }',
       ''
     );

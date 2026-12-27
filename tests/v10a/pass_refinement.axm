@@ -1,0 +1,21 @@
+type Month = u8 where self >= 1 && self <= 12
+type NonZero = i64 where self != 0
+
+fn safe_div(a: i64, d: NonZero) -> i64 {
+  return a / d
+}
+
+pub fn main() -> i32 {
+  let m: Month = 8
+  let ok_res: Result<Month, str> = Month.check(12)
+  let bad_res: Result<Month, str> = Month.check(13)
+  let wrap_res: Result<Month, str> = Month.check(260)
+  let d: NonZero = 4
+  let q: i64 = safe_div(100, d)
+  let ok1: bool = ok_res.is_ok()
+  let ok2: bool = bad_res.is_ok()
+  let ok3: bool = wrap_res.is_ok()
+  let v: i64 = ok_res.unwrap()
+  io.print("m={m} q={q} ok1={ok1} ok2={ok2} ok3={ok3} v={v}")
+  return 0
+}

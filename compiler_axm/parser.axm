@@ -248,7 +248,7 @@ fn parse_postfix(p: AstPool, t: LexerTokens, file: str, allow_struct: i64) -> i6
       advance(t)
       let tmp: VecI64 = vec_i64_new()
       while peek_kind(t, 0) != tk_eof() && !at_text(t, ")") {
-        vec_i64_push(tmp, parse_expr(p, t, file, 1))
+        vec_i64_push(tmp, parse_call_arg(p, t, file))
         if !eat_text(t, ",") { break }
       }
       expect_text(p, t, file, ")")
@@ -265,7 +265,7 @@ fn parse_postfix(p: AstPool, t: LexerTokens, file: str, allow_struct: i64) -> i6
       advance(t)
       let tmp: VecI64 = vec_i64_new()
       while peek_kind(t, 0) != tk_eof() && !at_text(t, ")") {
-        vec_i64_push(tmp, parse_expr(p, t, file, 1))
+        vec_i64_push(tmp, parse_call_arg(p, t, file))
         if !eat_text(t, ",") { break }
       }
       expect_text(p, t, file, ")")
@@ -287,6 +287,22 @@ fn parse_postfix(p: AstPool, t: LexerTokens, file: str, allow_struct: i64) -> i6
     break
   }
   return expr
+}
+
+fn parse_call_arg(p: AstPool, t: LexerTokens, file: str) -> i64 {
+  let ln: i64 = cur_line(t)
+  let cl: i64 = cur_col(t)
+  if at_text(t, "mut") && !str_eq(peek_text(t, 1), ")") && !str_eq(peek_text(t, 1), ",") && !str_eq(peek_text(t, 1), ":") {
+    advance(t)
+    let inner: i64 = parse_expr(p, t, file, 1)
+    return add_expr(p, ek_call_arg_mut(), inner, 0, 0, "", ln, cl)
+  }
+  if at_text(t, "move") && !str_eq(peek_text(t, 1), ")") && !str_eq(peek_text(t, 1), ",") && !str_eq(peek_text(t, 1), "(") && !str_eq(peek_text(t, 1), ".") {
+    advance(t)
+    let inner: i64 = parse_expr(p, t, file, 1)
+    return add_expr(p, ek_call_arg_move(), inner, 0, 0, "", ln, cl)
+  }
+  return parse_expr(p, t, file, 1)
 }
 
 fn parse_primary(p: AstPool, t: LexerTokens, file: str, allow_struct: i64) -> i64 {
@@ -456,14 +472,31 @@ fn parse_stmt(p: AstPool, t: LexerTokens, file: str) -> i64 {
       ty = parse_type_str(t)
     }
     expect_text(p, t, file, "=")
-    let init_e: i64 = parse_expr(p, t, file, 1)
+    let mut init_e: i64 = -1
+    if at_text(t, "move") && (peek_kind(t, 1) == tk_ident() || str_eq(peek_text(t, 1), "(")) {
+      let mln: i64 = cur_line(t)
+      let mcl: i64 = cur_col(t)
+      advance(t)
+      let inner: i64 = parse_expr(p, t, file, 1)
+      init_e = add_expr(p, ek_call_arg_move(), inner, 0, 0, "", mln, mcl)
+    } else {
+      init_e = parse_expr(p, t, file, 1)
+    }
     return add_stmt(p, sk_let(), is_mut, init_e, 0, 0, 0, 0, vname, ty, ln, cl)
   }
 
   if eat_text(t, "return") {
     let mut val_e: i64 = -1
     if peek_kind(t, 0) != tk_eof() && !at_text(t, "}") && !at_text(t, ";") && cur_line(t) == prev_line(t) {
-      val_e = parse_expr(p, t, file, 1)
+      if at_text(t, "move") && (peek_kind(t, 1) == tk_ident() || str_eq(peek_text(t, 1), "(")) {
+        let mln: i64 = cur_line(t)
+        let mcl: i64 = cur_col(t)
+        advance(t)
+        let inner: i64 = parse_expr(p, t, file, 1)
+        val_e = add_expr(p, ek_call_arg_move(), inner, 0, 0, "", mln, mcl)
+      } else {
+        val_e = parse_expr(p, t, file, 1)
+      }
     }
     return add_stmt(p, sk_return(), val_e, 0, 0, 0, 0, 0, "", "", ln, cl)
   }
@@ -557,11 +590,77 @@ fn parse_stmt(p: AstPool, t: LexerTokens, file: str) -> i64 {
     return add_stmt(p, sk_continue(), 0, 0, 0, 0, 0, 0, "", "", ln, cl)
   }
 
+  if at_text(t, "provide") && str_eq(peek_text(t, 1), "{") {
+    advance(t)
+    advance(t)
+    let enames: VecStr = vec_str_new()
+    let hnames: VecStr = vec_str_new()
+    let hargs: VecI64 = vec_i64_new()
+    while peek_kind(t, 0) != tk_eof() && !at_text(t, "}") {
+      let en: str = peek_text(t, 0)
+      advance(t)
+      expect_text(p, t, file, ":")
+      let hn: str = peek_text(t, 0)
+      advance(t)
+      let mut harg_e: i64 = -1
+      if eat_text(t, "(") {
+        if !at_text(t, ")") {
+          harg_e = parse_expr(p, t, file, 1)
+        }
+        expect_text(p, t, file, ")")
+      }
+      vec_str_push(enames, en)
+      vec_str_push(hnames, hn)
+      vec_i64_push(hargs, harg_e)
+      if !eat_text(t, ",") { break }
+    }
+    expect_text(p, t, file, "}")
+    let pstart: i64 = commit_str_pairs(p, enames, hnames)
+    let pcnt: i64 = vec_str_len(enames)
+    let astart: i64 = commit_idx_list(p, hargs)
+    vec_str_free(enames)
+    vec_str_free(hnames)
+    vec_i64_free(hargs)
+    let sc: VecI64 = vec_i64_new()
+    vec_i64_push(sc, 0)
+    vec_i64_push(sc, 0)
+    parse_block(p, t, file, sc)
+    let bs: i64 = vec_i64_get(sc, 0)
+    let bc: i64 = vec_i64_get(sc, 1)
+    vec_i64_free(sc)
+    return add_stmt(p, sk_provide(), pstart, pcnt, bs, bc, astart, 0, "", "", ln, cl)
+  }
+
+  if at_text(t, "scope") && str_eq(peek_text(t, 1), "|") {
+    advance(t)
+    advance(t)
+    let svar: str = peek_text(t, 0)
+    advance(t)
+    expect_text(p, t, file, "|")
+    let sc: VecI64 = vec_i64_new()
+    vec_i64_push(sc, 0)
+    vec_i64_push(sc, 0)
+    parse_block(p, t, file, sc)
+    let bs: i64 = vec_i64_get(sc, 0)
+    let bc: i64 = vec_i64_get(sc, 1)
+    vec_i64_free(sc)
+    return add_stmt(p, sk_scope(), 0, bs, bc, 0, 0, 0, svar, "", ln, cl)
+  }
+
   let lhs: i64 = parse_expr(p, t, file, 1)
   if is_assign_op(peek_text(t, 0)) {
     let op: str = peek_text(t, 0)
     advance(t)
-    let rhs: i64 = parse_expr(p, t, file, 1)
+    let mut rhs: i64 = -1
+    if at_text(t, "move") && (peek_kind(t, 1) == tk_ident() || str_eq(peek_text(t, 1), "(")) {
+      let mln: i64 = cur_line(t)
+      let mcl: i64 = cur_col(t)
+      advance(t)
+      let inner: i64 = parse_expr(p, t, file, 1)
+      rhs = add_expr(p, ek_call_arg_move(), inner, 0, 0, "", mln, mcl)
+    } else {
+      rhs = parse_expr(p, t, file, 1)
+    }
     return add_stmt(p, sk_assign(), lhs, rhs, 0, 0, 0, 0, op, "", ln, cl)
   }
   return add_stmt(p, sk_expr(), lhs, 0, 0, 0, 0, 0, "", "", ln, cl)
@@ -618,10 +717,18 @@ fn parse_fn_decl(
   let pnames: VecStr = vec_str_new()
   let ptypes: VecStr = vec_str_new()
   while peek_kind(t, 0) != tk_eof() && !at_text(t, ")") {
+    let mut pm: i64 = 0
+    if eat_text(t, "mut") { pm = 1 }
+    eat_text(t, "move")
     let pn: str = peek_text(t, 0)
     advance(t)
     expect_text(p, t, file, ":")
-    let pt: str = parse_type_str(t)
+    if eat_text(t, "mut") { pm = 1 }
+    eat_text(t, "move")
+    let mut pt: str = parse_type_str(t)
+    if pm != 0 && !str_eq(pt, "Tape") && !str_eq(pt, "StrBuf") && !str_eq(pt, "VecI64") && !str_eq(pt, "VecF64") && !str_eq(pt, "VecStr") && !str_eq(pt, "Arena") && !str_starts_with(pt, "HashMap") && !str_starts_with(pt, "*") && !str_starts_with(pt, "&") && !str_starts_with(pt, "[") {
+      pt = str_concat("&mut ", pt)
+    }
     vec_str_push(pnames, pn)
     vec_str_push(ptypes, pt)
     if !eat_text(t, ",") { break }
@@ -636,11 +743,11 @@ fn parse_fn_decl(
   let uses_sb: StrBuf = strbuf_new()
   if eat_text(t, "uses") {
     let mut first_u: bool = true
-    while peek_kind(t, 0) != tk_eof() && !at_text(t, "{") {
+    while peek_kind(t, 0) != tk_eof() && !at_text(t, "{") && !at_text(t, "needs") {
       if !first_u { strbuf_push(uses_sb, ",") }
       first_u = false
       let c_sb: StrBuf = strbuf_new()
-      while peek_kind(t, 0) != tk_eof() && !at_text(t, ",") && !at_text(t, "{") {
+      while peek_kind(t, 0) != tk_eof() && !at_text(t, ",") && !at_text(t, "{") && !at_text(t, "needs") {
         strbuf_push(c_sb, peek_text(t, 0))
         advance(t)
       }
@@ -651,6 +758,22 @@ fn parse_fn_decl(
   }
   let uses_str: str = strbuf_finish(uses_sb)
   strbuf_free(uses_sb)
+
+  let needs_sb: StrBuf = strbuf_new()
+  if eat_text(t, "needs") {
+    expect_text(p, t, file, "{")
+    let mut first_n: bool = true
+    while peek_kind(t, 0) != tk_eof() && !at_text(t, "}") {
+      if !first_n { strbuf_push(needs_sb, ",") }
+      first_n = false
+      strbuf_push(needs_sb, peek_text(t, 0))
+      advance(t)
+      if !eat_text(t, ",") { break }
+    }
+    expect_text(p, t, file, "}")
+  }
+  let needs_str: str = strbuf_finish(needs_sb)
+  strbuf_free(needs_sb)
 
   let sc: VecI64 = vec_i64_new()
   vec_i64_push(sc, 0)
@@ -683,7 +806,8 @@ fn parse_fn_decl(
   let pcnt: i64 = vec_str_len(pnames)
   vec_str_free(pnames)
   vec_str_free(ptypes)
-  add_decl(p, dk_fn(), pstart, pcnt, bs, bc, attrs_mask, name, ret, uses_str, file, ln, cl)
+  let did: i64 = add_decl(p, dk_fn(), pstart, pcnt, bs, bc, attrs_mask, name, ret, uses_str, file, ln, cl)
+  set_decl_needs(p, did, needs_str)
 }
 
 pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir: str) -> void {
@@ -708,11 +832,25 @@ pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir:
       if str_eq(at, "unsafe") { mask = mask + 64 }
       advance(t)
       if eat_text(t, "(") {
-        let mut pd: i64 = 1
-        while peek_kind(t, 0) != tk_eof() && pd > 0 {
-          if eat_text(t, "(") { pd = pd + 1 }
-          else {
-            if eat_text(t, ")") { pd = pd - 1 } else { advance(t) }
+        if str_eq(at, "derive") {
+          while peek_kind(t, 0) != tk_eof() && !at_text(t, ")") {
+            let dv: str = peek_text(t, 0)
+            if str_eq(dv, "SoA") && (mask & 256) == 0 { mask = mask + 256 }
+            if str_eq(dv, "Json") && (mask & 512) == 0 { mask = mask + 512 }
+            if str_eq(dv, "Cli") && (mask & 1024) == 0 { mask = mask + 1024 }
+            if str_eq(dv, "Eq") && (mask & 2048) == 0 { mask = mask + 2048 }
+            if str_eq(dv, "Debug") && (mask & 4096) == 0 { mask = mask + 4096 }
+            advance(t)
+            eat_text(t, ",")
+          }
+          eat_text(t, ")")
+        } else {
+          let mut pd: i64 = 1
+          while peek_kind(t, 0) != tk_eof() && pd > 0 {
+            if eat_text(t, "(") { pd = pd + 1 }
+            else {
+              if eat_text(t, ")") { pd = pd - 1 } else { advance(t) }
+            }
           }
         }
       }
@@ -720,6 +858,10 @@ pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir:
 
     if eat_text(t, "pub") { mask = mask + 1 }
     if eat_text(t, "comptime") { mask = mask + 2 }
+    if at_text(t, "linear") && str_eq(peek_text(t, 1), "struct") {
+      advance(t)
+      if (mask & 128) == 0 { mask = mask + 128 }
+    }
 
     if eat_text(t, "import") {
       let target: str = peek_text(t, 0)
@@ -727,6 +869,65 @@ pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir:
       eat_semi(t)
       let imp_path: str = resolve_import_path(cur_dir, entry_dir, target)
       parse_file_recursive(p, imp_path, 0, entry_dir)
+      continue
+    }
+
+    if at_text(t, "type") && peek_kind(t, 1) == tk_ident() && str_eq(peek_text(t, 2), "=") {
+      let ln: i64 = cur_line(t)
+      let cl: i64 = cur_col(t)
+      advance(t)
+      let tname: str = peek_text(t, 0)
+      advance(t)
+      expect_text(p, t, file_path, "=")
+      let base_ty: str = parse_type_str(t)
+      let mut pred_e: i64 = -1
+      if eat_text(t, "where") {
+        pred_e = parse_expr(p, t, file_path, 0)
+      }
+      eat_semi(t)
+      let tkey: str = str_concat("type:", tname)
+      if !map_str_i64_has(p.seen_decls, tkey) {
+        map_str_i64_set(p.seen_decls, tkey, 1)
+        add_decl(p, dk_type_ref(), pred_e, 0, 0, 0, mask, tname, base_ty, "", file_path, ln, cl)
+      }
+      continue
+    }
+
+    if at_text(t, "test") && peek_kind(t, 1) == tk_str() {
+      let ln: i64 = cur_line(t)
+      let cl: i64 = cur_col(t)
+      advance(t)
+      let tlabel: str = peek_text(t, 0)
+      advance(t)
+      let pnames: VecStr = vec_str_new()
+      let ptypes: VecStr = vec_str_new()
+      if eat_text(t, "(") {
+        while peek_kind(t, 0) != tk_eof() && !at_text(t, ")") {
+          if eat_text(t, "mut") { }
+          let pn: str = peek_text(t, 0)
+          advance(t)
+          expect_text(p, t, file_path, ":")
+          let pt: str = parse_type_str(t)
+          vec_str_push(pnames, pn)
+          vec_str_push(ptypes, pt)
+          if !eat_text(t, ",") { break }
+        }
+        expect_text(p, t, file_path, ")")
+      }
+      let sc: VecI64 = vec_i64_new()
+      vec_i64_push(sc, 0)
+      vec_i64_push(sc, 0)
+      parse_block(p, t, file_path, sc)
+      let bs: i64 = vec_i64_get(sc, 0)
+      let bc: i64 = vec_i64_get(sc, 1)
+      vec_i64_free(sc)
+      let pstart: i64 = commit_str_pairs(p, pnames, ptypes)
+      let pcnt: i64 = vec_str_len(pnames)
+      let mut tflag: i64 = 0
+      if pcnt > 0 { tflag = 1 }
+      vec_str_free(pnames)
+      vec_str_free(ptypes)
+      add_decl(p, dk_test(), pstart, pcnt, bs, bc, tflag, tlabel, "", "", file_path, ln, cl)
       continue
     }
 

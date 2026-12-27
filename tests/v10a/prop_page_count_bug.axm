@@ -1,0 +1,10 @@
+fn buggy_page_count(total: i64, page_size: i64) -> i64 {
+  return total / page_size
+}
+
+test "page_count covers all items" (seed: u64, mut tape: Tape) {
+  let total: i64 = tape.gen_i64(1, 500)
+  let ps: i64 = tape.gen_i64(1, 64)
+  let pages: i64 = buggy_page_count(total, ps)
+  assert_true(pages * ps >= total)
+}

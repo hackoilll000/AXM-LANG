@@ -1,0 +1,9 @@
+linear struct Ticket {
+  code: i64,
+}
+
+pub fn main() -> i32 {
+  let t: Ticket = Ticket { code: 42 }
+  io.print("forgot to consume")
+  return 0
+}

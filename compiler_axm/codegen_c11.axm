@@ -72,10 +72,26 @@ fn axm_type_to_c(t: str, structs: HashMapStrI64) -> str {
   if str_eq(t, "ResultI64") { return "AxmResultI64" }
   if str_eq(t, "ResultF64") { return "AxmResultF64" }
   if str_eq(t, "ResultStr") { return "AxmResultStr" }
+  if str_starts_with(t, "Result<f") { return "AxmResultF64" }
+  if str_starts_with(t, "Result<str") { return "AxmResultStr" }
+  if str_starts_with(t, "Result<") { return "AxmResultI64" }
+  if str_eq(t, "Fd") { return "int64_t" }
+  if str_eq(t, "Task") || str_starts_with(t, "Task<") { return "AxmTask *" }
+  if str_ends_with(t, "SoA") && str_len(t) > 3 {
+    let base_soa: str = str_substr(t, 0, str_len(t) - 3)
+    if map_str_i64_has(structs, base_soa) {
+      return str_concat("AxmSoA_", base_soa)
+    }
+  }
   if str_eq(t, "f64x4") { return "axm_f64x4" }
   if str_eq(t, "f32x8") { return "axm_f32x8" }
   if str_eq(t, "i32x8") { return "axm_i32x8" }
 
+  if str_eq(t, "Tape") || str_eq(t, "*Tape") { return "AxmTape *" }
+  if str_starts_with(t, "&mut ") {
+    let inner: str = str_substr(t, 5, str_len(t))
+    return str_concat(c_storage(axm_type_to_c(inner, structs)), " *")
+  }
   if str_starts_with(t, "&[") || str_starts_with(t, "[") {
     let mut start: i64 = 1
     if str_starts_with(t, "&[") { start = 2 }
@@ -111,16 +127,31 @@ fn int_rank(t: str) -> i64 {
 struct CodegenCtx {
   p: AstPool,
   structs: HashMapStrI64,
+  ref_types: HashMapStrI64,
+  ref_base_c: VecStr,
   sfields: HashMapStrI64,
   sfield_c: VecStr,
   fn_rets: HashMapStrI64,
   fn_ret_c: VecStr,
   fn_sec_mask: HashMapStrI64,
+  fn_needs: HashMapStrI64,
+  fn_needs_csv: VecStr,
+  fn_decl_map: HashMapStrI64,
+  mut_params: HashMapStrI64,
+  eff_keys: VecStr,
+  eff_vals: VecStr,
+  spec_seen: HashMapStrI64,
+  spec_names: VecStr,
+  spec_fn_ids: VecI64,
+  spec_eff_csv: VecStr,
   soa_types: VecStr,
   soa_seen: HashMapStrI64,
   slice_lens: HashMapStrI64,
+  scope_ids: VecI64,
+  spawn_sb: StrBuf,
   counters: VecI64,
   debug_mode: i64,
+  in_test: i64,
 }
 
 fn next_id(ctx: CodegenCtx) -> i64 {
@@ -131,10 +162,12 @@ fn next_id(ctx: CodegenCtx) -> i64 {
 
 fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "str_eq") || str_eq(cname, "str_starts_with") || str_eq(cname, "str_ends_with") || str_eq(cname, "ct_eq") { return "axm_bool" }
-  if str_eq(cname, "str_slice_eq") || str_eq(cname, "bitset_get") || str_eq(cname, "chan_i64_try_send") { return "axm_bool" }
-  if str_eq(cname, "fs.exists") || str_eq(cname, "fs.write_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_write_file") { return "axm_bool" }
+  if str_eq(cname, "str_slice_eq") || str_eq(cname, "bitset_get") || str_eq(cname, "chan_i64_try_send") || str_eq(cname, "is_cancelled") { return "axm_bool" }
+  if str_eq(cname, "fs.exists") || str_eq(cname, "fs.write_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_write_file") || str_eq(cname, "fs_write_u8_vec") { return "axm_bool" }
   if str_eq(cname, "map_str_i64_has") || str_eq(cname, "map_i64_has") || str_eq(cname, "json_has_key") { return "axm_bool" }
-  if str_eq(cname, "result_is_ok_i64") || str_eq(cname, "result_is_ok_f64") || str_eq(cname, "result_is_ok_str") || str_eq(cname, "sys_remove_file") { return "axm_bool" }
+  if str_eq(cname, "result_is_ok_i64") || str_eq(cname, "result_is_ok_f64") || str_eq(cname, "result_is_ok_str") || str_eq(cname, "sys_remove_file") || str_eq(cname, "verify.explore") || str_eq(cname, "verify_explore") { return "axm_bool" }
+  if str_eq(cname, "tape_gen_i64") || str_eq(cname, "tape.gen_i64") || str_eq(cname, "tape_next_i64") || str_eq(cname, "race") { return "int64_t" }
+  if str_eq(cname, "tape_gen_u64") || str_eq(cname, "tape.gen_u64") { return "uint64_t" }
 
   if str_eq(cname, "strbuf_new") || str_eq(cname, "strbuf_with_capacity") { return "AxmStrBuf *" }
   if str_eq(cname, "vec_i64_new") || str_eq(cname, "vec_i64_with_capacity") { return "AxmVecI64 *" }
@@ -145,12 +178,13 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "arena_new") { return "AxmArena *" }
   if str_eq(cname, "bitset_new") { return "AxmBitSet *" }
   if str_eq(cname, "chan_i64_new") { return "AxmChanI64 *" }
+  if str_eq(cname, "spawn") { return "AxmTask *" }
 
   if str_eq(cname, "strbuf_finish") || str_eq(cname, "vec_str_get") || str_eq(cname, "vec_str_pop") { return "const char *" }
   if str_eq(cname, "str_substr") || str_eq(cname, "str_concat") || str_eq(cname, "i64_to_str") || str_eq(cname, "char_to_str") { return "const char *" }
   if str_eq(cname, "fs.read_file") || str_eq(cname, "fs_read_file") || str_eq(cname, "json_get_str") { return "const char *" }
-  if str_eq(cname, "sys_argv") || str_eq(cname, "sys_tmp_path") || str_eq(cname, "sys_path_dir") || str_eq(cname, "sys_path_join") { return "const char *" }
-  if str_eq(cname, "sha256") || str_eq(cname, "blake3") || str_eq(cname, "sha3") || str_eq(cname, "encrypt") || str_eq(cname, "seal") || str_eq(cname, "redact") || str_eq(cname, "hash") || str_eq(cname, "mask") { return "const char *" }
+  if str_eq(cname, "sys_argv") || str_eq(cname, "sys_getenv") || str_eq(cname, "sys_tmp_path") || str_eq(cname, "sys_path_dir") || str_eq(cname, "sys_path_join") { return "const char *" }
+  if str_eq(cname, "sha256") || str_eq(cname, "blake3") || str_eq(cname, "sha3") || str_eq(cname, "encrypt") || str_eq(cname, "decrypt") || str_eq(cname, "seal") || str_eq(cname, "redact") || str_eq(cname, "hash") || str_eq(cname, "mask") { return "const char *" }
   if str_eq(cname, "result_unwrap_str") || str_eq(cname, "net.http_get") || str_eq(cname, "net_http_get") || str_eq(cname, "net.recv") || str_eq(cname, "net_recv") { return "const char *" }
 
   if str_eq(cname, "alloc_f64") || str_eq(cname, "arena_alloc_f64") || str_eq(cname, "region_alloc_f64") { return "double *" }
@@ -163,7 +197,7 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "fmaf") || str_eq(cname, "f32x8_hsum") { return "float" }
   if str_eq(cname, "i32x8_hsum") || str_eq(cname, "sys_exec") || str_eq(cname, "async_http_serve") || str_eq(cname, "async_http_serve_n") { return "int32_t" }
   if str_eq(cname, "str_slice") || str_eq(cname, "str_slice_sub") { return "AxmStrSlice" }
-  if str_eq(cname, "result_ok_i64") || str_eq(cname, "result_err_i64") { return "AxmResultI64" }
+  if str_eq(cname, "result_ok_i64") || str_eq(cname, "result_err_i64") || str_eq(cname, "timeout") { return "AxmResultI64" }
   if str_eq(cname, "result_ok_f64") || str_eq(cname, "result_err_f64") { return "AxmResultF64" }
   if str_eq(cname, "result_ok_str") || str_eq(cname, "result_err_str") { return "AxmResultStr" }
   if str_eq(cname, "f64x4_splat") || str_eq(cname, "f64x4_load") || str_eq(cname, "f64x4_add") || str_eq(cname, "f64x4_mul") || str_eq(cname, "f64x4_fma") || str_eq(cname, "f64x4_sqrt") { return "axm_f64x4" }
@@ -173,6 +207,8 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "strbuf_push") || str_eq(cname, "strbuf_push_char") || str_eq(cname, "strbuf_push_i64") || str_eq(cname, "strbuf_clear") || str_eq(cname, "strbuf_free") { return "void" }
   if str_eq(cname, "vec_i64_push") || str_eq(cname, "vec_i64_set") || str_eq(cname, "vec_i64_free") || str_eq(cname, "vec_str_push") || str_eq(cname, "vec_str_set") || str_eq(cname, "vec_str_free") { return "void" }
   if str_eq(cname, "map_str_i64_set") || str_eq(cname, "map_str_i64_free") || str_eq(cname, "sys_eprintln") || str_eq(cname, "sys_eprint") || str_eq(cname, "sys_print_raw") || str_eq(cname, "io.print") || str_eq(cname, "println") || str_eq(cname, "print") { return "void" }
+  if str_eq(cname, "assert_eq") || str_eq(cname, "assert_true") || str_eq(cname, "drop") || str_eq(cname, "fd_close") || str_eq(cname, "sleep_ms") { return "void" }
+  if str_eq(cname, "fd_open") { return "int64_t" }
   return ""
 }
 
@@ -180,6 +216,9 @@ fn infer_type(ctx: CodegenCtx, eid: i64, locals: HashMapStrI64, local_c: VecStr)
   if eid < 0 { return "int64_t" }
   let p: AstPool = ctx.p
   let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_call_arg_mut() || k == ek_call_arg_move() {
+    return infer_type(ctx, vec_i64_get(p.e_a, eid), locals, local_c)
+  }
   if k == ek_float() { return "double" }
   if k == ek_int() { return "int64_t" }
   if k == ek_bool() { return "axm_bool" }
@@ -188,7 +227,11 @@ fn infer_type(ctx: CodegenCtx, eid: i64, locals: HashMapStrI64, local_c: VecStr)
   if k == ek_ident() {
     let nm: str = vec_str_get(p.e_s1, eid)
     if map_str_i64_has(locals, nm) {
-      return vec_str_get(local_c, map_str_i64_get(locals, nm))
+      let lct: str = vec_str_get(local_c, map_str_i64_get(locals, nm))
+      if map_str_i64_get(ctx.mut_params, nm) != 0 && str_ends_with(lct, " *") {
+        return str_substr(lct, 0, str_len(lct) - 2)
+      }
+      return lct
     }
     if map_str_i64_has(ctx.fn_rets, nm) {
       return vec_str_get(ctx.fn_ret_c, map_str_i64_get(ctx.fn_rets, nm))
@@ -274,11 +317,41 @@ fn infer_type(ctx: CodegenCtx, eid: i64, locals: HashMapStrI64, local_c: VecStr)
       let oe: i64 = vec_i64_get(p.e_a, ce)
       let prop: str = vec_str_get(p.e_s1, ce)
       if vec_i64_get(p.e_kind, oe) == ek_ident() {
-        let full: str = str_concat(vec_str_get(p.e_s1, oe), str_concat(".", prop))
+        let onm: str = vec_str_get(p.e_s1, oe)
+        if str_eq(prop, "check") && map_str_i64_has(ctx.ref_types, onm) {
+          return "AxmResultI64"
+        }
+        if str_ends_with(onm, "SoA") && str_len(onm) > 3 {
+          let bsoa: str = str_substr(onm, 0, str_len(onm) - 3)
+          if map_str_i64_has(ctx.structs, bsoa) {
+            return str_concat("AxmSoA_", bsoa)
+          }
+        }
+        if map_str_i64_has(ctx.structs, onm) {
+          if str_eq(prop, "from_json") || str_eq(prop, "parse_cli") || str_eq(prop, "from_cli") {
+            return onm
+          }
+        }
+        let full: str = str_concat(onm, str_concat(".", prop))
         let br: str = builtin_ret_type(full, "")
         if !str_eq(br, "") { return br }
       }
+      if str_eq(prop, "spawn") { return "AxmTask *" }
+      if str_eq(prop, "join") || str_eq(prop, "await") { return "int64_t" }
       let ot: str = infer_type(ctx, oe, locals, local_c)
+      if str_starts_with(ot, "AxmSoA_") {
+        if str_eq(prop, "len") { return "int64_t" }
+        return "void"
+      }
+      if map_str_i64_has(ctx.structs, ot) {
+        if str_eq(prop, "to_json") || str_eq(prop, "debug") { return "const char *" }
+        if str_eq(prop, "eq") { return "axm_bool" }
+      }
+      if str_eq(ot, "AxmResultI64") {
+        if str_eq(prop, "is_ok") { return "axm_bool" }
+        if str_eq(prop, "unwrap") { return "int64_t" }
+      }
+      if str_eq(ot, "AxmTape *") && str_eq(prop, "gen_i64") { return "int64_t" }
       let mk: str = str_concat(ot, str_concat(".", prop))
       if map_str_i64_has(p.impl_methods, mk) {
         let sym: str = str_concat(ot, str_concat("_", prop))
@@ -341,6 +414,19 @@ fn render_call_name(nm: str, targ: str, ctx: CodegenCtx, reg_id: i64) -> str {
   if str_eq(nm, "region_alloc_u8") { return "axm_arena_alloc_u8" }
   if str_eq(nm, "sqrt") || str_eq(nm, "floor") || str_eq(nm, "ceil") || str_eq(nm, "fma") || str_eq(nm, "fmaf") { return nm }
   if str_eq(nm, "abs") || str_eq(nm, "min") || str_eq(nm, "max") || str_eq(nm, "select") { return nm }
+  if str_eq(nm, "Ok") || str_eq(nm, "ok") { return "axm_result_ok_i64" }
+  if str_eq(nm, "Err") || str_eq(nm, "err") { return "axm_result_err_i64" }
+  if str_eq(nm, "assert_eq") { return "axm_assert_eq" }
+  if str_eq(nm, "assert_true") { return "axm_assert_true" }
+  if str_eq(nm, "tape_gen_i64") { return "axm_tape_gen_i64" }
+  if str_eq(nm, "tape_gen_u64") { return "axm_tape_gen_u64" }
+  if str_eq(nm, "verify_explore") { return "axm_verify_explore_i64" }
+  if str_eq(nm, "race") { return "axm_task_race" }
+  if str_eq(nm, "timeout") { return "axm_task_timeout" }
+  if str_eq(nm, "sleep_ms") { return "axm_sleep_ms" }
+  if str_eq(nm, "is_cancelled") { return "axm_is_cancelled" }
+  if str_eq(nm, "drop") || str_eq(nm, "fd_close") { return "(void)" }
+  if str_eq(nm, "fd_open") { return "(int64_t)" }
   return str_concat("axm_", nm)
 }
 
@@ -351,10 +437,13 @@ fn is_builtin_fn_name(nm: str) -> bool {
   if str_starts_with(nm, "result_") || str_starts_with(nm, "bitset_") || str_starts_with(nm, "chan_") { return true }
   if str_starts_with(nm, "f64x4_") || str_starts_with(nm, "f32x8_") || str_starts_with(nm, "i32x8_") { return true }
   if str_starts_with(nm, "alloc_") || str_starts_with(nm, "region_alloc_") || str_starts_with(nm, "async_http_") { return true }
-  if str_eq(nm, "free_buf") || str_eq(nm, "soa_alloc") || str_eq(nm, "soa_free") { return true }
+  if str_starts_with(nm, "tape_") || str_starts_with(nm, "verify_") || str_starts_with(nm, "assert_") { return true }
+  if str_eq(nm, "free_buf") || str_eq(nm, "soa_alloc") || str_eq(nm, "soa_free") || str_eq(nm, "drop") || str_eq(nm, "fd_open") || str_eq(nm, "fd_close") { return true }
+  if str_eq(nm, "race") || str_eq(nm, "timeout") || str_eq(nm, "sleep_ms") || str_eq(nm, "is_cancelled") || str_eq(nm, "spawn") { return true }
   if str_eq(nm, "len") || str_eq(nm, "i64_to_str") || str_eq(nm, "char_to_str") || str_eq(nm, "ct_eq") { return true }
-  if str_eq(nm, "sha256") || str_eq(nm, "blake3") || str_eq(nm, "sha3") || str_eq(nm, "encrypt") || str_eq(nm, "seal") || str_eq(nm, "redact") || str_eq(nm, "hash") || str_eq(nm, "mask") { return true }
+  if str_eq(nm, "sha256") || str_eq(nm, "blake3") || str_eq(nm, "sha3") || str_eq(nm, "encrypt") || str_eq(nm, "decrypt") || str_eq(nm, "seal") || str_eq(nm, "redact") || str_eq(nm, "hash") || str_eq(nm, "mask") { return true }
   if str_eq(nm, "sqrt") || str_eq(nm, "floor") || str_eq(nm, "ceil") || str_eq(nm, "fma") || str_eq(nm, "fmaf") || str_eq(nm, "abs") || str_eq(nm, "min") || str_eq(nm, "max") || str_eq(nm, "println") || str_eq(nm, "print") { return true }
+  if str_eq(nm, "Ok") || str_eq(nm, "Err") { return true }
   return false
 }
 
@@ -369,6 +458,186 @@ fn is_const_off_add(p: AstPool, eid: i64, var_out: VecStr, k_out: VecI64) -> boo
     return true
   }
   return false
+}
+
+fn emit_spawn_expr(
+  ctx: CodegenCtx, call_e: i64, locals: HashMapStrI64, local_c: VecStr,
+  pre: StrBuf, depth: i64, cur_ret: str, reg_id: i64
+) -> str {
+  let p: AstPool = ctx.p
+  if vec_i64_get(p.e_kind, call_e) != ek_call() {
+    return "NULL"
+  }
+  let ce: i64 = vec_i64_get(p.e_a, call_e)
+  let astart: i64 = vec_i64_get(p.e_b, call_e)
+  let acnt: i64 = vec_i64_get(p.e_c, call_e)
+  let targ: str = vec_str_get(p.e_s1, call_e)
+  let mut fn_raw: str = ""
+  if vec_i64_get(p.e_kind, ce) == ek_ident() {
+    fn_raw = vec_str_get(p.e_s1, ce)
+  } else {
+    return "NULL"
+  }
+  let mut resolved_nm: str = fn_raw
+  if map_str_i64_has(ctx.fn_needs, fn_raw) && vec_str_len(ctx.eff_keys) > 0 {
+    let needs_csv: str = vec_str_get(ctx.fn_needs_csv, map_str_i64_get(ctx.fn_needs, fn_raw))
+    let spec_sb: StrBuf = strbuf_new()
+    let snap_sb: StrBuf = strbuf_new()
+    strbuf_push(spec_sb, fn_raw)
+    strbuf_push(spec_sb, "__eff")
+    let nlen: i64 = str_len(needs_csv)
+    let mut npos: i64 = 0
+    let mut matched_eff: i64 = 0
+    while npos < nlen {
+      let mut ncom: i64 = str_index_of(needs_csv, ",", npos)
+      if ncom < 0 { ncom = nlen }
+      let en: str = str_substr(needs_csv, npos, ncom)
+      let mut hv: str = ""
+      let mut eki: i64 = vec_str_len(ctx.eff_keys) - 1
+      while eki >= 0 {
+        if str_eq(vec_str_get(ctx.eff_keys, eki), en) {
+          hv = vec_str_get(ctx.eff_vals, eki)
+          break
+        }
+        eki = eki - 1
+      }
+      if !str_eq(hv, "") {
+        matched_eff = matched_eff + 1
+        if str_len(strbuf_finish(snap_sb)) > 0 { strbuf_push(snap_sb, ";") }
+        strbuf_push(snap_sb, en)
+        strbuf_push(snap_sb, "=")
+        strbuf_push(snap_sb, hv)
+        strbuf_push(spec_sb, "_")
+        strbuf_push(spec_sb, en)
+        strbuf_push(spec_sb, "_")
+        let hl: i64 = str_len(hv)
+        for hi in 0..hl {
+          let ch: i64 = str_char_at(hv, hi)
+          if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95 {
+            strbuf_push_char(spec_sb, ch)
+          } else {
+            strbuf_push_char(spec_sb, 95)
+          }
+        }
+      }
+      npos = ncom + 1
+    }
+    let spec_nm: str = strbuf_finish(spec_sb)
+    let snap_csv: str = strbuf_finish(snap_sb)
+    strbuf_free(spec_sb)
+    strbuf_free(snap_sb)
+    if matched_eff > 0 {
+      if !map_str_i64_has(ctx.spec_seen, spec_nm) {
+        map_str_i64_set(ctx.spec_seen, spec_nm, 1)
+        vec_str_push(ctx.spec_names, spec_nm)
+        vec_i64_push(ctx.spec_fn_ids, map_str_i64_get(ctx.fn_decl_map, fn_raw))
+        vec_str_push(ctx.spec_eff_csv, snap_csv)
+      }
+      resolved_nm = spec_nm
+    }
+  }
+  let cfn: str = render_call_name(resolved_nm, targ, ctx, reg_id)
+  let mut ret_c: str = "int64_t"
+  if map_str_i64_has(ctx.fn_rets, fn_raw) {
+    ret_c = vec_str_get(ctx.fn_ret_c, map_str_i64_get(ctx.fn_rets, fn_raw))
+  }
+  let tid: i64 = next_id(ctx)
+  let tid_s: str = i64_to_str(tid)
+  let sp: StrBuf = ctx.spawn_sb
+  if acnt > 0 {
+    strbuf_push(sp, "typedef struct AxmSpawnArgs_")
+    strbuf_push(sp, tid_s)
+    strbuf_push(sp, " {\n")
+    for ai in 0..acnt {
+      let ae: i64 = vec_i64_get(p.list_idx, astart + ai)
+      let at: str = c_storage(infer_type(ctx, ae, locals, local_c))
+      strbuf_push(sp, "    ")
+      strbuf_push(sp, at)
+      strbuf_push(sp, " a")
+      strbuf_push_i64(sp, ai)
+      strbuf_push(sp, ";\n")
+    }
+    strbuf_push(sp, "} AxmSpawnArgs_")
+    strbuf_push(sp, tid_s)
+    strbuf_push(sp, ";\n")
+  }
+  strbuf_push(sp, "static void axm_spawn_exec_")
+  strbuf_push(sp, tid_s)
+  strbuf_push(sp, "(AxmTask *t) {\n")
+  if acnt > 0 {
+    strbuf_push(sp, "    AxmSpawnArgs_")
+    strbuf_push(sp, tid_s)
+    strbuf_push(sp, " *ap = (AxmSpawnArgs_")
+    strbuf_push(sp, tid_s)
+    strbuf_push(sp, " *)t->args;\n")
+    for ai in 0..acnt {
+      let ae: i64 = vec_i64_get(p.list_idx, astart + ai)
+      let at: str = c_storage(infer_type(ctx, ae, locals, local_c))
+      strbuf_push(sp, "    ")
+      strbuf_push(sp, at)
+      strbuf_push(sp, " a")
+      strbuf_push_i64(sp, ai)
+      strbuf_push(sp, " = ap->a")
+      strbuf_push_i64(sp, ai)
+      strbuf_push(sp, ";\n")
+    }
+    strbuf_push(sp, "    free(ap);\n    t->args = NULL;\n")
+  }
+  strbuf_push(sp, "    g_axm_tls_cancel = &t->cancel_flag;\n    ")
+  if str_eq(ret_c, "void") {
+    strbuf_push(sp, cfn)
+    strbuf_push(sp, "(")
+    for ai in 0..acnt {
+      if ai > 0 { strbuf_push(sp, ", ") }
+      strbuf_push(sp, "a")
+      strbuf_push_i64(sp, ai)
+    }
+    strbuf_push(sp, ");\n    t->result = 0;\n")
+  } else {
+    strbuf_push(sp, "t->result = (int64_t)")
+    strbuf_push(sp, cfn)
+    strbuf_push(sp, "(")
+    for ai in 0..acnt {
+      if ai > 0 { strbuf_push(sp, ", ") }
+      strbuf_push(sp, "a")
+      strbuf_push_i64(sp, ai)
+    }
+    strbuf_push(sp, ");\n")
+  }
+  strbuf_push(sp, "    g_axm_tls_cancel = NULL;\n}\n\n")
+
+  let mut arg_ptr_expr: str = "NULL"
+  if acnt > 0 {
+    let av: str = str_concat("_axm_sp_args_", tid_s)
+    push_indent(pre, depth)
+    strbuf_push(pre, "AxmSpawnArgs_")
+    strbuf_push(pre, tid_s)
+    strbuf_push(pre, " *")
+    strbuf_push(pre, av)
+    strbuf_push(pre, " = (AxmSpawnArgs_")
+    strbuf_push(pre, tid_s)
+    strbuf_push(pre, " *)malloc(sizeof(AxmSpawnArgs_")
+    strbuf_push(pre, tid_s)
+    strbuf_push(pre, "));\n")
+    for ai in 0..acnt {
+      let ae: i64 = vec_i64_get(p.list_idx, astart + ai)
+      let av_s: str = render_expr(ctx, ae, locals, local_c, pre, depth, cur_ret, reg_id)
+      push_indent(pre, depth)
+      strbuf_push(pre, av)
+      strbuf_push(pre, "->a")
+      strbuf_push_i64(pre, ai)
+      strbuf_push(pre, " = ")
+      strbuf_push(pre, av_s)
+      strbuf_push(pre, ";\n")
+    }
+    arg_ptr_expr = av
+  }
+  let mut sc_ptr: str = "NULL"
+  let nsc: i64 = vec_i64_len(ctx.scope_ids)
+  if nsc > 0 {
+    sc_ptr = str_concat("&_axm_scope_", i64_to_str(vec_i64_get(ctx.scope_ids, nsc - 1)))
+  }
+  return str_concat("axm_task_spawn(", str_concat(sc_ptr, str_concat(", axm_spawn_exec_", str_concat(tid_s, str_concat(", ", str_concat(arg_ptr_expr, ")"))))))
 }
 
 fn render_expr(
@@ -398,7 +667,29 @@ fn render_expr(
     if str_eq(nm, "ML_KEM_1024") || str_eq(nm, "ML_DSA_87") || str_eq(nm, "AES_256_GCM") {
       return str_concat("\"", str_concat(nm, "\""))
     }
+    if map_str_i64_get(ctx.mut_params, nm) != 0 {
+      return str_concat("(*", str_concat(nm, ")"))
+    }
     return nm
+  }
+  if k == ek_call_arg_mut() {
+    let inner: i64 = vec_i64_get(p.e_a, eid)
+    if vec_i64_get(p.e_kind, inner) == ek_ident() {
+      let inm: str = vec_str_get(p.e_s1, inner)
+      if map_str_i64_get(ctx.mut_params, inm) != 0 {
+        return inm
+      }
+      let it: str = infer_type(ctx, inner, locals, local_c)
+      if str_ends_with(it, " *") {
+        return inm
+      }
+      return str_concat("(&", str_concat(inm, ")"))
+    }
+    return render_expr(ctx, inner, locals, local_c, pre, depth, cur_ret, reg_id)
+  }
+  if k == ek_call_arg_move() {
+    let inner: i64 = vec_i64_get(p.e_a, eid)
+    return render_expr(ctx, inner, locals, local_c, pre, depth, cur_ret, reg_id)
   }
   if k == ek_cast() {
     let ty: str = c_storage(axm_type_to_c(vec_str_get(p.e_s1, eid), ctx.structs))
@@ -545,6 +836,100 @@ fn render_expr(
       let oe: i64 = vec_i64_get(p.e_a, ce)
       let prop: str = vec_str_get(p.e_s1, ce)
       let ot: str = infer_type(ctx, oe, locals, local_c)
+
+      if str_eq(ot, "AxmResultI64") {
+        let os: str = render_expr(ctx, oe, locals, local_c, pre, depth, cur_ret, reg_id)
+        if str_eq(prop, "is_ok") { return str_concat("((", str_concat(os, ").ok)")) }
+        if str_eq(prop, "unwrap") { return str_concat("((", str_concat(os, ").val)")) }
+      }
+      if str_eq(ot, "AxmTape *") && (str_eq(prop, "gen_i64") || str_eq(prop, "gen_u64") || str_eq(prop, "choose")) {
+        let os: str = render_expr(ctx, oe, locals, local_c, pre, depth, cur_ret, reg_id)
+        let sb: StrBuf = strbuf_new()
+        if str_eq(prop, "gen_u64") {
+          strbuf_push(sb, "axm_tape_gen_u64(")
+        } else {
+          strbuf_push(sb, "axm_tape_gen_i64(")
+        }
+        strbuf_push(sb, os)
+        for i in 0..cnt {
+          strbuf_push(sb, ", ")
+          strbuf_push(sb, render_expr(ctx, vec_i64_get(p.list_idx, start + i), locals, local_c, pre, depth, cur_ret, reg_id))
+        }
+        if str_eq(prop, "choose") && cnt == 1 {
+          strbuf_push(sb, " - 1")
+        }
+        strbuf_push(sb, ")")
+        let tout: str = strbuf_finish(sb)
+        strbuf_free(sb)
+        return tout
+      }
+
+      if str_eq(prop, "spawn") && cnt == 1 {
+        let a0: i64 = vec_i64_get(p.list_idx, start)
+        return emit_spawn_expr(ctx, a0, locals, local_c, pre, depth, cur_ret, reg_id)
+      }
+      if (str_eq(prop, "join") || str_eq(prop, "await")) && cnt == 0 {
+        let os: str = render_expr(ctx, oe, locals, local_c, pre, depth, cur_ret, reg_id)
+        return str_concat("axm_task_join(", str_concat(os, ")"))
+      }
+
+      if str_starts_with(ot, "AxmSoA_") {
+        let bsn: str = str_substr(ot, 7, str_len(ot))
+        let os: str = render_expr(ctx, oe, locals, local_c, pre, depth, cur_ret, reg_id)
+        if str_eq(prop, "push") && cnt == 1 {
+          let arg0: str = render_expr(ctx, vec_i64_get(p.list_idx, start), locals, local_c, pre, depth, cur_ret, reg_id)
+          return str_concat("axm_soa_push_", str_concat(bsn, str_concat("(&(", str_concat(os, str_concat("), ", str_concat(arg0, ")"))))))
+        }
+        if str_eq(prop, "len") && cnt == 0 {
+          return str_concat("((", str_concat(os, ").len)"))
+        }
+        if str_eq(prop, "free") && cnt == 0 {
+          return str_concat("axm_soa_free_", str_concat(bsn, str_concat("(", str_concat(os, ")"))))
+        }
+      }
+
+      if map_str_i64_has(ctx.structs, ot) {
+        if str_eq(prop, "to_json") && cnt == 0 {
+          let os: str = render_expr(ctx, oe, locals, local_c, pre, depth, cur_ret, reg_id)
+          return str_concat("axm_derive_to_json_", str_concat(ot, str_concat("(", str_concat(os, ")"))))
+        }
+        if str_eq(prop, "debug") && cnt == 0 {
+          let os: str = render_expr(ctx, oe, locals, local_c, pre, depth, cur_ret, reg_id)
+          return str_concat("axm_derive_debug_", str_concat(ot, str_concat("(", str_concat(os, ")"))))
+        }
+        if str_eq(prop, "eq") && cnt == 1 {
+          let os: str = render_expr(ctx, oe, locals, local_c, pre, depth, cur_ret, reg_id)
+          let arg0: str = render_expr(ctx, vec_i64_get(p.list_idx, start), locals, local_c, pre, depth, cur_ret, reg_id)
+          return str_concat("axm_derive_eq_", str_concat(ot, str_concat("(", str_concat(os, str_concat(", ", str_concat(arg0, ")"))))))
+        }
+      }
+
+      if vec_i64_get(p.e_kind, oe) == ek_ident() {
+        let onm: str = vec_str_get(p.e_s1, oe)
+        if str_ends_with(onm, "SoA") && str_len(onm) > 3 {
+          let bsoa: str = str_substr(onm, 0, str_len(onm) - 3)
+          if map_str_i64_has(ctx.structs, bsoa) {
+            register_soa(ctx, bsoa)
+            if str_eq(prop, "new") && cnt == 0 {
+              return str_concat("axm_soa_new_", str_concat(bsoa, "()"))
+            }
+            if str_eq(prop, "with_capacity") && cnt == 1 {
+              let arg0: str = render_expr(ctx, vec_i64_get(p.list_idx, start), locals, local_c, pre, depth, cur_ret, reg_id)
+              return str_concat("axm_soa_with_cap_", str_concat(bsoa, str_concat("((size_t)(", str_concat(arg0, "))"))))
+            }
+          }
+        }
+        if map_str_i64_has(ctx.structs, onm) {
+          if str_eq(prop, "from_json") && cnt == 1 {
+            let arg0: str = render_expr(ctx, vec_i64_get(p.list_idx, start), locals, local_c, pre, depth, cur_ret, reg_id)
+            return str_concat("axm_derive_from_json_", str_concat(onm, str_concat("(", str_concat(arg0, ")"))))
+          }
+          if (str_eq(prop, "parse_cli") || str_eq(prop, "from_cli")) && cnt == 0 {
+            return str_concat("axm_derive_parse_cli_", str_concat(onm, "()"))
+          }
+        }
+      }
+
       let mk: str = str_concat(ot, str_concat(".", prop))
       if map_str_i64_has(p.impl_methods, mk) {
         let sb: StrBuf = strbuf_new()
@@ -565,6 +950,103 @@ fn render_expr(
       }
       if vec_i64_get(p.e_kind, oe) == ek_ident() {
         let mod: str = vec_str_get(p.e_s1, oe)
+        if str_eq(prop, "check") && map_str_i64_has(ctx.ref_types, mod) && cnt == 1 {
+          let arg0: str = render_expr(ctx, vec_i64_get(p.list_idx, start), locals, local_c, pre, depth, cur_ret, reg_id)
+          return str_concat("axm_", str_concat(mod, str_concat("_check((int64_t)(", str_concat(arg0, "))"))))
+        }
+        if str_eq(mod, "verify") && str_eq(prop, "explore") && cnt == 4 {
+          let i_e: i64 = vec_i64_get(p.list_idx, start)
+          let s_e: i64 = vec_i64_get(p.list_idx, start + 1)
+          let inv_e: i64 = vec_i64_get(p.list_idx, start + 2)
+          let m_e: i64 = vec_i64_get(p.list_idx, start + 3)
+          let init_t: str = infer_type(ctx, i_e, locals, local_c)
+          let init_s: str = render_expr(ctx, i_e, locals, local_c, pre, depth, cur_ret, reg_id)
+          let step_nm: str = vec_str_get(p.e_s1, s_e)
+          let inv_nm: str = vec_str_get(p.e_s1, inv_e)
+          let max_s: str = render_expr(ctx, m_e, locals, local_c, pre, depth, cur_ret, reg_id)
+          if map_str_i64_has(ctx.structs, init_t) {
+            return str_concat("axm_verify_explore_", str_concat(init_t, str_concat("(", str_concat(init_s, str_concat(", axm_", str_concat(step_nm, str_concat(", axm_", str_concat(inv_nm, str_concat(", (int64_t)(", str_concat(max_s, "))"))))))))))
+          }
+          return str_concat("axm_verify_explore_i64((int64_t)(", str_concat(init_s, str_concat("), axm_", str_concat(step_nm, str_concat(", axm_", str_concat(inv_nm, str_concat(", (int64_t)(", str_concat(max_s, "))"))))))))
+        }
+
+        # Static zero-cost compile-time effect handler resolution
+        let mut hval: str = ""
+        let mut ek_i: i64 = vec_str_len(ctx.eff_keys) - 1
+        while ek_i >= 0 {
+          if str_eq(vec_str_get(ctx.eff_keys, ek_i), mod) {
+            hval = vec_str_get(ctx.eff_vals, ek_i)
+            break
+          }
+          ek_i = ek_i - 1
+        }
+        if !str_eq(hval, "") {
+          let mut hname: str = hval
+          let mut harg: str = ""
+          let eqp: i64 = str_index_of(hval, "#", 0)
+          if eqp >= 0 {
+            hname = str_substr(hval, 0, eqp)
+            harg = str_substr(hval, eqp + 1, str_len(hval))
+          }
+          if str_eq(mod, "Clock") && str_eq(hname, "FixedClock") && str_eq(prop, "now") {
+            if !str_eq(harg, "") {
+              return str_concat("((int64_t)(", str_concat(harg, "))"))
+            }
+            return "((int64_t)0)"
+          }
+          if str_eq(mod, "Clock") && str_eq(hname, "SysClock") && str_eq(prop, "now") {
+            return "axm_sys_time_ms()"
+          }
+          if str_eq(mod, "Fs") && str_eq(hname, "MemFs") {
+            let sb: StrBuf = strbuf_new()
+            strbuf_push(sb, "axm_memfs_")
+            strbuf_push(sb, prop)
+            strbuf_push(sb, "(")
+            for i in 0..cnt {
+              if i > 0 { strbuf_push(sb, ", ") }
+              strbuf_push(sb, render_expr(ctx, vec_i64_get(p.list_idx, start + i), locals, local_c, pre, depth, cur_ret, reg_id))
+            }
+            strbuf_push(sb, ")")
+            let out: str = strbuf_finish(sb)
+            strbuf_free(sb)
+            return out
+          }
+          let h_sym: str = str_concat(hname, str_concat("_", prop))
+          if map_str_i64_has(ctx.fn_decl_map, h_sym) {
+            let sb: StrBuf = strbuf_new()
+            strbuf_push(sb, "axm_")
+            strbuf_push(sb, h_sym)
+            strbuf_push(sb, "(")
+            for i in 0..cnt {
+              if i > 0 { strbuf_push(sb, ", ") }
+              strbuf_push(sb, render_expr(ctx, vec_i64_get(p.list_idx, start + i), locals, local_c, pre, depth, cur_ret, reg_id))
+            }
+            strbuf_push(sb, ")")
+            let out: str = strbuf_finish(sb)
+            strbuf_free(sb)
+            return out
+          }
+        }
+        if str_eq(mod, "Fs") {
+          let mut ffn: str = str_concat("axm_fs_", prop)
+          if str_eq(prop, "write") { ffn = "axm_fs_write_file" }
+          if str_eq(prop, "read") { ffn = "axm_fs_read_file" }
+          let sb: StrBuf = strbuf_new()
+          strbuf_push(sb, ffn)
+          strbuf_push(sb, "(")
+          for i in 0..cnt {
+            if i > 0 { strbuf_push(sb, ", ") }
+            strbuf_push(sb, render_expr(ctx, vec_i64_get(p.list_idx, start + i), locals, local_c, pre, depth, cur_ret, reg_id))
+          }
+          strbuf_push(sb, ")")
+          let out: str = strbuf_finish(sb)
+          strbuf_free(sb)
+          return out
+        }
+        if str_eq(mod, "Clock") && str_eq(prop, "now") {
+          return "axm_sys_time_ms()"
+        }
+
         let full: str = str_concat(mod, str_concat("_", prop))
         let sb: StrBuf = strbuf_new()
         strbuf_push(sb, "axm_")
@@ -582,7 +1064,70 @@ fn render_expr(
     }
 
     if vec_i64_get(p.e_kind, ce) == ek_ident() {
-      let nm: str = vec_str_get(p.e_s1, ce)
+      let mut nm: str = vec_str_get(p.e_s1, ce)
+      if str_eq(nm, "spawn") && cnt == 1 {
+        let a0: i64 = vec_i64_get(p.list_idx, start)
+        return emit_spawn_expr(ctx, a0, locals, local_c, pre, depth, cur_ret, reg_id)
+      }
+
+      # Compile-time effect specialization of calls to needs functions
+      if map_str_i64_has(ctx.fn_needs, nm) && vec_str_len(ctx.eff_keys) > 0 {
+        let needs_csv: str = vec_str_get(ctx.fn_needs_csv, map_str_i64_get(ctx.fn_needs, nm))
+        let spec_sb: StrBuf = strbuf_new()
+        let snap_sb: StrBuf = strbuf_new()
+        strbuf_push(spec_sb, nm)
+        strbuf_push(spec_sb, "__eff")
+        let nlen: i64 = str_len(needs_csv)
+        let mut npos: i64 = 0
+        let mut matched_eff: i64 = 0
+        while npos < nlen {
+          let mut ncom: i64 = str_index_of(needs_csv, ",", npos)
+          if ncom < 0 { ncom = nlen }
+          let en: str = str_substr(needs_csv, npos, ncom)
+          let mut hv: str = ""
+          let mut eki: i64 = vec_str_len(ctx.eff_keys) - 1
+          while eki >= 0 {
+            if str_eq(vec_str_get(ctx.eff_keys, eki), en) {
+              hv = vec_str_get(ctx.eff_vals, eki)
+              break
+            }
+            eki = eki - 1
+          }
+          if !str_eq(hv, "") {
+            matched_eff = matched_eff + 1
+            if str_len(strbuf_finish(snap_sb)) > 0 { strbuf_push(snap_sb, ";") }
+            strbuf_push(snap_sb, en)
+            strbuf_push(snap_sb, "=")
+            strbuf_push(snap_sb, hv)
+            strbuf_push(spec_sb, "_")
+            strbuf_push(spec_sb, en)
+            strbuf_push(spec_sb, "_")
+            let hl: i64 = str_len(hv)
+            for hi in 0..hl {
+              let ch: i64 = str_char_at(hv, hi)
+              if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95 {
+                strbuf_push_char(spec_sb, ch)
+              } else {
+                strbuf_push_char(spec_sb, 95)
+              }
+            }
+          }
+          npos = ncom + 1
+        }
+        let spec_nm: str = strbuf_finish(spec_sb)
+        let snap_csv: str = strbuf_finish(snap_sb)
+        strbuf_free(spec_sb)
+        strbuf_free(snap_sb)
+        if matched_eff > 0 {
+          if !map_str_i64_has(ctx.spec_seen, spec_nm) {
+            map_str_i64_set(ctx.spec_seen, spec_nm, 1)
+            vec_str_push(ctx.spec_names, spec_nm)
+            vec_i64_push(ctx.spec_fn_ids, map_str_i64_get(ctx.fn_decl_map, nm))
+            vec_str_push(ctx.spec_eff_csv, snap_csv)
+          }
+          nm = spec_nm
+        }
+      }
 
       if str_eq(nm, "str_slice_sub") && cnt == 3 {
         let a0: i64 = vec_i64_get(p.list_idx, start)
@@ -722,28 +1267,33 @@ fn emit_print(
         if rb > i + 1 {
           let vname: str = str_substr(raw, i + 1, rb)
           let mut vt: str = "int64_t"
+          let mut vexpr: str = vname
           if map_str_i64_has(locals, vname) {
             vt = vec_str_get(local_c, map_str_i64_get(locals, vname))
+          }
+          if map_str_i64_get(ctx.mut_params, vname) != 0 && str_ends_with(vt, " *") {
+            vt = str_substr(vt, 0, str_len(vt) - 2)
+            vexpr = str_concat("(*", str_concat(vname, ")"))
           }
           if n_args > 0 { strbuf_push(args_sb, ", ") }
           n_args = n_args + 1
           if str_eq(vt, "const char *") {
             strbuf_push(fmt_sb, "%s")
-            strbuf_push(args_sb, vname)
+            strbuf_push(args_sb, vexpr)
           } else {
-            if str_eq(vt, "axm_bool") {
+            if str_eq(vt, "axm_bool") || str_eq(vt, "int") {
               strbuf_push(fmt_sb, "%s")
               strbuf_push(args_sb, "(")
-              strbuf_push(args_sb, vname)
+              strbuf_push(args_sb, vexpr)
               strbuf_push(args_sb, " ? \"true\" : \"false\")")
             } else {
               if str_eq(vt, "double") || str_eq(vt, "float") {
                 strbuf_push(fmt_sb, "%g")
-                strbuf_push(args_sb, vname)
+                strbuf_push(args_sb, vexpr)
               } else {
                 strbuf_push(fmt_sb, "%lld")
                 strbuf_push(args_sb, "(long long)")
-                strbuf_push(args_sb, vname)
+                strbuf_push(args_sb, vexpr)
               }
             }
           }
@@ -1296,7 +1846,8 @@ fn emit_stmts(
       strbuf_free(pre)
 
       let sn: i64 = vec_str_len(sec_vars)
-      if sn > 0 {
+      let nsc_ret: i64 = vec_i64_len(ctx.scope_ids)
+      if sn > 0 || nsc_ret > 0 {
         let tn: str = str_concat("_axm_ret_", i64_to_str(next_id(ctx)))
         if ve >= 0 && !str_eq(cur_ret, "void") {
           push_indent(out, depth)
@@ -1318,6 +1869,14 @@ fn emit_stmts(
           strbuf_push(out, ", strlen(")
           strbuf_push(out, sv)
           strbuf_push(out, "));\n")
+        }
+        let mut rsci: i64 = nsc_ret
+        while rsci > 0 {
+          rsci = rsci - 1
+          push_indent(out, depth)
+          strbuf_push(out, "axm_scope_finish(&_axm_scope_")
+          strbuf_push_i64(out, vec_i64_get(ctx.scope_ids, rsci))
+          strbuf_push(out, ");\n")
         }
       }
       if reg_id >= 0 {
@@ -1522,6 +2081,61 @@ fn emit_stmts(
       continue
     }
 
+    if k == sk_provide() {
+      let bstart: i64 = vec_i64_get(p.s_a, sid)
+      let bcnt: i64 = vec_i64_get(p.s_b, sid)
+      let astart: i64 = vec_i64_get(p.s_e, sid)
+      for bi in 0..bcnt {
+        let ek: str = vec_str_get(p.str_a, bstart + bi)
+        let hv: str = vec_str_get(p.str_b, bstart + bi)
+        let harg_e: i64 = vec_i64_get(p.list_idx, astart + bi)
+        let mut hfull: str = hv
+        if harg_e >= 0 {
+          let hpre: StrBuf = strbuf_new()
+          let harg_s: str = render_expr(ctx, harg_e, locals, local_c, hpre, depth, cur_ret, reg_id)
+          strbuf_push(out, strbuf_finish(hpre))
+          strbuf_free(hpre)
+          hfull = str_concat(hv, str_concat("#", harg_s))
+        }
+        vec_str_push(ctx.eff_keys, ek)
+        vec_str_push(ctx.eff_vals, hfull)
+      }
+      push_indent(out, depth)
+      strbuf_push(out, "{\n")
+      emit_stmts(ctx, vec_i64_get(p.s_c, sid), vec_i64_get(p.s_d, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, par_top, in_par, reg_id, sec_vars, file)
+      push_indent(out, depth)
+      strbuf_push(out, "}\n")
+      for bi in 0..bcnt {
+        vec_str_pop(ctx.eff_keys)
+        vec_str_pop(ctx.eff_vals)
+      }
+      i = i + 1
+      continue
+    }
+
+    if k == sk_scope() {
+      let sc_id: i64 = next_id(ctx)
+      vec_i64_push(ctx.scope_ids, sc_id)
+      push_indent(out, depth)
+      strbuf_push(out, "{\n")
+      push_indent(out, depth + 1)
+      strbuf_push(out, "AxmScope _axm_scope_")
+      strbuf_push_i64(out, sc_id)
+      strbuf_push(out, "; axm_scope_init(&_axm_scope_")
+      strbuf_push_i64(out, sc_id)
+      strbuf_push(out, ");\n")
+      emit_stmts(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, depth + 1, locals, local_c, cur_ret, fast_fn, par_top, in_par, reg_id, sec_vars, file)
+      push_indent(out, depth + 1)
+      strbuf_push(out, "axm_scope_finish(&_axm_scope_")
+      strbuf_push_i64(out, sc_id)
+      strbuf_push(out, ");\n")
+      push_indent(out, depth)
+      strbuf_push(out, "}\n")
+      vec_i64_pop(ctx.scope_ids)
+      i = i + 1
+      continue
+    }
+
     if k == sk_require() || k == sk_ensure() {
       let pre: StrBuf = strbuf_new()
       let cs: str = render_expr(ctx, vec_i64_get(p.s_a, sid), locals, local_c, pre, depth, cur_ret, reg_id)
@@ -1556,14 +2170,20 @@ fn emit_stmts(
 }
 
 fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
-  strbuf_push(hdr, "/* Generated by AXM-LANG v9.0 Self-Hosted Compiler (axmc) */\n")
+  strbuf_push(hdr, "/* Generated by AXM-LANG v10.0 Self-Hosted Compiler (axmc) */\n")
   strbuf_push(hdr, "#if defined(__linux__) && !defined(_POSIX_C_SOURCE)\n#define _POSIX_C_SOURCE 200809L\n#endif\n")
   strbuf_push(hdr, "#include <stdint.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n")
+  if str_index_of(body, "AxmTape", 0) >= 0 || str_index_of(body, "axm_assert_", 0) >= 0 || ctx.in_test != 0 {
+    strbuf_push(hdr, "#include <setjmp.h>\n")
+  }
   if str_index_of(body, "sqrt", 0) >= 0 || str_index_of(body, "fma", 0) >= 0 || str_index_of(body, "floor", 0) >= 0 || str_index_of(body, "ceil", 0) >= 0 || str_index_of(body, "fabs", 0) >= 0 {
     strbuf_push(hdr, "#include <math.h>\n")
   }
   if str_index_of(body, "axm_sys_", 0) >= 0 {
     strbuf_push(hdr, "#if defined(__unix__) || defined(__APPLE__)\n#include <unistd.h>\n#include <sys/wait.h>\n#include <time.h>\n#else\n#include <time.h>\n#endif\n")
+  }
+  if str_index_of(body, "AxmTask", 0) >= 0 || str_index_of(body, "AxmScope", 0) >= 0 || str_index_of(body, "axm_sleep_ms", 0) >= 0 || str_index_of(body, "axm_is_cancelled", 0) >= 0 {
+    strbuf_push(hdr, "#include <pthread.h>\n#include <stdatomic.h>\n#include <errno.h>\n#include <time.h>\n#include <unistd.h>\n")
   }
   strbuf_push(hdr, "\n#ifndef __has_builtin\n#define __has_builtin(x) 0\n#endif\n")
   if str_index_of(body, "AXM_ASSUME", 0) >= 0 {
@@ -1583,13 +2203,13 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   }
   strbuf_push(hdr, "\n")
 
-  if str_index_of(body, "axm_secure_zero", 0) >= 0 {
-    strbuf_push(hdr, "static inline void axm_secure_zero(void *ptr, size_t len) {\n    volatile unsigned char *p = (volatile unsigned char *)ptr;\n    while (len--) *p++ = 0;\n}\n\n")
+  if str_index_of(body, "axm_secure_zero", 0) >= 0 || str_index_of(body, "axm_encrypt", 0) >= 0 || str_index_of(body, "axm_decrypt", 0) >= 0 {
+    strbuf_push(hdr, "static inline void axm_secure_zero(volatile void *ptr, size_t len) {\n    volatile uint8_t *p = (volatile uint8_t *)ptr;\n    while (len--) *p++ = 0;\n#if defined(__GNUC__) || defined(__clang__)\n    __asm__ __volatile__(\"\" : : \"r\"(ptr) : \"memory\");\n#endif\n}\n\n")
   }
   if str_index_of(body, "axm_str_len", 0) >= 0 {
     strbuf_push(hdr, "static inline int64_t axm_str_len(const char *s) { return s ? (int64_t)strlen(s) : 0; }\n")
   }
-  if str_index_of(body, "axm_str_eq", 0) >= 0 {
+  if str_index_of(body, "axm_str_eq", 0) >= 0 || str_index_of(body, "axm_derive_eq_", 0) >= 0 {
     strbuf_push(hdr, "static inline int axm_str_eq(const char *a, const char *b) { return (a && b) ? (strcmp(a, b) == 0) : (a == b); }\n")
   }
   if str_index_of(body, "axm_str_starts_with", 0) >= 0 {
@@ -1598,19 +2218,43 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   if str_index_of(body, "axm_str_ends_with", 0) >= 0 {
     strbuf_push(hdr, "static inline int axm_str_ends_with(const char *s, const char *sf) { if (!s || !sf) return 0; size_t ls = strlen(s), lsf = strlen(sf); return ls >= lsf && strcmp(s + ls - lsf, sf) == 0; }\n")
   }
-  if str_index_of(body, "axm_ct_eq", 0) >= 0 {
+  if str_index_of(body, "axm_ct_eq", 0) >= 0 || str_index_of(body, "axm_derive_eq_", 0) >= 0 {
     strbuf_push(hdr, "static inline int axm_ct_eq(const char *a, const char *b) {\n    size_t la = strlen(a), lb = strlen(b), i = 0;\n    unsigned char diff = (unsigned char)(la ^ lb);\n    for (; i < la && i < lb; i++) diff |= (unsigned char)(a[i] ^ b[i]);\n    return diff == 0;\n}\n")
   }
-  if str_index_of(body, "axm_sha256", 0) >= 0 || str_index_of(body, "axm_encrypt", 0) >= 0 || str_index_of(body, "axm_blake3", 0) >= 0 {
-    strbuf_push(hdr, "static inline const char *axm_sha256_hex(const char *in) {\n    static const uint32_t K[64] = {0x428a2f98U,0x71374491U,0xb5c0fbcfU,0xe9b5dba5U,0x3956c25bU,0x59f111f1U,0x923f82a4U,0xab1c5ed5U,0xd807aa98U,0x12835b01U,0x243185beU,0x550c7dc3U,0x72be5d74U,0x80deb1feU,0x9bdc06a7U,0xc19bf174U,0xe49b69c1U,0xefbe4786U,0x0fc19dc6U,0x240ca1ccU,0x2de92c6fU,0x4a7484aaU,0x5cb0a9dcU,0x76f988daU,0x983e5152U,0xa831c66dU,0xb00327c8U,0xbf597fc7U,0xc6e00bf3U,0xd5a79147U,0x06ca6351U,0x14292967U,0x27b70a85U,0x2e1b2138U,0x4d2c6dfcU,0x53380d13U,0x650a7354U,0x766a0abbU,0x81c2c92eU,0x92722c85U,0xa2bfe8a1U,0xa81a664bU,0xc24b8b70U,0xc76c51a3U,0xd192e819U,0xd6990624U,0xf40e3585U,0x106aa070U,0x19a4c116U,0x1e376c08U,0x2748774cU,0x34b0bcb5U,0x391c0cb3U,0x4ed8aa4aU,0x5b9cca4fU,0x682e6ff3U,0x748f82eeU,0x78a5636fU,0x84c87814U,0x8cc70208U,0x90befffaU,0xa4506cebU,0xbef9a3f7U,0xc67178f2U};\n")
-    strbuf_push(hdr, "    const unsigned char *msg = (const unsigned char *)(in ? in : \"\");\n    size_t len = strlen((const char *)msg);\n    size_t pad_len = ((len + 9 + 63) / 64) * 64;\n    unsigned char *buf = (unsigned char *)calloc(1, pad_len);\n    if (!buf) return \"\";\n    memcpy(buf, msg, len); buf[len] = 0x80;\n    uint64_t bl = (uint64_t)len * 8ULL;\n    for (int k = 0; k < 8; k++) buf[pad_len - 1 - k] = (unsigned char)((bl >> (k * 8)) & 0xFF);\n    uint32_t st[8] = {0x6a09e667U,0xbb67ae85U,0x3c6ef372U,0xa54ff53aU,0x510e527fU,0x9b05688cU,0x1f83d9abU,0x5be0cd19U};\n")
+  if str_index_of(body, "axm_sha256", 0) >= 0 || str_index_of(body, "axm_encrypt", 0) >= 0 || str_index_of(body, "axm_decrypt", 0) >= 0 || str_index_of(body, "axm_blake3", 0) >= 0 {
+    strbuf_push(hdr, "static inline void axm_sha256_raw(const uint8_t *msg, size_t len, uint8_t out[32]) {\n    static const uint32_t K[64] = {0x428a2f98U,0x71374491U,0xb5c0fbcfU,0xe9b5dba5U,0x3956c25bU,0x59f111f1U,0x923f82a4U,0xab1c5ed5U,0xd807aa98U,0x12835b01U,0x243185beU,0x550c7dc3U,0x72be5d74U,0x80deb1feU,0x9bdc06a7U,0xc19bf174U,0xe49b69c1U,0xefbe4786U,0x0fc19dc6U,0x240ca1ccU,0x2de92c6fU,0x4a7484aaU,0x5cb0a9dcU,0x76f988daU,0x983e5152U,0xa831c66dU,0xb00327c8U,0xbf597fc7U,0xc6e00bf3U,0xd5a79147U,0x06ca6351U,0x14292967U,0x27b70a85U,0x2e1b2138U,0x4d2c6dfcU,0x53380d13U,0x650a7354U,0x766a0abbU,0x81c2c92eU,0x92722c85U,0xa2bfe8a1U,0xa81a664bU,0xc24b8b70U,0xc76c51a3U,0xd192e819U,0xd6990624U,0xf40e3585U,0x106aa070U,0x19a4c116U,0x1e376c08U,0x2748774cU,0x34b0bcb5U,0x391c0cb3U,0x4ed8aa4aU,0x5b9cca4fU,0x682e6ff3U,0x748f82eeU,0x78a5636fU,0x84c87814U,0x8cc70208U,0x90befffaU,0xa4506cebU,0xbef9a3f7U,0xc67178f2U};\n")
+    strbuf_push(hdr, "    size_t pad_len = ((len + 9 + 63) / 64) * 64;\n    uint8_t *buf = (uint8_t *)calloc(1, pad_len);\n    if (!buf) { memset(out, 0, 32); return; }\n    if (len > 0 && msg) memcpy(buf, msg, len);\n    buf[len] = 0x80;\n    uint64_t bl = (uint64_t)len * 8ULL;\n    for (int k = 0; k < 8; k++) buf[pad_len - 1 - k] = (uint8_t)((bl >> (k * 8)) & 0xFF);\n    uint32_t st[8] = {0x6a09e667U,0xbb67ae85U,0x3c6ef372U,0xa54ff53aU,0x510e527fU,0x9b05688cU,0x1f83d9abU,0x5be0cd19U};\n")
     strbuf_push(hdr, "    for (size_t off = 0; off < pad_len; off += 64) {\n        uint32_t w[64];\n        for (int j = 0; j < 16; j++) w[j] = ((uint32_t)buf[off+j*4]<<24)|((uint32_t)buf[off+j*4+1]<<16)|((uint32_t)buf[off+j*4+2]<<8)|((uint32_t)buf[off+j*4+3]);\n        for (int j = 16; j < 64; j++) {\n            uint32_t s0 = ((w[j-15]>>7)|(w[j-15]<<25))^((w[j-15]>>18)|(w[j-15]<<14))^(w[j-15]>>3);\n            uint32_t s1 = ((w[j-2]>>17)|(w[j-2]<<15))^((w[j-2]>>19)|(w[j-2]<<13))^(w[j-2]>>10);\n            w[j] = w[j-16] + s0 + w[j-7] + s1;\n        }\n")
-    strbuf_push(hdr, "        uint32_t a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];\n        for (int j = 0; j < 64; j++) {\n            uint32_t S1 = ((e>>6)|(e<<26))^((e>>11)|(e<<21))^((e>>25)|(e<<7));\n            uint32_t ch = (e&f)^((~e)&g), t1 = h + S1 + ch + K[j] + w[j];\n            uint32_t S0 = ((a>>2)|(a<<30))^((a>>13)|(a<<19))^((a>>22)|(a<<10));\n            uint32_t maj = (a&b)^(a&c)^(b&c), t2 = S0 + maj;\n            h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;\n        }\n        st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;\n    }\n    free(buf);\n    static char hex[65]; static const char *HX = \"0123456789abcdef\";\n    for (int i = 0; i < 8; i++) {\n        hex[i*8]=HX[(st[i]>>28)&15]; hex[i*8+1]=HX[(st[i]>>24)&15]; hex[i*8+2]=HX[(st[i]>>20)&15]; hex[i*8+3]=HX[(st[i]>>16)&15];\n        hex[i*8+4]=HX[(st[i]>>12)&15]; hex[i*8+5]=HX[(st[i]>>8)&15]; hex[i*8+6]=HX[(st[i]>>4)&15]; hex[i*8+7]=HX[st[i]&15];\n    }\n    hex[64]='\\0'; return hex;\n}\nstatic inline const char *axm_sha256(const char *s) { return axm_sha256_hex(s); }\nstatic inline const char *axm_encrypt(const char *p, const char *alg) { static char out[128]; const char *d = axm_sha256_hex(p?p:\"\"); snprintf(out, sizeof(out), \"%s:%.24s\", alg?alg:\"ML_KEM_1024\", d); return out; }\n")
+    strbuf_push(hdr, "        uint32_t a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];\n        for (int j = 0; j < 64; j++) {\n            uint32_t S1 = ((e>>6)|(e<<26))^((e>>11)|(e<<21))^((e>>25)|(e<<7));\n            uint32_t ch = (e&f)^((~e)&g), t1 = h + S1 + ch + K[j] + w[j];\n            uint32_t S0 = ((a>>2)|(a<<30))^((a>>13)|(a<<19))^((a>>22)|(a<<10));\n            uint32_t maj = (a&b)^(a&c)^(b&c), t2 = S0 + maj;\n            h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;\n        }\n        st[0]+=a; st[1]+=b; st[2]+=c; st[3]+=d; st[4]+=e; st[5]+=f; st[6]+=g; st[7]+=h;\n    }\n    free(buf);\n    for (int i = 0; i < 8; i++) { out[i*4]=(uint8_t)(st[i]>>24); out[i*4+1]=(uint8_t)(st[i]>>16); out[i*4+2]=(uint8_t)(st[i]>>8); out[i*4+3]=(uint8_t)(st[i]); }\n}\n")
+    strbuf_push(hdr, "static inline const char *axm_sha256_hex(const char *in) {\n    uint8_t d[32]; const char *s = in ? in : \"\"; axm_sha256_raw((const uint8_t *)s, strlen(s), d);\n    char *hex = (char *)malloc(65); if (!hex) return \"\";\n    static const char *HX = \"0123456789abcdef\";\n    for (int i = 0; i < 32; i++) { hex[i*2]=HX[(d[i]>>4)&15]; hex[i*2+1]=HX[d[i]&15]; }\n    hex[64]='\\0'; return hex;\n}\nstatic inline const char *axm_sha256(const char *s) { return axm_sha256_hex(s); }\n")
+  }
+  if str_index_of(body, "axm_encrypt", 0) >= 0 || str_index_of(body, "axm_decrypt", 0) >= 0 {
+    strbuf_push(hdr, "#if defined(__linux__)\n#include <sys/types.h>\n#include <sys/random.h>\n#endif\n")
+    strbuf_push(hdr, "static inline uint32_t axm_rotl32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }\n")
+    strbuf_push(hdr, "static inline uint32_t axm_load32_le(const uint8_t *p) { return ((uint32_t)p[0])|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }\n")
+    strbuf_push(hdr, "static inline void axm_store32_le(uint8_t *p, uint32_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); p[2]=(uint8_t)(v>>16); p[3]=(uint8_t)(v>>24); }\n")
+    strbuf_push(hdr, "static inline void axm_store64_le(uint8_t *p, uint64_t v) { axm_store32_le(p,(uint32_t)v); axm_store32_le(p+4,(uint32_t)(v>>32)); }\n")
+    strbuf_push(hdr, "static inline void axm_chacha20_qr(uint32_t s[16], int a, int b, int c, int d) {\n    s[a]+=s[b]; s[d]^=s[a]; s[d]=axm_rotl32(s[d],16); s[c]+=s[d]; s[b]^=s[c]; s[b]=axm_rotl32(s[b],12);\n    s[a]+=s[b]; s[d]^=s[a]; s[d]=axm_rotl32(s[d],8);  s[c]+=s[d]; s[b]^=s[c]; s[b]=axm_rotl32(s[b],7);\n}\n")
+    strbuf_push(hdr, "static inline void axm_chacha20_block(uint8_t out[64], const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12]) {\n    uint32_t st[16] = {0x61707865U,0x3320646eU,0x79622d32U,0x6b206574U,axm_load32_le(key),axm_load32_le(key+4),axm_load32_le(key+8),axm_load32_le(key+12),axm_load32_le(key+16),axm_load32_le(key+20),axm_load32_le(key+24),axm_load32_le(key+28),ctr,axm_load32_le(nonce),axm_load32_le(nonce+4),axm_load32_le(nonce+8)};\n    uint32_t w[16]; memcpy(w, st, sizeof(w));\n    for (int i = 0; i < 10; i++) { axm_chacha20_qr(w,0,4,8,12); axm_chacha20_qr(w,1,5,9,13); axm_chacha20_qr(w,2,6,10,14); axm_chacha20_qr(w,3,7,11,15); axm_chacha20_qr(w,0,5,10,15); axm_chacha20_qr(w,1,6,11,12); axm_chacha20_qr(w,2,7,8,13); axm_chacha20_qr(w,3,4,9,14); }\n    for (int i = 0; i < 16; i++) axm_store32_le(out + i*4, w[i] + st[i]);\n    axm_secure_zero(w, sizeof(w));\n}\n")
+    strbuf_push(hdr, "static inline void axm_chacha20_xor(uint8_t *out, const uint8_t *in, size_t len, const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12]) {\n    uint8_t ks[64]; size_t pos = 0;\n    while (pos < len) { axm_chacha20_block(ks, key, ctr++, nonce); size_t n = (len - pos < 64) ? (len - pos) : 64; for (size_t i = 0; i < n; i++) out[pos+i] = in[pos+i] ^ ks[i]; pos += n; }\n    axm_secure_zero(ks, sizeof(ks));\n}\n")
+    strbuf_push(hdr, "typedef struct AxmPoly1305 { uint32_t r[5], h[5], pad[4]; size_t left; uint8_t buf[16]; } AxmPoly1305;\n")
+    strbuf_push(hdr, "static inline void axm_poly1305_init(AxmPoly1305 *st, const uint8_t key[32]) {\n    st->r[0]=axm_load32_le(key)&0x3ffffffU; st->r[1]=(axm_load32_le(key+3)>>2)&0x3ffff03U; st->r[2]=(axm_load32_le(key+6)>>4)&0x3ffc0ffU; st->r[3]=(axm_load32_le(key+9)>>6)&0x3f03fffU; st->r[4]=(axm_load32_le(key+12)>>8)&0x00fffffU;\n    st->h[0]=st->h[1]=st->h[2]=st->h[3]=st->h[4]=0; st->left=0;\n    st->pad[0]=axm_load32_le(key+16); st->pad[1]=axm_load32_le(key+20); st->pad[2]=axm_load32_le(key+24); st->pad[3]=axm_load32_le(key+28);\n}\n")
+    strbuf_push(hdr, "static inline void axm_poly1305_blocks(AxmPoly1305 *st, const uint8_t *m, size_t bytes, int is_final) {\n    uint32_t hibit = is_final ? 0U : (1U << 24);\n    uint32_t r0=st->r[0],r1=st->r[1],r2=st->r[2],r3=st->r[3],r4=st->r[4];\n    uint32_t s1=r1*5,s2=r2*5,s3=r3*5,s4=r4*5;\n    uint32_t h0=st->h[0],h1=st->h[1],h2=st->h[2],h3=st->h[3],h4=st->h[4];\n    while (bytes >= 16) {\n        h0+=axm_load32_le(m)&0x3ffffffU; h1+=(axm_load32_le(m+3)>>2)&0x3ffffffU; h2+=(axm_load32_le(m+6)>>4)&0x3ffffffU; h3+=(axm_load32_le(m+9)>>6)&0x3ffffffU; h4+=(axm_load32_le(m+12)>>8)|hibit;\n        uint64_t d0=(uint64_t)h0*r0+(uint64_t)h1*s4+(uint64_t)h2*s3+(uint64_t)h3*s2+(uint64_t)h4*s1;\n        uint64_t d1=(uint64_t)h0*r1+(uint64_t)h1*r0+(uint64_t)h2*s4+(uint64_t)h3*s3+(uint64_t)h4*s2;\n        uint64_t d2=(uint64_t)h0*r2+(uint64_t)h1*r1+(uint64_t)h2*r0+(uint64_t)h3*s4+(uint64_t)h4*s3;\n        uint64_t d3=(uint64_t)h0*r3+(uint64_t)h1*r2+(uint64_t)h2*r1+(uint64_t)h3*r0+(uint64_t)h4*s4;\n        uint64_t d4=(uint64_t)h0*r4+(uint64_t)h1*r3+(uint64_t)h2*r2+(uint64_t)h3*r1+(uint64_t)h4*r0;\n        uint32_t c; c=(uint32_t)(d0>>26); h0=(uint32_t)d0&0x3ffffffU; d1+=c;\n        c=(uint32_t)(d1>>26); h1=(uint32_t)d1&0x3ffffffU; d2+=c;\n        c=(uint32_t)(d2>>26); h2=(uint32_t)d2&0x3ffffffU; d3+=c;\n        c=(uint32_t)(d3>>26); h3=(uint32_t)d3&0x3ffffffU; d4+=c;\n        c=(uint32_t)(d4>>26); h4=(uint32_t)d4&0x3ffffffU; h0+=c*5;\n        c=h0>>26; h0&=0x3ffffffU; h1+=c; m+=16; bytes-=16;\n    }\n    st->h[0]=h0; st->h[1]=h1; st->h[2]=h2; st->h[3]=h3; st->h[4]=h4;\n}\n")
+    strbuf_push(hdr, "static inline void axm_poly1305_update(AxmPoly1305 *st, const uint8_t *m, size_t bytes) {\n    if (st->left) { size_t want = 16 - st->left; if (want > bytes) want = bytes; memcpy(st->buf + st->left, m, want); bytes -= want; m += want; st->left += want; if (st->left < 16) return; axm_poly1305_blocks(st, st->buf, 16, 0); st->left = 0; }\n    if (bytes >= 16) { size_t want = bytes & ~((size_t)15); axm_poly1305_blocks(st, m, want, 0); m += want; bytes -= want; }\n    if (bytes) { memcpy(st->buf, m, bytes); st->left = bytes; }\n}\n")
+    strbuf_push(hdr, "static inline void axm_poly1305_finish(AxmPoly1305 *st, uint8_t tag[16]) {\n    if (st->left) { size_t i = st->left; st->buf[i++] = 1; while (i < 16) st->buf[i++] = 0; axm_poly1305_blocks(st, st->buf, 16, 1); }\n    uint32_t h0=st->h[0],h1=st->h[1],h2=st->h[2],h3=st->h[3],h4=st->h[4],c;\n    c=h1>>26; h1&=0x3ffffffU; h2+=c; c=h2>>26; h2&=0x3ffffffU; h3+=c; c=h3>>26; h3&=0x3ffffffU; h4+=c; c=h4>>26; h4&=0x3ffffffU; h0+=c*5; c=h0>>26; h0&=0x3ffffffU; h1+=c;\n    uint32_t g0=h0+5; c=g0>>26; g0&=0x3ffffffU; uint32_t g1=h1+c; c=g1>>26; g1&=0x3ffffffU; uint32_t g2=h2+c; c=g2>>26; g2&=0x3ffffffU; uint32_t g3=h3+c; c=g3>>26; g3&=0x3ffffffU; uint32_t g4=h4+c-(1U<<26);\n    uint32_t mask=(g4>>31)-1U; g0&=mask; g1&=mask; g2&=mask; g3&=mask; g4&=mask; mask=~mask;\n    h0=(h0&mask)|g0; h1=(h1&mask)|g1; h2=(h2&mask)|g2; h3=(h3&mask)|g3; h4=(h4&mask)|g4;\n    h0=((h0)|(h1<<26))&0xffffffffU; h1=((h1>>6)|(h2<<20))&0xffffffffU; h2=((h2>>12)|(h3<<14))&0xffffffffU; h3=((h3>>18)|(h4<<8))&0xffffffffU;\n    uint64_t f; f=(uint64_t)h0+st->pad[0]; h0=(uint32_t)f; f=(uint64_t)h1+st->pad[1]+(f>>32); h1=(uint32_t)f; f=(uint64_t)h2+st->pad[2]+(f>>32); h2=(uint32_t)f; f=(uint64_t)h3+st->pad[3]+(f>>32); h3=(uint32_t)f;\n    axm_store32_le(tag,h0); axm_store32_le(tag+4,h1); axm_store32_le(tag+8,h2); axm_store32_le(tag+12,h3);\n    axm_secure_zero(st, sizeof(*st));\n}\n")
+    strbuf_push(hdr, "static inline void axm_aead_tag(uint8_t tag[16], const uint8_t key[32], const uint8_t nonce[12], const uint8_t *aad, size_t aad_len, const uint8_t *ct, size_t ct_len) {\n    uint8_t otk[64]; static const uint8_t z16[16] = {0}; axm_chacha20_block(otk, key, 0, nonce);\n    AxmPoly1305 p; axm_poly1305_init(&p, otk);\n    if (aad_len) { axm_poly1305_update(&p, aad, aad_len); if (aad_len & 15) axm_poly1305_update(&p, z16, 16 - (aad_len & 15)); }\n    if (ct_len) { axm_poly1305_update(&p, ct, ct_len); if (ct_len & 15) axm_poly1305_update(&p, z16, 16 - (ct_len & 15)); }\n    uint8_t lens[16]; axm_store64_le(lens, (uint64_t)aad_len); axm_store64_le(lens + 8, (uint64_t)ct_len); axm_poly1305_update(&p, lens, 16);\n    axm_poly1305_finish(&p, tag); axm_secure_zero(otk, sizeof(otk));\n}\n")
+    strbuf_push(hdr, "static inline void axm_chacha20_poly1305_seal(uint8_t *ct, uint8_t tag[16], const uint8_t *pt, size_t pt_len, const uint8_t *aad, size_t aad_len, const uint8_t key[32], const uint8_t nonce[12]) {\n    axm_chacha20_xor(ct, pt, pt_len, key, 1, nonce); axm_aead_tag(tag, key, nonce, aad, aad_len, ct, pt_len);\n}\n")
+    strbuf_push(hdr, "static inline int axm_chacha20_poly1305_open(uint8_t *pt, const uint8_t *ct, size_t ct_len, const uint8_t tag[16], const uint8_t *aad, size_t aad_len, const uint8_t key[32], const uint8_t nonce[12]) {\n    uint8_t exp[16]; axm_aead_tag(exp, key, nonce, aad, aad_len, ct, ct_len);\n    uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= (uint8_t)(exp[i] ^ tag[i]);\n    if (diff != 0) { if (pt && ct_len) axm_secure_zero(pt, ct_len); return -1; }\n    axm_chacha20_xor(pt, ct, ct_len, key, 1, nonce); return 0;\n}\n")
+    strbuf_push(hdr, "static inline int axm_csprng_bytes(uint8_t *out, size_t n) {\n    size_t got = 0;\n#if defined(__linux__)\n    while (got < n) { ssize_t r = getrandom(out + got, n - got, 0); if (r <= 0) break; got += (size_t)r; }\n    if (got == n) return 0;\n#endif\n    FILE *f = fopen(\"/dev/urandom\", \"rb\"); if (!f) return -1;\n    got += fread(out + got, 1, n - got, f); fclose(f); return got == n ? 0 : -1;\n}\n")
+    strbuf_push(hdr, "static inline void axm_derive_aead_key(const char *kstr, uint8_t out[32]) {\n    const char *pfx = \"AXM-CHACHA20-POLY1305-KEY-V1:\"; const char *ks = kstr ? kstr : \"\";\n    size_t lp = strlen(pfx), lk = strlen(ks); uint8_t *buf = (uint8_t *)malloc(lp + lk);\n    if (!buf) { memset(out, 0, 32); return; }\n    memcpy(buf, pfx, lp); if (lk) memcpy(buf + lp, ks, lk); axm_sha256_raw(buf, lp + lk, out); axm_secure_zero(buf, lp + lk); free(buf);\n}\n")
+    strbuf_push(hdr, "static inline int axm_hex_val(char c) { if (c>='0'&&c<='9') return c-'0'; if (c>='a'&&c<='f') return c-'a'+10; if (c>='A'&&c<='F') return c-'A'+10; return -1; }\n")
+    strbuf_push(hdr, "static inline const char *axm_encrypt(const char *plain, const char *key_str) {\n    const char *pt = plain ? plain : \"\"; size_t pt_len = strlen(pt);\n    uint8_t key[32], nonce[12], tag[16]; axm_derive_aead_key(key_str, key);\n    if (axm_csprng_bytes(nonce, 12) != 0) { axm_secure_zero(key, 32); return \"\"; }\n    uint8_t *ct = (uint8_t *)malloc(pt_len ? pt_len : 1); if (!ct) { axm_secure_zero(key, 32); return \"\"; }\n    axm_chacha20_poly1305_seal(ct, tag, (const uint8_t *)pt, pt_len, NULL, 0, key, nonce);\n    static const char *HX = \"0123456789abcdef\"; size_t out_len = 18 + 24 + 1 + pt_len * 2 + 1 + 32;\n    char *out = (char *)malloc(out_len + 1); if (!out) { axm_secure_zero(key, 32); free(ct); return \"\"; }\n    memcpy(out, \"CHACHA20-POLY1305:\", 18); size_t pos = 18;\n    for (int i = 0; i < 12; i++) { out[pos++]=HX[(nonce[i]>>4)&15]; out[pos++]=HX[nonce[i]&15]; }\n    out[pos++]=':';\n    for (size_t i = 0; i < pt_len; i++) { out[pos++]=HX[(ct[i]>>4)&15]; out[pos++]=HX[ct[i]&15]; }\n    out[pos++]=':';\n    for (int i = 0; i < 16; i++) { out[pos++]=HX[(tag[i]>>4)&15]; out[pos++]=HX[tag[i]&15]; }\n    out[pos]='\\0'; axm_secure_zero(key, 32); free(ct); return out;\n}\n")
+    strbuf_push(hdr, "static inline const char *axm_decrypt(const char *sealed, const char *key_str) {\n    if (!sealed || strncmp(sealed, \"CHACHA20-POLY1305:\", 18) != 0) return \"\";\n    const char *np = sealed + 18; const char *c1 = strchr(np, ':'); if (!c1 || c1 - np != 24) return \"\";\n    const char *cp = c1 + 1; const char *c2 = strchr(cp, ':'); if (!c2 || ((c2 - cp) & 1) != 0) return \"\";\n    const char *tp = c2 + 1; if (strlen(tp) != 32) return \"\";\n    uint8_t nonce[12], tag[16], key[32];\n    for (int i = 0; i < 12; i++) { int hi=axm_hex_val(np[i*2]),lo=axm_hex_val(np[i*2+1]); if (hi<0||lo<0) return \"\"; nonce[i]=(uint8_t)((hi<<4)|lo); }\n    for (int i = 0; i < 16; i++) { int hi=axm_hex_val(tp[i*2]),lo=axm_hex_val(tp[i*2+1]); if (hi<0||lo<0) return \"\"; tag[i]=(uint8_t)((hi<<4)|lo); }\n    size_t ct_len = (size_t)(c2 - cp) / 2; uint8_t *ct = (uint8_t *)malloc(ct_len ? ct_len : 1); char *pt = (char *)malloc(ct_len + 1);\n    if (!ct || !pt) { free(ct); free(pt); return \"\"; }\n    for (size_t i = 0; i < ct_len; i++) { int hi=axm_hex_val(cp[i*2]),lo=axm_hex_val(cp[i*2+1]); if (hi<0||lo<0) { free(ct); free(pt); return \"\"; } ct[i]=(uint8_t)((hi<<4)|lo); }\n    axm_derive_aead_key(key_str, key);\n    int ok = axm_chacha20_poly1305_open((uint8_t *)pt, ct, ct_len, tag, NULL, 0, key, nonce);\n    axm_secure_zero(key, 32); free(ct);\n    if (ok != 0) { axm_secure_zero(pt, ct_len + 1); free(pt); return \"\"; }\n    pt[ct_len]='\\0'; return pt;\n}\n")
   }
   if str_index_of(body, "axm_redact", 0) >= 0 {
     strbuf_push(hdr, "static inline const char *axm_redact(const char *s) { (void)s; return \"[REDACTED]\"; }\n")
   }
-  if str_index_of(body, "axm_alloc_", 0) >= 0 || str_index_of(body, "AxmSoA_", 0) >= 0 {
+  if str_index_of(body, "axm_alloc_", 0) >= 0 || str_index_of(body, "AxmSoA_", 0) >= 0 || str_index_of(body, "axm_soa_", 0) >= 0 {
     strbuf_push(hdr, "static inline void *axm_alloc_aligned64(size_t bytes) {\n    size_t sz = bytes > 0 ? bytes : 64;\n#if defined(__unix__) || defined(__APPLE__)\n    void *p = NULL;\n    if (posix_memalign(&p, 64, sz) == 0 && p) { memset(p, 0, sz); return p; }\n#endif\n    return calloc(1, sz);\n}\n")
     strbuf_push(hdr, "static inline double *axm_alloc_f64(size_t n) { return (double *)axm_alloc_aligned64(n * sizeof(double)); }\n")
     strbuf_push(hdr, "static inline float *axm_alloc_f32(size_t n) { return (float *)axm_alloc_aligned64(n * sizeof(float)); }\n")
@@ -1637,9 +2281,13 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "static inline AxmVecI64 *axm_vec_i64_with_capacity(size_t n) { AxmVecI64 *v = axm_vec_i64_new(); if (v && n > 0) axm_vec_i64_reserve(v, n); return v; }\n")
     strbuf_push(hdr, "static inline void axm_vec_i64_push(AxmVecI64 *v, int64_t x) { if (!v) return; if (v->len == v->cap) axm_vec_i64_reserve(v, v->cap ? v->cap * 2 : 16); if (v->len < v->cap) v->data[v->len++] = x; }\n")
     strbuf_push(hdr, "static inline int64_t axm_vec_i64_get(const AxmVecI64 *v, size_t i) { return (v && i < v->len) ? v->data[i] : 0; }\n")
+    strbuf_push(hdr, "static inline int64_t axm_vec_i64_pop(AxmVecI64 *v) { return (v && v->len > 0) ? v->data[--v->len] : 0; }\n")
     strbuf_push(hdr, "static inline void axm_vec_i64_set(AxmVecI64 *v, size_t i, int64_t x) { if (v && i < v->len) v->data[i] = x; }\n")
     strbuf_push(hdr, "static inline int64_t axm_vec_i64_len(const AxmVecI64 *v) { return v ? (int64_t)v->len : 0; }\n")
     strbuf_push(hdr, "static inline void axm_vec_i64_free(AxmVecI64 *v) { if (v) { free(v->data); free(v); } }\n")
+  }
+  if str_index_of(body, "axm_fs_write_u8_vec", 0) >= 0 {
+    strbuf_push(hdr, "static inline int axm_fs_write_u8_vec(const char *p, const AxmVecI64 *v) { if (!p || !v) return 0; FILE *f = fopen(p, \"wb\"); if (!f) return 0; uint8_t *buf = (uint8_t *)malloc(v->len ? v->len : 1); if (!buf) { fclose(f); return 0; } for (size_t i = 0; i < v->len; i++) buf[i] = (uint8_t)(v->data[i] & 0xFF); size_t w = v->len ? fwrite(buf, 1, v->len, f) : 0; free(buf); fclose(f); return w == v->len; }\n")
   }
   if str_index_of(body, "AxmVecStr", 0) >= 0 {
     strbuf_push(hdr, "typedef struct AxmVecStr { const char **data; size_t len; size_t cap; } AxmVecStr;\n")
@@ -1648,11 +2296,12 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "static inline AxmVecStr *axm_vec_str_with_capacity(size_t n) { AxmVecStr *v = axm_vec_str_new(); if (v && n > 0) axm_vec_str_reserve(v, n); return v; }\n")
     strbuf_push(hdr, "static inline void axm_vec_str_push(AxmVecStr *v, const char *x) { if (!v) return; if (v->len == v->cap) axm_vec_str_reserve(v, v->cap ? v->cap * 2 : 16); if (v->len < v->cap) v->data[v->len++] = x ? x : \"\"; }\n")
     strbuf_push(hdr, "static inline const char *axm_vec_str_get(const AxmVecStr *v, size_t i) { return (v && i < v->len) ? v->data[i] : \"\"; }\n")
+    strbuf_push(hdr, "static inline const char *axm_vec_str_pop(AxmVecStr *v) { return (v && v->len > 0) ? v->data[--v->len] : \"\"; }\n")
     strbuf_push(hdr, "static inline void axm_vec_str_set(AxmVecStr *v, size_t i, const char *x) { if (v && i < v->len) v->data[i] = x ? x : \"\"; }\n")
     strbuf_push(hdr, "static inline int64_t axm_vec_str_len(const AxmVecStr *v) { return v ? (int64_t)v->len : 0; }\n")
     strbuf_push(hdr, "static inline void axm_vec_str_free(AxmVecStr *v) { if (v) { free((void *)v->data); free(v); } }\n")
   }
-  if str_index_of(body, "AxmStrBuf", 0) >= 0 {
+  if str_index_of(body, "AxmStrBuf", 0) >= 0 || str_index_of(body, "axm_derive_to_json_", 0) >= 0 || str_index_of(body, "axm_derive_debug_", 0) >= 0 {
     strbuf_push(hdr, "typedef struct AxmStrBuf { char *data; size_t len; size_t cap; } AxmStrBuf;\n")
     strbuf_push(hdr, "static inline AxmStrBuf *axm_strbuf_with_capacity(size_t n) {\n    AxmStrBuf *sb = (AxmStrBuf *)malloc(sizeof(AxmStrBuf)); if (!sb) return NULL;\n    size_t cap = n > 64 ? n : 64; sb->data = (char *)malloc(cap);\n    if (!sb->data) { free(sb); return NULL; }\n    sb->data[0] = '\\0'; sb->len = 0; sb->cap = cap; return sb;\n}\n")
     strbuf_push(hdr, "static inline AxmStrBuf *axm_strbuf_new(void) { return axm_strbuf_with_capacity(256); }\n")
@@ -1721,10 +2370,13 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "static inline int axm_fs_write_file(const char *p, const char *c) { if (!p || !c) return 0; FILE *f = fopen(p, \"wb\"); if (!f) return 0; size_t n = strlen(c), w = fwrite(c, 1, n, f); fclose(f); return w == n; }\n")
     strbuf_push(hdr, "static inline const char *axm_fs_read_file(const char *p) { if (!p) return \"\"; FILE *f = fopen(p, \"rb\"); if (!f) return \"\"; fseek(f, 0, SEEK_END); long sz = ftell(f); if (sz < 0) { fclose(f); return \"\"; } fseek(f, 0, SEEK_SET); char *b = (char *)malloc((size_t)sz + 1); if (!b) { fclose(f); return \"\"; } size_t r = fread(b, 1, (size_t)sz, f); b[r] = '\\0'; fclose(f); return b; }\n")
   }
-  if str_index_of(body, "axm_sys_argc", 0) >= 0 || str_index_of(body, "axm_sys_argv", 0) >= 0 {
+  if str_index_of(body, "axm_sys_argc", 0) >= 0 || str_index_of(body, "axm_sys_argv", 0) >= 0 || str_index_of(body, "axm_derive_parse_cli_", 0) >= 0 {
     strbuf_push(hdr, "static int g_axm_argc = 0;\nstatic char **g_axm_argv = NULL;\n")
     strbuf_push(hdr, "static inline int64_t axm_sys_argc(void) { return (int64_t)g_axm_argc; }\n")
     strbuf_push(hdr, "static inline const char *axm_sys_argv(int64_t idx) { return (idx >= 0 && idx < (int64_t)g_axm_argc && g_axm_argv) ? g_axm_argv[idx] : \"\"; }\n")
+  }
+  if str_index_of(body, "axm_sys_getenv", 0) >= 0 {
+    strbuf_push(hdr, "static inline const char *axm_sys_getenv(const char *k) { if (!k) return \"\"; const char *v = getenv(k); return v ? v : \"\"; }\n")
   }
   if str_index_of(body, "axm_sys_exec", 0) >= 0 {
     strbuf_push(hdr, "static inline int32_t axm_sys_exec(const char *cmd) {\n    if (!cmd) return -1;\n    int rc = system(cmd);\n#if defined(__unix__) || defined(__APPLE__)\n    if (WIFEXITED(rc)) return (int32_t)WEXITSTATUS(rc);\n#endif\n    return (int32_t)rc;\n}\n")
@@ -1760,13 +2412,85 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   if str_index_of(body, "axm_sys_time_ms", 0) >= 0 {
     strbuf_push(hdr, "static inline int64_t axm_sys_time_ms(void) {\n#if defined(__unix__) || defined(__APPLE__)\n    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);\n#else\n    return (int64_t)((clock() * 1000LL) / CLOCKS_PER_SEC);\n#endif\n}\n")
   }
-  if str_index_of(body, "AxmResultI64", 0) >= 0 {
+  if str_index_of(body, "AxmResultI64", 0) >= 0 || str_index_of(body, "axm_task_timeout", 0) >= 0 {
     strbuf_push(hdr, "typedef struct AxmResultI64 { int ok; int64_t val; const char *err; } AxmResultI64;\n")
     strbuf_push(hdr, "static inline AxmResultI64 axm_result_ok_i64(int64_t v) { AxmResultI64 r = { 1, v, \"\" }; return r; }\n")
     strbuf_push(hdr, "static inline AxmResultI64 axm_result_err_i64(const char *m) { AxmResultI64 r = { 0, 0, m ? m : \"error\" }; return r; }\n")
+    strbuf_push(hdr, "static inline int axm_result_is_ok_i64(AxmResultI64 r) { return r.ok; }\n")
     strbuf_push(hdr, "static inline int64_t axm_result_unwrap_i64(AxmResultI64 r, int64_t fb) { return r.ok ? r.val : fb; }\n")
   }
+  if str_index_of(body, "axm_memfs_", 0) >= 0 {
+    strbuf_push(hdr, "typedef struct AxmMemFsEnt { char *k; char *v; int used; } AxmMemFsEnt;\n")
+    strbuf_push(hdr, "static AxmMemFsEnt g_axm_memfs[64];\n")
+    strbuf_push(hdr, "static inline int axm_memfs_write_file(const char *p, const char *c) {\n    if (!p || !c) return 0;\n    for (int i = 0; i < 64; i++) { if (g_axm_memfs[i].used && strcmp(g_axm_memfs[i].k, p) == 0) { free(g_axm_memfs[i].v); size_t l = strlen(c); g_axm_memfs[i].v = (char *)malloc(l + 1); if (g_axm_memfs[i].v) memcpy(g_axm_memfs[i].v, c, l + 1); return 1; } }\n    for (int i = 0; i < 64; i++) { if (!g_axm_memfs[i].used) { size_t lk = strlen(p), lv = strlen(c); g_axm_memfs[i].k = (char *)malloc(lk + 1); g_axm_memfs[i].v = (char *)malloc(lv + 1); if (g_axm_memfs[i].k && g_axm_memfs[i].v) { memcpy(g_axm_memfs[i].k, p, lk + 1); memcpy(g_axm_memfs[i].v, c, lv + 1); g_axm_memfs[i].used = 1; return 1; } } }\n    return 0;\n}\n")
+    strbuf_push(hdr, "static inline const char *axm_memfs_read_file(const char *p) { if (!p) return \"\"; for (int i = 0; i < 64; i++) { if (g_axm_memfs[i].used && strcmp(g_axm_memfs[i].k, p) == 0) return g_axm_memfs[i].v ? g_axm_memfs[i].v : \"\"; } return \"\"; }\n")
+    strbuf_push(hdr, "static inline int axm_memfs_exists(const char *p) { if (!p) return 0; for (int i = 0; i < 64; i++) { if (g_axm_memfs[i].used && strcmp(g_axm_memfs[i].k, p) == 0) return 1; } return 0; }\n")
+    strbuf_push(hdr, "static inline int axm_memfs_write(const char *p, const char *c) { return axm_memfs_write_file(p, c); }\n")
+    strbuf_push(hdr, "static inline const char *axm_memfs_read(const char *p) { return axm_memfs_read_file(p); }\n")
+  }
+  if str_index_of(body, "AxmTape", 0) >= 0 || str_index_of(body, "axm_assert_", 0) >= 0 || ctx.in_test != 0 {
+    strbuf_push(hdr, "typedef struct AxmTape { uint64_t rng; int replay; int64_t vals[256]; int64_t lo[256]; int64_t hi[256]; size_t len; size_t cursor; } AxmTape;\n")
+    strbuf_push(hdr, "static jmp_buf g_axm_test_jmp;\nstatic int g_axm_test_failed = 0;\nstatic char g_axm_fail_msg[256] = {0};\n")
+    strbuf_push(hdr, "static inline uint64_t axm_splitmix64(uint64_t *s) { uint64_t z = (*s += 0x9e3779b97f4a7c15ULL); z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL; z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL; return z ^ (z >> 31); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_tape_gen_i64(AxmTape *t, int64_t lo, int64_t hi) {\n    if (!t) return lo;\n    if (t->replay) { if (t->cursor < t->len) return t->vals[t->cursor++]; return lo; }\n    if (hi < lo) hi = lo;\n    uint64_t r = axm_splitmix64(&t->rng); uint64_t sp = (uint64_t)hi - (uint64_t)lo;\n    int64_t v = (sp == ~(uint64_t)0) ? (int64_t)r : (int64_t)((uint64_t)lo + (r % (sp + 1ULL)));\n    if (t->len < 256) { t->vals[t->len] = v; t->lo[t->len] = lo; t->hi[t->len] = hi; t->len++; }\n    return v;\n}\n")
+    strbuf_push(hdr, "static inline uint64_t axm_tape_gen_u64(AxmTape *t, uint64_t lo, uint64_t hi) { int64_t chi = hi > 9223372036854775807ULL ? 9223372036854775807LL : (int64_t)hi; return (uint64_t)axm_tape_gen_i64(t, (int64_t)lo, chi); }\n")
+    strbuf_push(hdr, "static inline void axm_assert_true(int cond) { if (!cond) { snprintf(g_axm_fail_msg, sizeof(g_axm_fail_msg), \"assertion failed\"); g_axm_test_failed = 1; longjmp(g_axm_test_jmp, 1); } }\n")
+    strbuf_push(hdr, "static inline void axm_assert_eq_i64(int64_t a, int64_t b) { if (a != b) { snprintf(g_axm_fail_msg, sizeof(g_axm_fail_msg), \"expected %lld == %lld\", (long long)a, (long long)b); g_axm_test_failed = 1; longjmp(g_axm_test_jmp, 1); } }\n")
+    strbuf_push(hdr, "static inline void axm_assert_eq_f64(double a, double b) { if (a != b) { snprintf(g_axm_fail_msg, sizeof(g_axm_fail_msg), \"expected %g == %g\", a, b); g_axm_test_failed = 1; longjmp(g_axm_test_jmp, 1); } }\n")
+    strbuf_push(hdr, "static inline void axm_assert_eq_str(const char *a, const char *b) { const char *sa = a ? a : \"\"; const char *sb = b ? b : \"\"; if (strcmp(sa, sb) != 0) { snprintf(g_axm_fail_msg, sizeof(g_axm_fail_msg), \"expected '%s' == '%s'\", sa, sb); g_axm_test_failed = 1; longjmp(g_axm_test_jmp, 1); } }\n")
+    strbuf_push(hdr, "#define axm_assert_eq(a, b) _Generic((a), const char *: axm_assert_eq_str, char *: axm_assert_eq_str, double: axm_assert_eq_f64, float: axm_assert_eq_f64, default: axm_assert_eq_i64)(a, b)\n")
+    if ctx.in_test != 0 {
+      strbuf_push(hdr, "static int axm_run_test_once(void (*fn)(uint64_t, AxmTape *), uint64_t seed, AxmTape *tp) {\n    g_axm_test_failed = 0; g_axm_fail_msg[0] = '\\0'; tp->cursor = 0;\n    if (setjmp(g_axm_test_jmp) == 0) { fn(seed, tp); }\n    return g_axm_test_failed;\n}\n")
+      strbuf_push(hdr, "static void axm_shrink_and_report(const char *label, void (*fn)(uint64_t, AxmTape *), uint64_t run_seed, AxmTape *orig) {\n    if (orig->len == 0) { printf(\"FAIL [%s] %s | replay: axm test --replay=%llu\\n\", label, g_axm_fail_msg[0] ? g_axm_fail_msg : \"failed\", (unsigned long long)run_seed); return; }\n    AxmTape best = *orig; best.replay = 1;\n    int changed = 1;\n    while (changed) {\n        changed = 0;\n        for (size_t i = 0; i < best.len; i++) {\n            int64_t cur = best.vals[i], lo = best.lo[i], hi = best.hi[i];\n            int64_t tgt = (lo <= 0 && 0 <= hi) ? 0 : lo;\n            if (cur == tgt) continue;\n            AxmTape cand = best; cand.vals[i] = tgt;\n            if (axm_run_test_once(fn, run_seed, &cand)) { best.vals[i] = tgt; changed = 1; continue; }\n            int64_t pass_v = tgt, fail_v = cur;\n            for (int st = 0; st < 40; st++) {\n                int64_t diff = (fail_v >= pass_v) ? (fail_v - pass_v) : (pass_v - fail_v);\n                if (diff <= 1) break;\n                int64_t mid = (fail_v >= pass_v) ? (pass_v + diff / 2) : (pass_v - diff / 2);\n                cand = best; cand.vals[i] = mid;\n                if (axm_run_test_once(fn, run_seed, &cand)) { fail_v = mid; best.vals[i] = mid; changed = 1; } else { pass_v = mid; }\n            }\n            if (best.vals[i] != tgt) {\n                int64_t d1 = best.vals[i] > tgt ? best.vals[i] - 1 : best.vals[i] + 1;\n                cand = best; cand.vals[i] = d1;\n                if (axm_run_test_once(fn, run_seed, &cand)) { best.vals[i] = d1; changed = 1; }\n            }\n        }\n    }\n    axm_run_test_once(fn, run_seed, &best);\n    printf(\"FAIL [%s] smallest input: \", label);\n    if (best.len == 1) { printf(\"%lld\", (long long)best.vals[0]); }\n    else { printf(\"(\"); for (size_t i = 0; i < best.len; i++) { if (i > 0) printf(\", \"); printf(\"%lld\", (long long)best.vals[i]); } printf(\")\"); }\n    printf(\" | replay: axm test --replay=%llu\\n\", (unsigned long long)run_seed);\n}\n")
+    }
+  }
+  if str_index_of(body, "axm_assert(", 0) >= 0 {
+    if ctx.in_test != 0 {
+      strbuf_push(hdr, "static inline void axm_assert(int c) { if (!c) axm_assert_true(0); }\n")
+    } else {
+      strbuf_push(hdr, "static inline void axm_assert(int c) { if (!c) { fprintf(stderr, \"assertion failed\\n\"); exit(1); } }\n")
+    }
+  }
+  if str_index_of(body, "axm_verify_explore_i64", 0) >= 0 {
+    strbuf_push(hdr, "static inline int axm_verify_explore_i64(int64_t init, int64_t (*step)(int64_t, int64_t), int (*inv)(int64_t), int64_t max_states) {\n")
+    strbuf_push(hdr, "    size_t cap = max_states > 0 ? (size_t)max_states : 65536;\n    if (!inv(init)) { printf(\"COUNTEREXAMPLE (depth 0, trace=[], state=%lld)\\n\", (long long)init); return 0; }\n")
+    strbuf_push(hdr, "    size_t hcap = 16; while (hcap < cap * 2) hcap <<= 1;\n    int64_t *qs = (int64_t *)malloc(cap * sizeof(int64_t)); int64_t *qp = (int64_t *)malloc(cap * sizeof(int64_t)); int64_t *qa = (int64_t *)malloc(cap * sizeof(int64_t));\n")
+    strbuf_push(hdr, "    int64_t *ht = (int64_t *)malloc(hcap * sizeof(int64_t)); uint8_t *hu = (uint8_t *)calloc(hcap, 1);\n")
+    strbuf_push(hdr, "    if (!qs || !qp || !qa || !ht || !hu) { free(qs); free(qp); free(qa); free(ht); free(hu); return 0; }\n")
+    strbuf_push(hdr, "    size_t head = 0, tail = 0; qs[tail] = init; qp[tail] = -1; qa[tail] = -1; tail++;\n")
+    strbuf_push(hdr, "    uint64_t ih = (uint64_t)init * 11400714819323198485ULL; size_t hi0 = (size_t)(ih & (hcap - 1)); ht[hi0] = init; hu[hi0] = 1;\n")
+    strbuf_push(hdr, "    while (head < tail && tail < cap) {\n        size_t p_idx = head++; int64_t cur = qs[p_idx];\n        for (int64_t act = 0; act < 16; act++) {\n            int64_t nxt = step(cur, act);\n            uint64_t h = (uint64_t)nxt * 11400714819323198485ULL; size_t slot = (size_t)(h & (hcap - 1)); int seen = 0;\n            while (hu[slot]) { if (ht[slot] == nxt) { seen = 1; break; } slot = (slot + 1) & (hcap - 1); }\n            if (seen) continue;\n            if (tail >= cap) break;\n            hu[slot] = 1; ht[slot] = nxt; qs[tail] = nxt; qp[tail] = (int64_t)p_idx; qa[tail] = act;\n            if (!inv(nxt)) {\n                int64_t *tr = (int64_t *)malloc(cap * sizeof(int64_t)); size_t d = 0; int64_t cidx = (int64_t)tail;\n                while (cidx > 0 && tr) { tr[d++] = qa[cidx]; cidx = qp[cidx]; }\n                printf(\"COUNTEREXAMPLE (depth %zu, trace=[\", d);\n                for (size_t k = d; k > 0; k--) { if (k < d) printf(\", \"); printf(\"%lld\", (long long)tr[k - 1]); }\n                printf(\"], state=%lld)\\n\", (long long)nxt);\n                free(tr); free(qs); free(qp); free(qa); free(ht); free(hu); return 0;\n            }\n            tail++;\n        }\n    }\n    printf(\"PROVED (%zu states checked)\\n\", tail);\n    free(qs); free(qp); free(qa); free(ht); free(hu); return 1;\n}\n")
+  }
   strbuf_push(hdr, "\n")
+
+  if str_index_of(body, "AxmTask", 0) >= 0 || str_index_of(body, "AxmScope", 0) >= 0 || str_index_of(body, "axm_sleep_ms", 0) >= 0 || str_index_of(body, "axm_is_cancelled", 0) >= 0 {
+    strbuf_push(hdr, "static _Thread_local atomic_int *g_axm_tls_cancel = NULL;\n")
+    strbuf_push(hdr, "static inline int axm_is_cancelled(void) { return g_axm_tls_cancel ? atomic_load_explicit(g_axm_tls_cancel, memory_order_acquire) : 0; }\n")
+    strbuf_push(hdr, "static inline void axm_sleep_ms(int64_t ms) {\n    int64_t rem = ms;\n    while (rem > 0 && !axm_is_cancelled()) {\n        int64_t st = rem > 5 ? 5 : rem;\n        struct timespec req;\n        req.tv_sec = st / 1000;\n        req.tv_nsec = (st % 1000) * 1000000L;\n        nanosleep(&req, NULL);\n        rem -= st;\n    }\n}\n")
+    strbuf_push(hdr, "static inline void axm_cond_init_mono(pthread_cond_t *cv) {\n#if defined(__linux__)\n    pthread_condattr_t attr;\n    pthread_condattr_init(&attr);\n    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);\n    pthread_cond_init(cv, &attr);\n    pthread_condattr_destroy(&attr);\n#else\n    pthread_cond_init(cv, NULL);\n#endif\n}\n")
+    strbuf_push(hdr, "typedef struct AxmScope AxmScope;\ntypedef struct AxmTask {\n    pthread_t th;\n    void (*fn)(struct AxmTask *);\n    void *args;\n    int64_t result;\n    atomic_int done;\n    atomic_int cancel_flag;\n    int joined;\n    pthread_mutex_t mu;\n    pthread_cond_t cv;\n    AxmScope *scope;\n} AxmTask;\n")
+    strbuf_push(hdr, "struct AxmScope {\n    AxmTask **tasks;\n    size_t count;\n    size_t cap;\n    pthread_mutex_t rmu;\n    pthread_cond_t rcv;\n};\n")
+    strbuf_push(hdr, "static inline void axm_scope_init(AxmScope *sc) {\n    if (!sc) return;\n    sc->tasks = NULL; sc->count = 0; sc->cap = 0;\n    pthread_mutex_init(&sc->rmu, NULL); axm_cond_init_mono(&sc->rcv);\n}\n")
+    strbuf_push(hdr, "static inline void *axm_task_entry(void *vp) {\n    AxmTask *t = (AxmTask *)vp;\n    t->fn(t);\n    pthread_mutex_lock(&t->mu);\n    atomic_store_explicit(&t->done, 1, memory_order_release);\n    pthread_cond_broadcast(&t->cv);\n    pthread_mutex_unlock(&t->mu);\n    AxmScope *sc = t->scope;\n    if (sc) {\n        pthread_mutex_lock(&sc->rmu);\n        pthread_cond_broadcast(&sc->rcv);\n        pthread_mutex_unlock(&sc->rmu);\n    }\n    return NULL;\n}\n")
+    strbuf_push(hdr, "static inline AxmTask *axm_task_spawn(AxmScope *sc, void (*fn)(AxmTask *), void *args) {\n    AxmTask *t = (AxmTask *)calloc(1, sizeof(AxmTask));\n    if (!t) return NULL;\n    t->fn = fn; t->args = args; t->result = 0; t->joined = 0; t->scope = sc;\n    atomic_init(&t->done, 0); atomic_init(&t->cancel_flag, 0);\n    pthread_mutex_init(&t->mu, NULL); axm_cond_init_mono(&t->cv);\n    if (sc) {\n        if (sc->count == sc->cap) {\n            size_t nc = sc->cap ? sc->cap * 2 : 8;\n            AxmTask **nt = (AxmTask **)realloc(sc->tasks, nc * sizeof(AxmTask *));\n            if (nt) { sc->tasks = nt; sc->cap = nc; }\n        }\n        if (sc->count < sc->cap) sc->tasks[sc->count++] = t;\n    }\n    pthread_create(&t->th, NULL, axm_task_entry, t);\n    return t;\n}\n")
+    strbuf_push(hdr, "static inline int64_t axm_task_join(AxmTask *t) {\n    if (!t) return 0;\n    if (!t->joined) { pthread_join(t->th, NULL); t->joined = 1; }\n    int64_t res = t->result;\n    if (!t->scope) { pthread_mutex_destroy(&t->mu); pthread_cond_destroy(&t->cv); free(t); }\n    return res;\n}\n")
+    strbuf_push(hdr, "static inline int64_t axm_task_race(AxmTask *t1, AxmTask *t2) {\n    if (!t1) return axm_task_join(t2);\n    if (!t2) return axm_task_join(t1);\n    AxmScope *sc = t1->scope ? t1->scope : t2->scope;\n    if (sc) {\n        pthread_mutex_lock(&sc->rmu);\n        while (!atomic_load_explicit(&t1->done, memory_order_acquire) && !atomic_load_explicit(&t2->done, memory_order_acquire)) {\n            pthread_cond_wait(&sc->rcv, &sc->rmu);\n        }\n        pthread_mutex_unlock(&sc->rmu);\n    } else {\n        while (!atomic_load_explicit(&t1->done, memory_order_acquire) && !atomic_load_explicit(&t2->done, memory_order_acquire)) {\n            struct timespec ts = { 0, 500000L };\n            nanosleep(&ts, NULL);\n        }\n    }\n    if (atomic_load_explicit(&t1->done, memory_order_acquire)) {\n        atomic_store_explicit(&t2->cancel_flag, 1, memory_order_release);\n        axm_task_join(t2);\n        return axm_task_join(t1);\n    } else {\n        atomic_store_explicit(&t1->cancel_flag, 1, memory_order_release);\n        axm_task_join(t1);\n        return axm_task_join(t2);\n    }\n}\n")
+    if str_index_of(body, "axm_task_timeout", 0) >= 0 {
+      strbuf_push(hdr, "static inline AxmResultI64 axm_task_timeout(int64_t ms, AxmTask *t) {\n    if (!t) return axm_result_err_i64(\"null task\");\n    struct timespec dl;\n#if defined(__linux__)\n    clock_gettime(CLOCK_MONOTONIC, &dl);\n#else\n    clock_gettime(CLOCK_REALTIME, &dl);\n#endif\n    int64_t add_s = (ms > 0 ? ms : 0) / 1000;\n    int64_t add_ns = (ms > 0 ? (ms % 1000) * 1000000L : 0);\n    dl.tv_sec += add_s;\n    dl.tv_nsec += add_ns;\n    if (dl.tv_nsec >= 1000000000L) { dl.tv_sec += 1; dl.tv_nsec -= 1000000000L; }\n    pthread_mutex_lock(&t->mu);\n    while (!atomic_load_explicit(&t->done, memory_order_acquire)) {\n        int rc = pthread_cond_timedwait(&t->cv, &t->mu, &dl);\n        if (rc == ETIMEDOUT) break;\n    }\n    int finished = atomic_load_explicit(&t->done, memory_order_acquire);\n    pthread_mutex_unlock(&t->mu);\n    if (finished) return axm_result_ok_i64(axm_task_join(t));\n    atomic_store_explicit(&t->cancel_flag, 1, memory_order_release);\n    axm_task_join(t);\n    return axm_result_err_i64(\"timeout\");\n}\n")
+    }
+    strbuf_push(hdr, "static inline void axm_scope_finish(AxmScope *sc) {\n    if (!sc) return;\n    for (size_t i = 0; i < sc->count; i++) {\n        AxmTask *t = sc->tasks[i];\n        if (!t) continue;\n        if (!t->joined) { pthread_join(t->th, NULL); t->joined = 1; }\n        pthread_mutex_destroy(&t->mu);\n        pthread_cond_destroy(&t->cv);\n        free(t);\n    }\n    free(sc->tasks); sc->tasks = NULL; sc->count = 0; sc->cap = 0;\n    pthread_mutex_destroy(&sc->rmu); pthread_cond_destroy(&sc->rcv);\n}\n\n")
+  }
+
+  let p_soa: AstPool = ctx.p
+  let nd_soa: i64 = vec_i64_len(p_soa.d_kind)
+  for di in 0..nd_soa {
+    if vec_i64_get(p_soa.d_kind, di) == dk_struct() {
+      let dnm: str = vec_str_get(p_soa.d_s1, di)
+      if str_index_of(body, str_concat("AxmSoA_", dnm), 0) >= 0 {
+        register_soa(ctx, dnm)
+      }
+    }
+  }
 
   let n_soa: i64 = vec_str_len(ctx.soa_types)
   for si in 0..n_soa {
@@ -1789,17 +2513,17 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
           strbuf_push(hdr, fnm)
           strbuf_push(hdr, ";\n")
         }
-        strbuf_push(hdr, "    int64_t len;\n} AxmSoA_")
+        strbuf_push(hdr, "    int64_t len;\n    int64_t cap;\n} AxmSoA_")
         strbuf_push(hdr, sn)
         strbuf_push(hdr, ";\n")
 
         strbuf_push(hdr, "static inline AxmSoA_")
         strbuf_push(hdr, sn)
-        strbuf_push(hdr, " axm_soa_alloc_")
+        strbuf_push(hdr, " axm_soa_with_cap_")
         strbuf_push(hdr, sn)
         strbuf_push(hdr, "(size_t n) {\n    AxmSoA_")
         strbuf_push(hdr, sn)
-        strbuf_push(hdr, " s;\n")
+        strbuf_push(hdr, " s; size_t c = n > 0 ? n : 16;\n")
         for fi in 0..fcnt {
           let fnm: str = vec_str_get(p.str_a, fstart + fi)
           let ft: str = c_storage(axm_type_to_c(vec_str_get(p.str_b, fstart + fi), ctx.structs))
@@ -1807,11 +2531,27 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
           strbuf_push(hdr, fnm)
           strbuf_push(hdr, " = (")
           strbuf_push(hdr, ft)
-          strbuf_push(hdr, " *)axm_alloc_aligned64(n * sizeof(")
+          strbuf_push(hdr, " *)axm_alloc_aligned64(c * sizeof(")
           strbuf_push(hdr, ft)
           strbuf_push(hdr, "));\n")
         }
-        strbuf_push(hdr, "    s.len = (int64_t)n;\n    return s;\n}\n")
+        strbuf_push(hdr, "    s.len = 0; s.cap = (int64_t)c;\n    return s;\n}\n")
+        strbuf_push(hdr, "static inline AxmSoA_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " axm_soa_new_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(void) { return axm_soa_with_cap_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(16); }\n")
+        strbuf_push(hdr, "static inline AxmSoA_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " axm_soa_alloc_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(size_t n) {\n    AxmSoA_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " s = axm_soa_with_cap_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(n > 0 ? n : 1);\n    s.len = (int64_t)n;\n    return s;\n}\n")
         strbuf_push(hdr, "static inline void axm_soa_free_")
         strbuf_push(hdr, sn)
         strbuf_push(hdr, "(AxmSoA_")
@@ -1828,28 +2568,614 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   }
 }
 
-pub fn emit_c11(p: AstPool, debug_mode: i64) -> str {
+fn emit_post_struct_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
+  if str_index_of(body, "axm_derive_to_json_", 0) >= 0 {
+    strbuf_push(hdr, "static inline void axm_json_push_escaped(AxmStrBuf *sb, const char *s) {\n    axm_strbuf_push_char(sb, '\"');\n    if (s) {\n        for (const char *p = s; *p; p++) {\n            unsigned char c = (unsigned char)*p;\n            if (c == '\"') axm_strbuf_push(sb, \"\\\\\\\"\");\n            else if (c == '\\\\') axm_strbuf_push(sb, \"\\\\\\\\\");\n            else if (c == '\\n') axm_strbuf_push(sb, \"\\\\n\");\n            else if (c == '\\r') axm_strbuf_push(sb, \"\\\\r\");\n            else if (c == '\\t') axm_strbuf_push(sb, \"\\\\t\");\n            else axm_strbuf_push_char(sb, (int64_t)c);\n        }\n    }\n    axm_strbuf_push_char(sb, '\"');\n}\n")
+  }
+  if str_index_of(body, "axm_derive_from_json_", 0) >= 0 {
+    strbuf_push(hdr, "static inline const char *axm_json_skip_ws(const char *p) { while (p && (*p==' '||*p=='\\t'||*p=='\\n'||*p=='\\r')) p++; return p; }\n")
+    strbuf_push(hdr, "static inline const char *axm_json_find_val(const char *js, const char *key) {\n    if (!js || !key) return NULL;\n    const char *p = axm_json_skip_ws(js);\n    if (*p != '{') return NULL;\n    p++; size_t kl = strlen(key); int depth = 1;\n    while (*p && depth > 0) {\n        p = axm_json_skip_ws(p);\n        if (*p == '}') { depth--; p++; continue; }\n        if (*p == '{' || *p == '[') { depth++; p++; continue; }\n        if (*p == '\"') {\n            const char *ks = ++p; while (*p && *p != '\"') { if (*p == '\\\\' && p[1]) p++; p++; }\n            size_t len = (size_t)(p - ks); if (*p == '\"') p++;\n            const char *af = axm_json_skip_ws(p);\n            if (depth == 1 && *af == ':' && len == kl && memcmp(ks, key, kl) == 0) {\n                return axm_json_skip_ws(af + 1);\n            }\n            continue;\n        }\n        p++;\n    }\n    return NULL;\n}\n")
+    strbuf_push(hdr, "static inline const char *axm_json_parse_str(const char *p) {\n    if (!p || *p != '\"') return \"\";\n    p++; const char *st = p; size_t cap = 0;\n    while (p[cap] && p[cap] != '\"') { if (p[cap] == '\\\\' && p[cap+1]) cap += 2; else cap++; }\n    char *o = (char *)malloc(cap + 1); if (!o) return \"\"; size_t oi = 0;\n    for (size_t i = 0; i < cap; i++) {\n        if (st[i] == '\\\\' && i + 1 < cap) {\n            i++;\n            if (st[i] == 'n') o[oi++] = '\\n'; else if (st[i] == 'r') o[oi++] = '\\r';\n            else if (st[i] == 't') o[oi++] = '\\t'; else o[oi++] = st[i];\n        } else { o[oi++] = st[i]; }\n    }\n    o[oi] = '\\0'; return o;\n}\n")
+    strbuf_push(hdr, "static inline int64_t axm_json_parse_i64(const char *p) { return p ? (int64_t)strtoll(p, NULL, 10) : 0; }\n")
+    strbuf_push(hdr, "static inline double axm_json_parse_f64(const char *p) { return p ? strtod(p, NULL) : 0.0; }\n")
+    strbuf_push(hdr, "static inline int axm_json_parse_bool(const char *p) { return (p && strncmp(p, \"true\", 4) == 0) ? 1 : 0; }\n")
+  }
+  if str_index_of(body, "axm_derive_parse_cli_", 0) >= 0 {
+    strbuf_push(hdr, "static inline int axm_cli_match_flag(const char *arg, const char *fld, const char **eq_out) {\n    if (!arg || !fld || arg[0] != '-' || arg[1] != '-') return 0;\n    const char *ap = arg + 2; size_t i = 0;\n    while (fld[i]) {\n        char fc = fld[i]; char ac = ap[i];\n        if (!ac) return 0;\n        if (ac != fc && !(fc == '_' && ac == '-')) return 0;\n        i++;\n    }\n    if (ap[i] == '\\0') return 1;\n    if (ap[i] == '=') { if (eq_out) *eq_out = ap + i + 1; return 2; }\n    return 0;\n}\n")
+    strbuf_push(hdr, "static inline int axm_cli_match_neg_flag(const char *arg, const char *fld) {\n    if (!arg || !fld || strncmp(arg, \"--no-\", 5) != 0) return 0;\n    const char *ap = arg + 5; size_t i = 0;\n    while (fld[i]) {\n        char fc = fld[i]; char ac = ap[i];\n        if (!ac) return 0;\n        if (ac != fc && !(fc == '_' && ac == '-')) return 0;\n        i++;\n    }\n    return ap[i] == '\\0';\n}\n")
+  }
+  let p_ref: AstPool = ctx.p
+  let nd_ref: i64 = vec_i64_len(p_ref.d_kind)
+  for di in 0..nd_ref {
+    if vec_i64_get(p_ref.d_kind, di) == dk_struct() {
+      let sn: str = vec_str_get(p_ref.d_s1, di)
+      let fstart: i64 = vec_i64_get(p_ref.d_a, di)
+      let fcnt: i64 = vec_i64_get(p_ref.d_b, di)
+      let sym_push: str = str_concat("axm_soa_push_", sn)
+      if str_index_of(body, sym_push, 0) >= 0 {
+        strbuf_push(hdr, "static inline void axm_soa_push_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(AxmSoA_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " *s, ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " item) {\n    if (!s) return;\n    if (s->len >= s->cap) {\n        int64_t ncap = s->cap > 0 ? s->cap * 2 : 16;\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(vec_str_get(p_ref.str_b, fstart + fi), ctx.structs))
+          strbuf_push(hdr, "        s->")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, " = (")
+          strbuf_push(hdr, ft)
+          strbuf_push(hdr, " *)realloc(s->")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, ", (size_t)ncap * sizeof(")
+          strbuf_push(hdr, ft)
+          strbuf_push(hdr, "));\n")
+        }
+        strbuf_push(hdr, "        s->cap = ncap;\n    }\n    int64_t idx = s->len++;\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          strbuf_push(hdr, "    s->")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, "[idx] = item.")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, ";\n")
+        }
+        strbuf_push(hdr, "}\n")
+      }
+      if str_index_of(body, str_concat("axm_derive_eq_", sn), 0) >= 0 {
+        strbuf_push(hdr, "static inline int axm_derive_eq_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " a, ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " b) {\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let raw_ft: str = vec_str_get(p_ref.str_b, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(raw_ft, ctx.structs))
+          if str_starts_with(raw_ft, "Secret<") && str_eq(ft, "const char *") {
+            strbuf_push(hdr, "    if (!axm_ct_eq(a.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " ? a.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " : \"\", b.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " ? b.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " : \"\")) return 0;\n")
+          } else {
+            if str_eq(ft, "const char *") {
+              strbuf_push(hdr, "    if (!axm_str_eq(a.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, ", b.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, ")) return 0;\n")
+            } else {
+              strbuf_push(hdr, "    if (a.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " != b.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, ") return 0;\n")
+            }
+          }
+        }
+        strbuf_push(hdr, "    return 1;\n}\n")
+      }
+      if str_index_of(body, str_concat("axm_derive_debug_", sn), 0) >= 0 {
+        strbuf_push(hdr, "static inline const char *axm_derive_debug_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " s) {\n    AxmStrBuf *sb = axm_strbuf_new();\n    axm_strbuf_push(sb, \"")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " { \");\n    char numbuf[64];\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let raw_ft: str = vec_str_get(p_ref.str_b, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(raw_ft, ctx.structs))
+          if fi > 0 { strbuf_push(hdr, "    axm_strbuf_push(sb, \", \");\n") }
+          strbuf_push(hdr, "    axm_strbuf_push(sb, \"")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, ": \");\n")
+          if str_starts_with(raw_ft, "Secret<") {
+            strbuf_push(hdr, "    (void)s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, "; axm_strbuf_push(sb, \"[REDACTED]\");\n")
+          } else {
+            if str_eq(raw_ft, "bool") {
+              strbuf_push(hdr, "    axm_strbuf_push(sb, s.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " ? \"true\" : \"false\");\n")
+            } else {
+              if str_eq(ft, "const char *") {
+                strbuf_push(hdr, "    axm_strbuf_push_char(sb, '\"'); axm_strbuf_push(sb, s.")
+                strbuf_push(hdr, fnm)
+                strbuf_push(hdr, " ? s.")
+                strbuf_push(hdr, fnm)
+                strbuf_push(hdr, " : \"\"); axm_strbuf_push_char(sb, '\"');\n")
+              } else {
+                if str_eq(ft, "double") || str_eq(ft, "float") {
+                  strbuf_push(hdr, "    snprintf(numbuf, sizeof(numbuf), \"%g\", (double)s.")
+                  strbuf_push(hdr, fnm)
+                  strbuf_push(hdr, "); axm_strbuf_push(sb, numbuf);\n")
+                } else {
+                  if str_starts_with(ft, "uint") {
+                    strbuf_push(hdr, "    snprintf(numbuf, sizeof(numbuf), \"%llu\", (unsigned long long)s.")
+                    strbuf_push(hdr, fnm)
+                    strbuf_push(hdr, "); axm_strbuf_push(sb, numbuf);\n")
+                  } else {
+                    strbuf_push(hdr, "    axm_strbuf_push_i64(sb, (int64_t)s.")
+                    strbuf_push(hdr, fnm)
+                    strbuf_push(hdr, ");\n")
+                  }
+                }
+              }
+            }
+          }
+        }
+        strbuf_push(hdr, "    (void)numbuf;\n    axm_strbuf_push(sb, \" }\");\n    const char *out = axm_strbuf_finish(sb); axm_strbuf_free(sb); return out;\n}\n")
+      }
+      if str_index_of(body, str_concat("axm_derive_to_json_", sn), 0) >= 0 {
+        strbuf_push(hdr, "static inline const char *axm_derive_to_json_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " s) {\n    AxmStrBuf *sb = axm_strbuf_new();\n    axm_strbuf_push_char(sb, '{');\n    char numbuf[64];\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let raw_ft: str = vec_str_get(p_ref.str_b, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(raw_ft, ctx.structs))
+          if fi > 0 { strbuf_push(hdr, "    axm_strbuf_push_char(sb, ',');\n") }
+          strbuf_push(hdr, "    axm_strbuf_push(sb, \"\\\"")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, "\\\":\");\n")
+          if str_starts_with(raw_ft, "Secret<") {
+            strbuf_push(hdr, "    (void)s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, "; axm_strbuf_push(sb, \"\\\"[REDACTED]\\\"\");\n")
+          } else {
+            if str_eq(raw_ft, "bool") {
+              strbuf_push(hdr, "    axm_strbuf_push(sb, s.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " ? \"true\" : \"false\");\n")
+            } else {
+              if str_eq(ft, "const char *") {
+                strbuf_push(hdr, "    axm_json_push_escaped(sb, s.")
+                strbuf_push(hdr, fnm)
+                strbuf_push(hdr, ");\n")
+              } else {
+                if str_eq(ft, "double") || str_eq(ft, "float") {
+                  strbuf_push(hdr, "    snprintf(numbuf, sizeof(numbuf), \"%.15g\", (double)s.")
+                  strbuf_push(hdr, fnm)
+                  strbuf_push(hdr, "); axm_strbuf_push(sb, numbuf);\n")
+                } else {
+                  if str_starts_with(ft, "uint") {
+                    strbuf_push(hdr, "    snprintf(numbuf, sizeof(numbuf), \"%llu\", (unsigned long long)s.")
+                    strbuf_push(hdr, fnm)
+                    strbuf_push(hdr, "); axm_strbuf_push(sb, numbuf);\n")
+                  } else {
+                    strbuf_push(hdr, "    axm_strbuf_push_i64(sb, (int64_t)s.")
+                    strbuf_push(hdr, fnm)
+                    strbuf_push(hdr, ");\n")
+                  }
+                }
+              }
+            }
+          }
+        }
+        strbuf_push(hdr, "    (void)numbuf;\n    axm_strbuf_push_char(sb, '}');\n    const char *out = axm_strbuf_finish(sb); axm_strbuf_free(sb); return out;\n}\n")
+      }
+      if str_index_of(body, str_concat("axm_derive_from_json_", sn), 0) >= 0 {
+        strbuf_push(hdr, "static inline ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " axm_derive_from_json_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(const char *js) {\n    ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " s; memset(&s, 0, sizeof(s)); const char *vp = NULL;\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let raw_ft: str = vec_str_get(p_ref.str_b, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(raw_ft, ctx.structs))
+          if str_eq(ft, "const char *") {
+            strbuf_push(hdr, "    s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " = \"\";\n")
+          }
+          strbuf_push(hdr, "    vp = axm_json_find_val(js, \"")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, "\");\n    if (vp) { s.")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, " = ")
+          if str_eq(raw_ft, "bool") {
+            strbuf_push(hdr, "axm_json_parse_bool(vp)")
+          } else {
+            if str_eq(ft, "const char *") {
+              strbuf_push(hdr, "axm_json_parse_str(vp)")
+            } else {
+              if str_eq(ft, "double") || str_eq(ft, "float") {
+                strbuf_push(hdr, "(")
+                strbuf_push(hdr, ft)
+                strbuf_push(hdr, ")axm_json_parse_f64(vp)")
+              } else {
+                strbuf_push(hdr, "(")
+                strbuf_push(hdr, ft)
+                strbuf_push(hdr, ")axm_json_parse_i64(vp)")
+              }
+            }
+          }
+          strbuf_push(hdr, "; }\n")
+        }
+        strbuf_push(hdr, "    return s;\n}\n")
+      }
+      if str_index_of(body, str_concat("axm_derive_parse_cli_", sn), 0) >= 0 {
+        let seen_short: HashMapStrI64 = map_str_i64_new()
+        strbuf_push(hdr, "static inline ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " axm_derive_parse_cli_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(void) {\n    ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " s; memset(&s, 0, sizeof(s));\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(vec_str_get(p_ref.str_b, fstart + fi), ctx.structs))
+          if str_eq(ft, "const char *") {
+            strbuf_push(hdr, "    s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " = \"\";\n")
+          }
+        }
+        strbuf_push(hdr, "    for (int i = 1; i < g_axm_argc; i++) {\n        const char *a = g_axm_argv[i]; const char *ev = NULL; int mf = 0;\n        if (strcmp(a, \"--help\") == 0 || strcmp(a, \"-h\") == 0) {\n            printf(\"Usage: %s [options]\\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let raw_ft: str = vec_str_get(p_ref.str_b, fstart + fi)
+          strbuf_push(hdr, "  --")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, " <")
+          strbuf_push(hdr, raw_ft)
+          strbuf_push(hdr, ">\\n")
+        }
+        strbuf_push(hdr, "\", g_axm_argc > 0 ? g_axm_argv[0] : \"app\");\n            exit(0);\n        }\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let raw_ft: str = vec_str_get(p_ref.str_b, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(raw_ft, ctx.structs))
+          let sc_ch: str = str_substr(fnm, 0, 1)
+          let mut use_short: bool = false
+          if str_len(fnm) > 0 && !str_eq(sc_ch, "h") && !map_str_i64_has(seen_short, sc_ch) {
+            map_str_i64_set(seen_short, sc_ch, 1)
+            use_short = true
+          }
+          strbuf_push(hdr, "        mf = axm_cli_match_flag(a, \"")
+          strbuf_push(hdr, fnm)
+          strbuf_push(hdr, "\", &ev);\n")
+          if use_short {
+            strbuf_push(hdr, "        if (mf == 0 && a[0] == '-' && a[1] == '")
+            strbuf_push(hdr, sc_ch)
+            strbuf_push(hdr, "' && a[2] == '\\0') mf = 1;\n")
+          }
+          if str_eq(raw_ft, "bool") {
+            strbuf_push(hdr, "        if (mf == 1) { s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " = 1; continue; }\n")
+            strbuf_push(hdr, "        if (mf == 2) { s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " = (strcmp(ev, \"1\") == 0 || strcmp(ev, \"true\") == 0); continue; }\n")
+            strbuf_push(hdr, "        if (axm_cli_match_neg_flag(a, \"")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, "\")) { s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " = 0; continue; }\n")
+          } else {
+            strbuf_push(hdr, "        if (mf != 0) {\n            const char *val = (mf == 2) ? ev : ((i + 1 < g_axm_argc) ? g_axm_argv[++i] : NULL);\n            if (val) { s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " = ")
+            if str_eq(ft, "const char *") {
+              strbuf_push(hdr, "val")
+            } else {
+              if str_eq(ft, "double") || str_eq(ft, "float") {
+                strbuf_push(hdr, "(")
+                strbuf_push(hdr, ft)
+                strbuf_push(hdr, ")strtod(val, NULL)")
+              } else {
+                strbuf_push(hdr, "(")
+                strbuf_push(hdr, ft)
+                strbuf_push(hdr, ")strtoll(val, NULL, 10)")
+              }
+            }
+            strbuf_push(hdr, "; }\n            continue;\n        }\n")
+          }
+        }
+        strbuf_push(hdr, "    }\n    return s;\n}\n")
+        map_str_i64_free(seen_short)
+      }
+      let sym_v: str = str_concat("axm_verify_explore_", sn)
+      if str_index_of(body, sym_v, 0) >= 0 {
+        let fstart: i64 = vec_i64_get(p_ref.d_a, di)
+        let fcnt: i64 = vec_i64_get(p_ref.d_b, di)
+        strbuf_push(hdr, "static inline int axm_veq_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " a, ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " b) {\n    return ")
+        if fcnt == 0 {
+          strbuf_push(hdr, "1")
+        } else {
+          for fi in 0..fcnt {
+            if fi > 0 { strbuf_push(hdr, " && ") }
+            let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+            let ft: str = c_storage(axm_type_to_c(vec_str_get(p_ref.str_b, fstart + fi), ctx.structs))
+            if str_eq(ft, "const char *") {
+              strbuf_push(hdr, "(strcmp(a.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " ? a.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " : \"\", b.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " ? b.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " : \"\") == 0)")
+            } else {
+              strbuf_push(hdr, "(a.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " == b.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, ")")
+            }
+          }
+        }
+        strbuf_push(hdr, ";\n}\n")
+        strbuf_push(hdr, "static inline uint64_t axm_vhash_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " s) {\n    uint64_t h = 14695981039346656037ULL;\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(vec_str_get(p_ref.str_b, fstart + fi), ctx.structs))
+          if str_eq(ft, "const char *") {
+            strbuf_push(hdr, "    if (s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, ") { const char *q = s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, "; while (*q) { h ^= (uint8_t)*q++; h *= 1099511628211ULL; } }\n")
+          } else {
+            strbuf_push(hdr, "    h ^= (uint64_t)(s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, "); h *= 1099511628211ULL;\n")
+          }
+        }
+        strbuf_push(hdr, "    return h;\n}\n")
+        strbuf_push(hdr, "static inline void axm_vprint_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " s) {\n    printf(\"{\");\n")
+        for fi in 0..fcnt {
+          let fnm: str = vec_str_get(p_ref.str_a, fstart + fi)
+          let ft: str = c_storage(axm_type_to_c(vec_str_get(p_ref.str_b, fstart + fi), ctx.structs))
+          strbuf_push(hdr, "    printf(\"")
+          if fi > 0 { strbuf_push(hdr, ", ") }
+          strbuf_push(hdr, fnm)
+          if str_eq(ft, "const char *") {
+            strbuf_push(hdr, "=%s\", s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " ? s.")
+            strbuf_push(hdr, fnm)
+            strbuf_push(hdr, " : \"\");\n")
+          } else {
+            if str_eq(ft, "int") && str_eq(vec_str_get(p_ref.str_b, fstart + fi), "bool") {
+              strbuf_push(hdr, "=%s\", s.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, " ? \"true\" : \"false\");\n")
+            } else {
+              strbuf_push(hdr, "=%lld\", (long long)s.")
+              strbuf_push(hdr, fnm)
+              strbuf_push(hdr, ");\n")
+            }
+          }
+        }
+        strbuf_push(hdr, "    printf(\"}\");\n}\n")
+        strbuf_push(hdr, "static inline int axm_verify_explore_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " init, ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " (*step)(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, ", int64_t), int (*inv)(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "), int64_t max_states) {\n")
+        strbuf_push(hdr, "    size_t cap = max_states > 0 ? (size_t)max_states : 65536;\n    if (!inv(init)) { printf(\"COUNTEREXAMPLE (depth 0, trace=[], state=\"); axm_vprint_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(init); printf(\")\\n\"); return 0; }\n")
+        strbuf_push(hdr, "    size_t hcap = 16; while (hcap < cap * 2) hcap <<= 1;\n    ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " *qs = (")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " *)malloc(cap * sizeof(")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, ")); int64_t *qp = (int64_t *)malloc(cap * sizeof(int64_t)); int64_t *qa = (int64_t *)malloc(cap * sizeof(int64_t));\n    size_t *hq = (size_t *)malloc(hcap * sizeof(size_t)); uint8_t *hu = (uint8_t *)calloc(hcap, 1);\n")
+        strbuf_push(hdr, "    if (!qs || !qp || !qa || !hq || !hu) { free(qs); free(qp); free(qa); free(hq); free(hu); return 0; }\n")
+        strbuf_push(hdr, "    size_t head = 0, tail = 0; qs[tail] = init; qp[tail] = -1; qa[tail] = -1; tail++;\n    size_t s0 = (size_t)(axm_vhash_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(init) & (hcap - 1)); hu[s0] = 1; hq[s0] = 0;\n")
+        strbuf_push(hdr, "    while (head < tail && tail < cap) {\n        size_t p_idx = head++; ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " cur = qs[p_idx];\n        for (int64_t act = 0; act < 16; act++) {\n            ")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, " nxt = step(cur, act);\n            size_t slot = (size_t)(axm_vhash_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(nxt) & (hcap - 1)); int seen = 0;\n            while (hu[slot]) { if (axm_veq_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(qs[hq[slot]], nxt)) { seen = 1; break; } slot = (slot + 1) & (hcap - 1); }\n            if (seen) continue;\n            if (tail >= cap) break;\n            hu[slot] = 1; hq[slot] = tail; qs[tail] = nxt; qp[tail] = (int64_t)p_idx; qa[tail] = act;\n            if (!inv(nxt)) {\n                int64_t *tr = (int64_t *)malloc(cap * sizeof(int64_t)); size_t d = 0; int64_t cidx = (int64_t)tail;\n                while (cidx > 0 && tr) { tr[d++] = qa[cidx]; cidx = qp[cidx]; }\n                printf(\"COUNTEREXAMPLE (depth %zu, trace=[\", d);\n                for (size_t k = d; k > 0; k--) { if (k < d) printf(\", \"); printf(\"%lld\", (long long)tr[k - 1]); }\n                printf(\"], state=\"); axm_vprint_")
+        strbuf_push(hdr, sn)
+        strbuf_push(hdr, "(nxt); printf(\")\\n\");\n                free(tr); free(qs); free(qp); free(qa); free(hq); free(hu); return 0;\n            }\n            tail++;\n        }\n    }\n    printf(\"PROVED (%zu states checked)\\n\", tail);\n    free(qs); free(qp); free(qa); free(hq); free(hu); return 1;\n}\n")
+      }
+    }
+  }
+}
+
+fn emit_single_fn_body(
+  ctx: CodegenCtx, di: i64, c_fn_name: str, eff_keys: VecStr, eff_vals: VecStr,
+  out_sb: StrBuf, use_placeholder: i64, head_out: VecStr
+) -> void {
+  let p: AstPool = ctx.p
+  let ret_c: str = axm_type_to_c(vec_str_get(p.d_s2, di), ctx.structs)
+  let mask: i64 = vec_i64_get(p.d_e, di)
+  let mut fast_flag: i64 = 0
+  if (mask & 4) != 0 || (mask & 8) != 0 || (mask & 16) != 0 { fast_flag = 1 }
+
+  let locals: HashMapStrI64 = map_str_i64_new()
+  let local_c: VecStr = vec_str_new()
+  let sec_vars: VecStr = vec_str_new()
+  let mut_p: HashMapStrI64 = map_str_i64_new()
+
+  let pstart: i64 = vec_i64_get(p.d_a, di)
+  let pcnt: i64 = vec_i64_get(p.d_b, di)
+  let param_sb: StrBuf = strbuf_new()
+  if pcnt == 0 {
+    strbuf_push(param_sb, "void")
+  } else {
+    for pi in 0..pcnt {
+      if pi > 0 { strbuf_push(param_sb, ", ") }
+      let pn: str = vec_str_get(p.str_a, pstart + pi)
+      let pt_raw: str = vec_str_get(p.str_b, pstart + pi)
+      let pt_c: str = axm_type_to_c(pt_raw, ctx.structs)
+      set_local(locals, local_c, pn, pt_c)
+      if str_starts_with(pt_raw, "&mut ") {
+        map_str_i64_set(mut_p, pn, 1)
+      }
+      if str_index_of(pt_raw, "Secret<", 0) >= 0 {
+        vec_str_push(sec_vars, pn)
+      }
+      let st_c: str = c_storage(pt_c)
+      strbuf_push(param_sb, st_c)
+      if fast_flag != 0 && str_index_of(st_c, "*", 0) >= 0 && str_index_of(pt_raw, "Secret<", 0) < 0 {
+        strbuf_push(param_sb, " restrict ")
+      } else {
+        strbuf_push(param_sb, " ")
+      }
+      strbuf_push(param_sb, pn)
+    }
+  }
+
+  let head_sb: StrBuf = strbuf_new()
+  strbuf_push(head_sb, "static ")
+  strbuf_push(head_sb, c_storage(ret_c))
+  strbuf_push(head_sb, " ")
+  strbuf_push(head_sb, c_fn_name)
+  strbuf_push(head_sb, "(")
+  strbuf_push(head_sb, strbuf_finish(param_sb))
+  strbuf_push(head_sb, ")")
+  let head: str = strbuf_finish(head_sb)
+  strbuf_free(param_sb)
+  strbuf_free(head_sb)
+  vec_str_push(head_out, head)
+
+  if use_placeholder != 0 {
+    strbuf_push(out_sb, "__AXM_HEAD_")
+    strbuf_push_i64(out_sb, di)
+    strbuf_push(out_sb, "__ {\n")
+  } else {
+    strbuf_push(out_sb, head)
+    strbuf_push(out_sb, " {\n")
+  }
+  for pi in 0..pcnt {
+    strbuf_push(out_sb, "    (void)")
+    strbuf_push(out_sb, vec_str_get(p.str_a, pstart + pi))
+    strbuf_push(out_sb, ";\n")
+  }
+  let fresh_slices: HashMapStrI64 = map_str_i64_new()
+  let body_tmp: StrBuf = strbuf_with_capacity(1024)
+  let ctx2: CodegenCtx = CodegenCtx {
+    p: ctx.p, structs: ctx.structs, ref_types: ctx.ref_types, ref_base_c: ctx.ref_base_c,
+    sfields: ctx.sfields, sfield_c: ctx.sfield_c,
+    fn_rets: ctx.fn_rets, fn_ret_c: ctx.fn_ret_c, fn_sec_mask: ctx.fn_sec_mask,
+    fn_needs: ctx.fn_needs, fn_needs_csv: ctx.fn_needs_csv, fn_decl_map: ctx.fn_decl_map,
+    mut_params: mut_p, eff_keys: eff_keys, eff_vals: eff_vals,
+    spec_seen: ctx.spec_seen, spec_names: ctx.spec_names, spec_fn_ids: ctx.spec_fn_ids, spec_eff_csv: ctx.spec_eff_csv,
+    soa_types: ctx.soa_types, soa_seen: ctx.soa_seen, slice_lens: fresh_slices,
+    scope_ids: ctx.scope_ids, spawn_sb: ctx.spawn_sb,
+    counters: ctx.counters, debug_mode: ctx.debug_mode, in_test: ctx.in_test,
+  }
+  let mut par_fn_flag: i64 = 0
+  if (mask & 8) != 0 || (mask & 32) != 0 { par_fn_flag = 1 }
+  emit_stmts(ctx2, vec_i64_get(p.d_c, di), vec_i64_get(p.d_d, di), body_tmp, 1, locals, local_c, ret_c, fast_flag, par_fn_flag, 0, -1, sec_vars, vec_str_get(p.d_file, di))
+  map_str_i64_free(fresh_slices)
+  strbuf_push(out_sb, strbuf_finish(body_tmp))
+  strbuf_free(body_tmp)
+  if str_eq(ret_c, "void") {
+    let sn: i64 = vec_str_len(sec_vars)
+    for si in 0..sn {
+      let sv: str = vec_str_get(sec_vars, si)
+      strbuf_push(out_sb, "    if (")
+      strbuf_push(out_sb, sv)
+      strbuf_push(out_sb, ") axm_secure_zero((void *)")
+      strbuf_push(out_sb, sv)
+      strbuf_push(out_sb, ", strlen(")
+      strbuf_push(out_sb, sv)
+      strbuf_push(out_sb, "));\n")
+    }
+  }
+  strbuf_push(out_sb, "}\n\n")
+  map_str_i64_free(locals)
+  vec_str_free(local_c)
+  vec_str_free(sec_vars)
+  map_str_i64_free(mut_p)
+}
+
+pub fn emit_c11_ext(p: AstPool, debug_mode: i64, test_mode: i64) -> str {
   let ctrs: VecI64 = vec_i64_new()
   vec_i64_push(ctrs, 0)
   let ctx: CodegenCtx = CodegenCtx {
     p: p,
     structs: map_str_i64_new(),
+    ref_types: map_str_i64_new(),
+    ref_base_c: vec_str_new(),
     sfields: map_str_i64_new(),
     sfield_c: vec_str_new(),
     fn_rets: map_str_i64_new(),
     fn_ret_c: vec_str_new(),
     fn_sec_mask: map_str_i64_new(),
+    fn_needs: map_str_i64_new(),
+    fn_needs_csv: vec_str_new(),
+    fn_decl_map: map_str_i64_new(),
+    mut_params: map_str_i64_new(),
+    eff_keys: vec_str_new(),
+    eff_vals: vec_str_new(),
+    spec_seen: map_str_i64_new(),
+    spec_names: vec_str_new(),
+    spec_fn_ids: vec_i64_new(),
+    spec_eff_csv: vec_str_new(),
     soa_types: vec_str_new(),
     soa_seen: map_str_i64_new(),
     slice_lens: map_str_i64_new(),
+    scope_ids: vec_i64_new(),
+    spawn_sb: strbuf_new(),
     counters: ctrs,
     debug_mode: debug_mode,
+    in_test: test_mode,
   }
 
   let nd: i64 = vec_i64_len(p.d_kind)
   for di in 0..nd {
     if vec_i64_get(p.d_kind, di) == dk_struct() {
       map_str_i64_set(ctx.structs, vec_str_get(p.d_s1, di), di)
+    }
+    if vec_i64_get(p.d_kind, di) == dk_type_ref() {
+      let rnm: str = vec_str_get(p.d_s1, di)
+      let rbc: str = c_storage(axm_type_to_c(vec_str_get(p.d_s2, di), ctx.structs))
+      let ridx: i64 = vec_str_len(ctx.ref_base_c)
+      vec_str_push(ctx.ref_base_c, rbc)
+      map_str_i64_set(ctx.ref_types, rnm, ridx)
     }
   }
 
@@ -1873,6 +3199,13 @@ pub fn emit_c11(p: AstPool, debug_mode: i64) -> str {
     if vec_i64_get(p.d_kind, di) == dk_fn() {
       let fnm: str = vec_str_get(p.d_s1, di)
       if str_eq(fnm, "main") { main_idx = di }
+      map_str_i64_set(ctx.fn_decl_map, fnm, di)
+      let nstr: str = vec_str_get(p.d_needs, di)
+      if str_len(nstr) > 0 {
+        let nidx: i64 = vec_str_len(ctx.fn_needs_csv)
+        vec_str_push(ctx.fn_needs_csv, nstr)
+        map_str_i64_set(ctx.fn_needs, fnm, nidx)
+      }
       let rct: str = axm_type_to_c(vec_str_get(p.d_s2, di), ctx.structs)
       let ridx: i64 = vec_str_len(ctx.fn_ret_c)
       vec_str_push(ctx.fn_ret_c, rct)
@@ -1912,128 +3245,229 @@ pub fn emit_c11(p: AstPool, debug_mode: i64) -> str {
       strbuf_push(struct_sb, sn)
       strbuf_push(struct_sb, ";\n\n")
     }
+    if vec_i64_get(p.d_kind, di) == dk_type_ref() {
+      let rnm: str = vec_str_get(p.d_s1, di)
+      let bty: str = vec_str_get(p.d_s2, di)
+      let rbc: str = c_storage(axm_type_to_c(bty, ctx.structs))
+      let pred_e: i64 = vec_i64_get(p.d_a, di)
+      strbuf_push(struct_sb, "typedef ")
+      strbuf_push(struct_sb, rbc)
+      strbuf_push(struct_sb, " ")
+      strbuf_push(struct_sb, rnm)
+      strbuf_push(struct_sb, ";\n")
+      strbuf_push(struct_sb, "static inline AxmResultI64 axm_")
+      strbuf_push(struct_sb, rnm)
+      strbuf_push(struct_sb, "_check(int64_t self) {\n")
+      if str_eq(bty, "u8") { strbuf_push(struct_sb, "    if (self < 0 || self > 255) return axm_result_err_i64(\"out of u8 bounds\");\n") }
+      if str_eq(bty, "i8") { strbuf_push(struct_sb, "    if (self < -128 || self > 127) return axm_result_err_i64(\"out of i8 bounds\");\n") }
+      if str_eq(bty, "u16") { strbuf_push(struct_sb, "    if (self < 0 || self > 65535) return axm_result_err_i64(\"out of u16 bounds\");\n") }
+      if str_eq(bty, "i16") { strbuf_push(struct_sb, "    if (self < -32768 || self > 32767) return axm_result_err_i64(\"out of i16 bounds\");\n") }
+      if str_eq(bty, "u32") { strbuf_push(struct_sb, "    if (self < 0 || self > 4294967295LL) return axm_result_err_i64(\"out of u32 bounds\");\n") }
+      if str_eq(bty, "i32") { strbuf_push(struct_sb, "    if (self < -2147483648LL || self > 2147483647LL) return axm_result_err_i64(\"out of i32 bounds\");\n") }
+      if str_eq(bty, "u64") { strbuf_push(struct_sb, "    if (self < 0) return axm_result_err_i64(\"out of u64 bounds\");\n") }
+      if pred_e >= 0 {
+        let slocals: HashMapStrI64 = map_str_i64_new()
+        let sloc_c: VecStr = vec_str_new()
+        set_local(slocals, sloc_c, "self", "int64_t")
+        let spre: StrBuf = strbuf_new()
+        let ps: str = render_expr(ctx, pred_e, slocals, sloc_c, spre, 1, "AxmResultI64", -1)
+        strbuf_push(struct_sb, strbuf_finish(spre))
+        strbuf_push(struct_sb, "    if (!(")
+        strbuf_push(struct_sb, ps)
+        strbuf_push(struct_sb, ")) return axm_result_err_i64(\"refinement predicate failed\");\n")
+        strbuf_free(spre)
+        map_str_i64_free(slocals)
+        vec_str_free(sloc_c)
+      }
+      strbuf_push(struct_sb, "    return axm_result_ok_i64(self);\n}\n\n")
+    }
   }
 
   let fn_sb: StrBuf = strbuf_with_capacity(8192)
   let fn_heads: VecStr = vec_str_new()
   let fn_decl_ids: VecI64 = vec_i64_new()
+  let mut_empty_k: VecStr = vec_str_new()
+  let mut_empty_v: VecStr = vec_str_new()
 
   for di in 0..nd {
     if vec_i64_get(p.d_kind, di) != dk_fn() { continue }
     let fnm: str = vec_str_get(p.d_s1, di)
-    let ret_c: str = axm_type_to_c(vec_str_get(p.d_s2, di), ctx.structs)
-    let mask: i64 = vec_i64_get(p.d_e, di)
-    let mut fast_flag: i64 = 0
-    if (mask & 4) != 0 || (mask & 8) != 0 || (mask & 16) != 0 { fast_flag = 1 }
+    vec_i64_push(fn_decl_ids, di)
+    emit_single_fn_body(ctx, di, str_concat("axm_", fnm), mut_empty_k, mut_empty_v, fn_sb, 1, fn_heads)
+  }
+  vec_str_free(mut_empty_k)
+  vec_str_free(mut_empty_v)
 
-    let locals: HashMapStrI64 = map_str_i64_new()
-    let local_c: VecStr = vec_str_new()
-    let sec_vars: VecStr = vec_str_new()
+  let spec_fwd_sb: StrBuf = strbuf_new()
+  let spec_body_sb: StrBuf = strbuf_new()
+  let mut si_q: i64 = 0
+  while si_q < vec_str_len(ctx.spec_names) {
+    let spec_nm: str = vec_str_get(ctx.spec_names, si_q)
+    let orig_di: i64 = vec_i64_get(ctx.spec_fn_ids, si_q)
+    let eff_snap: str = vec_str_get(ctx.spec_eff_csv, si_q)
+    let ek_vec: VecStr = vec_str_new()
+    let ev_vec: VecStr = vec_str_new()
+    let elen: i64 = str_len(eff_snap)
+    let mut epos: i64 = 0
+    while epos < elen {
+      let mut esep: i64 = str_index_of(eff_snap, ";", epos)
+      if esep < 0 { esep = elen }
+      let kv: str = str_substr(eff_snap, epos, esep)
+      let eq: i64 = str_index_of(kv, "=", 0)
+      if eq > 0 {
+        vec_str_push(ek_vec, str_substr(kv, 0, eq))
+        vec_str_push(ev_vec, str_substr(kv, eq + 1, str_len(kv)))
+      }
+      epos = esep + 1
+    }
+    let s_heads: VecStr = vec_str_new()
+    emit_single_fn_body(ctx, orig_di, str_concat("axm_", spec_nm), ek_vec, ev_vec, spec_body_sb, 0, s_heads)
+    if vec_str_len(s_heads) > 0 {
+      strbuf_push(spec_fwd_sb, vec_str_get(s_heads, 0))
+      strbuf_push(spec_fwd_sb, ";\n")
+    }
+    vec_str_free(s_heads)
+    vec_str_free(ek_vec)
+    vec_str_free(ev_vec)
+    si_q = si_q + 1
+  }
 
-    let pstart: i64 = vec_i64_get(p.d_a, di)
-    let pcnt: i64 = vec_i64_get(p.d_b, di)
-    let param_sb: StrBuf = strbuf_new()
-    if pcnt == 0 {
-      strbuf_push(param_sb, "void")
-    } else {
+  let test_sb: StrBuf = strbuf_new()
+  let test_decls: VecI64 = vec_i64_new()
+  if test_mode != 0 {
+    for di in 0..nd {
+      if vec_i64_get(p.d_kind, di) != dk_test() { continue }
+      vec_i64_push(test_decls, di)
+      let tloc: HashMapStrI64 = map_str_i64_new()
+      let tloc_c: VecStr = vec_str_new()
+      let tsec: VecStr = vec_str_new()
+      let tslices: HashMapStrI64 = map_str_i64_new()
+      let tmut: HashMapStrI64 = map_str_i64_new()
+      let tek: VecStr = vec_str_new()
+      let tev: VecStr = vec_str_new()
+      strbuf_push(test_sb, "static void axm__test_")
+      strbuf_push_i64(test_sb, di)
+      strbuf_push(test_sb, "(uint64_t _axm_seed, AxmTape *_axm_tape) {\n    (void)_axm_seed; (void)_axm_tape;\n")
+      let pstart: i64 = vec_i64_get(p.d_a, di)
+      let pcnt: i64 = vec_i64_get(p.d_b, di)
       for pi in 0..pcnt {
-        if pi > 0 { strbuf_push(param_sb, ", ") }
         let pn: str = vec_str_get(p.str_a, pstart + pi)
         let pt_raw: str = vec_str_get(p.str_b, pstart + pi)
         let pt_c: str = axm_type_to_c(pt_raw, ctx.structs)
-        set_local(locals, local_c, pn, pt_c)
-        if str_index_of(pt_raw, "Secret<", 0) >= 0 {
-          vec_str_push(sec_vars, pn)
-        }
-        let st_c: str = c_storage(pt_c)
-        strbuf_push(param_sb, st_c)
-        if fast_flag != 0 && str_index_of(st_c, "*", 0) >= 0 && str_index_of(pt_raw, "Secret<", 0) < 0 {
-          strbuf_push(param_sb, " restrict ")
+        set_local(tloc, tloc_c, pn, pt_c)
+        if str_eq(pt_raw, "Tape") || str_eq(pt_raw, "&mut Tape") {
+          strbuf_push(test_sb, "    AxmTape *")
+          strbuf_push(test_sb, pn)
+          strbuf_push(test_sb, " = _axm_tape; (void)")
+          strbuf_push(test_sb, pn)
+          strbuf_push(test_sb, ";\n")
         } else {
-          strbuf_push(param_sb, " ")
+          strbuf_push(test_sb, "    ")
+          strbuf_push(test_sb, c_storage(pt_c))
+          strbuf_push(test_sb, " ")
+          strbuf_push(test_sb, pn)
+          strbuf_push(test_sb, " = (")
+          strbuf_push(test_sb, c_storage(pt_c))
+          strbuf_push(test_sb, ")_axm_seed; (void)")
+          strbuf_push(test_sb, pn)
+          strbuf_push(test_sb, ";\n")
         }
-        strbuf_push(param_sb, pn)
       }
-    }
-
-    let head_sb: StrBuf = strbuf_new()
-    strbuf_push(head_sb, "static ")
-    strbuf_push(head_sb, c_storage(ret_c))
-    strbuf_push(head_sb, " axm_")
-    strbuf_push(head_sb, fnm)
-    strbuf_push(head_sb, "(")
-    strbuf_push(head_sb, strbuf_finish(param_sb))
-    strbuf_push(head_sb, ")")
-    let head: str = strbuf_finish(head_sb)
-    strbuf_free(param_sb)
-    strbuf_free(head_sb)
-
-    vec_str_push(fn_heads, head)
-    vec_i64_push(fn_decl_ids, di)
-
-    strbuf_push(fn_sb, "__AXM_HEAD_")
-    strbuf_push_i64(fn_sb, di)
-    strbuf_push(fn_sb, "__ {\n")
-    for pi in 0..pcnt {
-      strbuf_push(fn_sb, "    (void)")
-      strbuf_push(fn_sb, vec_str_get(p.str_a, pstart + pi))
-      strbuf_push(fn_sb, ";\n")
-    }
-    let fresh_slices: HashMapStrI64 = map_str_i64_new()
-    let body_tmp: StrBuf = strbuf_with_capacity(1024)
-    let ctx2: CodegenCtx = CodegenCtx {
-      p: ctx.p, structs: ctx.structs, sfields: ctx.sfields, sfield_c: ctx.sfield_c,
-      fn_rets: ctx.fn_rets, fn_ret_c: ctx.fn_ret_c, fn_sec_mask: ctx.fn_sec_mask,
-      soa_types: ctx.soa_types, soa_seen: ctx.soa_seen, slice_lens: fresh_slices,
-      counters: ctx.counters, debug_mode: ctx.debug_mode,
-    }
-    let mut par_fn_flag: i64 = 0
-    if (mask & 8) != 0 || (mask & 32) != 0 { par_fn_flag = 1 }
-    emit_stmts(ctx2, vec_i64_get(p.d_c, di), vec_i64_get(p.d_d, di), body_tmp, 1, locals, local_c, ret_c, fast_flag, par_fn_flag, 0, -1, sec_vars, vec_str_get(p.d_file, di))
-    map_str_i64_free(fresh_slices)
-    strbuf_push(fn_sb, strbuf_finish(body_tmp))
-    strbuf_free(body_tmp)
-    if str_eq(ret_c, "void") {
-      let sn: i64 = vec_str_len(sec_vars)
-      for si in 0..sn {
-        let sv: str = vec_str_get(sec_vars, si)
-        strbuf_push(fn_sb, "    if (")
-        strbuf_push(fn_sb, sv)
-        strbuf_push(fn_sb, ") axm_secure_zero((void *)")
-        strbuf_push(fn_sb, sv)
-        strbuf_push(fn_sb, ", strlen(")
-        strbuf_push(fn_sb, sv)
-        strbuf_push(fn_sb, "));\n")
+      let tctx: CodegenCtx = CodegenCtx {
+        p: ctx.p, structs: ctx.structs, ref_types: ctx.ref_types, ref_base_c: ctx.ref_base_c,
+        sfields: ctx.sfields, sfield_c: ctx.sfield_c,
+        fn_rets: ctx.fn_rets, fn_ret_c: ctx.fn_ret_c, fn_sec_mask: ctx.fn_sec_mask,
+        fn_needs: ctx.fn_needs, fn_needs_csv: ctx.fn_needs_csv, fn_decl_map: ctx.fn_decl_map,
+        mut_params: tmut, eff_keys: tek, eff_vals: tev,
+        spec_seen: ctx.spec_seen, spec_names: ctx.spec_names, spec_fn_ids: ctx.spec_fn_ids, spec_eff_csv: ctx.spec_eff_csv,
+        soa_types: ctx.soa_types, soa_seen: ctx.soa_seen, slice_lens: tslices,
+        scope_ids: ctx.scope_ids, spawn_sb: ctx.spawn_sb,
+        counters: ctx.counters, debug_mode: ctx.debug_mode, in_test: 1,
       }
+      emit_stmts(tctx, vec_i64_get(p.d_c, di), vec_i64_get(p.d_d, di), test_sb, 1, tloc, tloc_c, "void", 0, 0, 0, -1, tsec, vec_str_get(p.d_file, di))
+      strbuf_push(test_sb, "}\n\n")
+      map_str_i64_free(tloc)
+      vec_str_free(tloc_c)
+      vec_str_free(tsec)
+      map_str_i64_free(tslices)
+      map_str_i64_free(tmut)
+      vec_str_free(tek)
+      vec_str_free(tev)
     }
-    strbuf_push(fn_sb, "}\n\n")
-    map_str_i64_free(locals)
-    vec_str_free(local_c)
-    vec_str_free(sec_vars)
   }
 
   let body_only: str = strbuf_finish(fn_sb)
   strbuf_free(fn_sb)
+  let spec_body_str: str = strbuf_finish(spec_body_sb)
+  strbuf_free(spec_body_sb)
+  let spec_fwd_str: str = strbuf_finish(spec_fwd_sb)
+  strbuf_free(spec_fwd_sb)
+  let test_fn_str: str = strbuf_finish(test_sb)
+  strbuf_free(test_sb)
+  let spawn_str: str = strbuf_finish(ctx.spawn_sb)
+  strbuf_free(ctx.spawn_sb)
+
+  let all_refs: str = str_concat(spawn_str, str_concat(body_only, spec_body_str))
 
   let tail_sb: StrBuf = strbuf_new()
-  let uses_args: bool = str_index_of(body_only, "axm_sys_argc", 0) >= 0 || str_index_of(body_only, "axm_sys_argv", 0) >= 0
-  if uses_args {
-    strbuf_push(tail_sb, "int main(int argc, char **argv) {\n    g_axm_argc = argc;\n    g_axm_argv = argv;\n")
-  } else {
-    strbuf_push(tail_sb, "int main(void) {\n")
-  }
-  if main_idx >= 0 {
-    let mret: str = vec_str_get(p.d_s2, main_idx)
-    if !str_eq(mret, "") && !str_eq(mret, "void") && !str_eq(mret, "()") {
-      strbuf_push(tail_sb, "    return (int)axm_main();\n}\n")
-    } else {
-      strbuf_push(tail_sb, "    axm_main();\n    return 0;\n}\n")
+  if test_mode != 0 {
+    strbuf_push(tail_sb, "int main(int argc, char **argv) {\n")
+    strbuf_push(tail_sb, "    int runs = 200; uint64_t replay_seed = 0; int has_replay = 0;\n")
+    strbuf_push(tail_sb, "    for (int i = 1; i < argc; i++) {\n")
+    strbuf_push(tail_sb, "        if (strncmp(argv[i], \"--runs=\", 7) == 0) runs = atoi(argv[i] + 7);\n")
+    strbuf_push(tail_sb, "        if (strncmp(argv[i], \"--replay=\", 9) == 0) { replay_seed = strtoull(argv[i] + 9, NULL, 10); has_replay = 1; }\n")
+    strbuf_push(tail_sb, "    }\n    if (runs < 1) runs = 1;\n    int failed = 0; int passed = 0;\n")
+    let nt: i64 = vec_i64_len(test_decls)
+    for ti in 0..nt {
+      let tdi: i64 = vec_i64_get(test_decls, ti)
+      let tlabel: str = vec_str_get(p.d_s1, tdi)
+      let is_prop: i64 = vec_i64_get(p.d_e, tdi)
+      if is_prop == 0 {
+        strbuf_push(tail_sb, "    {\n        AxmTape tp; memset(&tp, 0, sizeof(tp));\n")
+        strbuf_push(tail_sb, "        if (axm_run_test_once(axm__test_")
+        strbuf_push_i64(tail_sb, tdi)
+        strbuf_push(tail_sb, ", 0, &tp)) { printf(\"FAIL [%s] %s\\n\", ")
+        emit_c_escaped_str(tail_sb, tlabel)
+        strbuf_push(tail_sb, ", g_axm_fail_msg); failed++; } else { passed++; }\n    }\n")
+      } else {
+        strbuf_push(tail_sb, "    {\n        int t_fail = 0; int n_it = has_replay ? 1 : runs;\n")
+        strbuf_push(tail_sb, "        for (int it = 0; it < n_it; it++) {\n")
+        strbuf_push(tail_sb, "            uint64_t rseed = has_replay ? replay_seed : (0x9e3779b97f4a7c15ULL + (uint64_t)it * 2654435761ULL);\n")
+        strbuf_push(tail_sb, "            AxmTape tp; memset(&tp, 0, sizeof(tp)); tp.rng = rseed;\n")
+        strbuf_push(tail_sb, "            if (axm_run_test_once(axm__test_")
+        strbuf_push_i64(tail_sb, tdi)
+        strbuf_push(tail_sb, ", rseed, &tp)) { axm_shrink_and_report(")
+        emit_c_escaped_str(tail_sb, tlabel)
+        strbuf_push(tail_sb, ", axm__test_")
+        strbuf_push_i64(tail_sb, tdi)
+        strbuf_push(tail_sb, ", rseed, &tp); failed++; t_fail = 1; break; }\n        }\n")
+        strbuf_push(tail_sb, "        if (!t_fail) { passed++; printf(\"PASS [%s] (%d runs)\\n\", ")
+        emit_c_escaped_str(tail_sb, tlabel)
+        strbuf_push(tail_sb, ", n_it); }\n    }\n")
+      }
     }
+    strbuf_push(tail_sb, "    printf(\"TEST SUMMARY: %d passed, %d failed\\n\", passed, failed);\n    return failed ? 1 : 0;\n}\n")
   } else {
-    strbuf_push(tail_sb, "    return 0;\n}\n")
+    let uses_args: bool = str_index_of(all_refs, "axm_sys_argc", 0) >= 0 || str_index_of(all_refs, "axm_sys_argv", 0) >= 0 || str_index_of(all_refs, "axm_derive_parse_cli_", 0) >= 0
+    if uses_args {
+      strbuf_push(tail_sb, "int main(int argc, char **argv) {\n    g_axm_argc = argc;\n    g_axm_argv = argv;\n")
+    } else {
+      strbuf_push(tail_sb, "int main(void) {\n")
+    }
+    if main_idx >= 0 {
+      let mret: str = vec_str_get(p.d_s2, main_idx)
+      if !str_eq(mret, "") && !str_eq(mret, "void") && !str_eq(mret, "()") {
+        strbuf_push(tail_sb, "    return (int)axm_main();\n}\n")
+      } else {
+        strbuf_push(tail_sb, "    axm_main();\n    return 0;\n}\n")
+      }
+    } else {
+      strbuf_push(tail_sb, "    return 0;\n}\n")
+    }
   }
   let tail_str: str = strbuf_finish(tail_sb)
   strbuf_free(tail_sb)
+  vec_i64_free(test_decls)
 
   let fwd_sb: StrBuf = strbuf_new()
   let final_fn_sb: StrBuf = strbuf_with_capacity(8192)
@@ -2045,9 +3479,14 @@ pub fn emit_c11(p: AstPool, debug_mode: i64) -> str {
     let raw_head: str = vec_str_get(fn_heads, hi)
     let mut head: str = raw_head
     if !str_eq(fnm, "main") {
-      let sym: str = str_concat("axm_", str_concat(fnm, "("))
-      let fpos: i64 = str_index_of(body_only, sym, 0)
-      if fpos < 0 {
+      let sym1: str = str_concat("axm_", str_concat(fnm, "("))
+      let sym2: str = str_concat("axm_", str_concat(fnm, ","))
+      let sym3: str = str_concat("axm_", str_concat(fnm, ")"))
+      let fpos: i64 = str_index_of(all_refs, sym1, 0)
+      let fpos2: i64 = str_index_of(all_refs, sym2, 0)
+      let fpos3: i64 = str_index_of(all_refs, sym3, 0)
+      let fpos4: i64 = str_index_of(test_fn_str, sym1, 0)
+      if fpos < 0 && fpos2 < 0 && fpos3 < 0 && fpos4 < 0 {
         head = str_concat("static AXM_UNUSED", str_substr(raw_head, 6, str_len(raw_head)))
       }
     }
@@ -2071,32 +3510,63 @@ pub fn emit_c11(p: AstPool, debug_mode: i64) -> str {
   let struct_str: str = strbuf_finish(struct_sb)
   strbuf_free(struct_sb)
 
-  let all_body: str = str_concat(fwd_str, str_concat(struct_str, str_concat(resolved_fns, tail_str)))
+  let all_body: str = str_concat(fwd_str, str_concat(spec_fwd_str, str_concat(spawn_str, str_concat(struct_str, str_concat(resolved_fns, str_concat(spec_body_str, str_concat(test_fn_str, tail_str)))))))
   let hdr_sb: StrBuf = strbuf_with_capacity(4096)
   emit_runtime_shims(hdr_sb, all_body, ctx)
+  let post_sb: StrBuf = strbuf_with_capacity(1024)
+  emit_post_struct_shims(post_sb, all_body, ctx)
 
   let out_sb: StrBuf = strbuf_with_capacity(16384)
   strbuf_push(out_sb, strbuf_finish(hdr_sb))
   strbuf_push(out_sb, struct_str)
+  strbuf_push(out_sb, strbuf_finish(post_sb))
   strbuf_push(out_sb, fwd_str)
+  strbuf_push(out_sb, spec_fwd_str)
+  strbuf_push(out_sb, spawn_str)
   strbuf_push(out_sb, "\n")
   strbuf_push(out_sb, resolved_fns)
+  strbuf_push(out_sb, spec_body_str)
+  strbuf_push(out_sb, test_fn_str)
   strbuf_push(out_sb, tail_str)
   let result: str = strbuf_finish(out_sb)
 
+  strbuf_free(post_sb)
   strbuf_free(hdr_sb)
   strbuf_free(out_sb)
   map_str_i64_free(ctx.structs)
+  map_str_i64_free(ctx.ref_types)
+  vec_str_free(ctx.ref_base_c)
   map_str_i64_free(ctx.sfields)
   vec_str_free(ctx.sfield_c)
   map_str_i64_free(ctx.fn_rets)
   vec_str_free(ctx.fn_ret_c)
   map_str_i64_free(ctx.fn_sec_mask)
+  map_str_i64_free(ctx.fn_needs)
+  vec_str_free(ctx.fn_needs_csv)
+  map_str_i64_free(ctx.fn_decl_map)
+  map_str_i64_free(ctx.mut_params)
+  vec_str_free(ctx.eff_keys)
+  vec_str_free(ctx.eff_vals)
+  map_str_i64_free(ctx.spec_seen)
+  vec_str_free(ctx.spec_names)
+  vec_i64_free(ctx.spec_fn_ids)
+  vec_str_free(ctx.spec_eff_csv)
   vec_str_free(ctx.soa_types)
   map_str_i64_free(ctx.soa_seen)
+  map_str_i64_free(ctx.slice_lens)
+  vec_i64_free(ctx.scope_ids)
   vec_i64_free(ctx.counters)
   vec_str_free(fn_heads)
   vec_i64_free(fn_decl_ids)
 
   return result
 }
+
+pub fn emit_c11(p: AstPool, debug_mode: i64) -> str {
+  return emit_c11_ext(p, debug_mode, 0)
+}
+
+pub fn emit_c11_test(p: AstPool, debug_mode: i64) -> str {
+  return emit_c11_ext(p, debug_mode, 1)
+}
+

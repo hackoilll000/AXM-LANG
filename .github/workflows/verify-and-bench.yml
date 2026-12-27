@@ -1,0 +1,93 @@
+name: Independent Proof & Fair Benchmarks
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify-and-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install native compiler toolchains (gcc, g++, clang, rustc, go, python3, objdump)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc g++ clang libomp-dev binutils \
+            golang-go python3 curl ca-certificates
+          if ! command -v rustc >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Print exact host & toolchain versions
+        run: |
+          uname -a
+          nproc
+          gcc --version | head -n 1
+          g++ --version | head -n 1
+          clang --version | head -n 1
+          rustc --version
+          go version
+          python3 --version
+
+      - name: Install Node dependencies & run Stage-0 checks
+        run: |
+          npm ci
+          npm run lint
+          npm run axm -- test
+
+      - name: 3-Stage Self-Hosting Bootstrap (Stage-2 == Stage-3 SHA-256 + ldd)
+        run: |
+          mkdir -p logs
+          bash scripts/bootstrap.sh 2>&1 | tee logs/bootstrap.log
+          echo "--- ldd build/axmc_stage2 ---" | tee -a logs/bootstrap.log
+          ldd build/axmc_stage2 | tee -a logs/bootstrap.log
+
+      - name: Automated Security & Cryptography Proof (-O3 objdump + RFC 8439 + AXM-SEC-201)
+        run: |
+          mkdir -p logs
+          bash scripts/verify_security.sh 2>&1 | tee logs/security.log
+
+      - name: Self-Hosted v10.0A & v10.0B Compiler Suite (Ownership, Derive, TSAN Concurrency, WASM, Incremental)
+        run: |
+          set -e
+          mkdir -p logs
+          ./build/axmc_stage2 run tests/v10a/pass_ownership.axm | tee logs/v10.log
+          ./build/axmc_stage2 run tests/v10a/pass_refinement.axm | tee -a logs/v10.log
+          ./build/axmc_stage2 run tests/v10a/pass_effects.axm | tee -a logs/v10.log
+          ./build/axmc_stage2 run tests/v10a/airlock_fixed.axm | tee -a logs/v10.log
+          ./build/axmc_stage2 build tests/v10b/pass_derive.axm --release --out=/tmp/v10b_derive
+          /tmp/v10b_derive --port=9090 --workers 12 | tee -a logs/v10.log
+          ./build/axmc_stage2 test tests/v10b/pass_derive.axm | tee -a logs/v10.log
+          ./build/axmc_stage2 build tests/v10b/pass_concurrency.axm --emit-c=/tmp/v10b_conc.c --out=/tmp/v10b_conc
+          gcc -std=c11 -O1 -g -Wall -Wextra -pthread -fsanitize=thread /tmp/v10b_conc.c -o /tmp/v10b_conc_tsan
+          /tmp/v10b_conc_tsan | tee -a logs/v10.log
+          ./build/axmc_stage2 build tests/v10b/wasm_kernel.axm --target=wasm --out=/tmp/kernel.wasm
+          node -e "const fs=require('fs'); WebAssembly.instantiate(fs.readFileSync('/tmp/kernel.wasm')).then(({instance})=>{ const {fib,sum_sq,dot_step}=instance.exports; if(fib(20n)!==6765n||sum_sq(10n)!==385n||dot_step(2.5,4.0,1.5)!==11.5) process.exit(1); console.log('wasm ok', fs.statSync('/tmp/kernel.wasm').size, 'bytes'); });" | tee -a logs/v10.log
+          rm -f /tmp/v10b_derive /tmp/v10b_conc.c /tmp/v10b_conc /tmp/v10b_conc_tsan /tmp/kernel.wasm
+
+      - name: Run Strict Two-Track Fair Benchmark Suite (5 warmup + 20 timed runs)
+        run: |
+          mkdir -p logs benchmarks/results
+          npx tsx benchmarks/fair_bench.ts 2>&1 | tee logs/fair_bench.log
+
+      - name: Upload benchmark JSON, CSV & verification logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: axm-v91-proof-and-benchmarks
+          path: |
+            benchmarks/results/latest.json
+            benchmarks/results/latest.csv
+            logs/bootstrap.log
+            logs/security.log
+            logs/fair_bench.log
+          retention-days: 90

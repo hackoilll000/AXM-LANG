@@ -1,4 +1,4 @@
-/// AXM-LANG v9.0 Self-Hosted Native Compiler CLI (`axmc`)
+/// AXM-LANG v10.0B Self-Hosted Native Compiler CLI (`axmc`)
 /// Zero Node.js / zero V8 / pure C11+libc standalone binary compiled from AXM source.
 
 import "ast"
@@ -7,14 +7,16 @@ import "parser"
 import "sema"
 import "opt"
 import "codegen_c11"
+import "codegen_wasm"
 
 fn print_usage() -> void {
-  io.print("axmc 9.0.0 — Self-Hosted AXM-LANG Native Compiler (AYUSH MONDAL / Apache-2.0)")
+  io.print("axmc 10.0.0 — Self-Hosted AXM-LANG Native Compiler (AYUSH MONDAL / Apache-2.0)")
   io.print("Usage:")
   io.print("  axmc version")
-  io.print("  axmc check <file.axm> [--toml=<path>] [--format=json]")
-  io.print("  axmc build <file.axm> [--release] [--debug] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>]")
+  io.print("  axmc check <file.axm> [--incremental] [--toml=<path>] [--format=json]")
+  io.print("  axmc build <file.axm> [--target=native|wasm] [--release] [--debug] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>]")
   io.print("  axmc run <file.axm> [--release] [--debug] [--toml=<path>]")
+  io.print("  axmc test <file.axm> [--changed] [--prop] [--runs=<N>] [--replay=<seed>] [--toml=<path>]")
 }
 
 fn stem_no_ext(p: str) -> str {
@@ -23,6 +25,630 @@ fn stem_no_ext(p: str) -> str {
     return str_substr(p, 0, n - 4)
   }
   return str_concat(p, ".out")
+}
+
+fn hash_new() -> VecI64 {
+  let h: VecI64 = vec_i64_new()
+  vec_i64_push(h, 14695981039346)
+  vec_i64_push(h, 216613626199)
+  return h
+}
+
+fn hash_mix_i64(h: VecI64, v: i64) -> void {
+  let mut x: i64 = v
+  if x < 0 { x = 0 - x + 1000003 }
+  let h0: i64 = ((vec_i64_get(h, 0) * 131 + (x & 65535) + 1) & 281474976710655)
+  let h1: i64 = ((vec_i64_get(h, 1) * 13131 + ((x >> 16) & 65535) + 7) & 281474976710655)
+  let h0b: i64 = ((h0 * 131 + ((x >> 32) & 65535) + 3) & 281474976710655)
+  vec_i64_set(h, 0, h0b)
+  vec_i64_set(h, 1, h1)
+}
+
+fn hash_mix_str(h: VecI64, s: str) -> void {
+  let n: i64 = str_len(s)
+  hash_mix_i64(h, n + 17)
+  let mut h0: i64 = vec_i64_get(h, 0)
+  let mut h1: i64 = vec_i64_get(h, 1)
+  for i in 0..n {
+    let ch: i64 = str_char_at(s, i) & 255
+    h0 = (h0 * 131 + ch + 1) & 281474976710655
+    h1 = (h1 * 13131 + ch + 7) & 281474976710655
+  }
+  vec_i64_set(h, 0, h0)
+  vec_i64_set(h, 1, h1)
+}
+
+fn hash_finish(h: VecI64) -> str {
+  let s0: str = i64_to_str(vec_i64_get(h, 0))
+  let s1: str = i64_to_str(vec_i64_get(h, 1))
+  vec_i64_free(h)
+  return str_concat(s0, str_concat("_", s1))
+}
+
+fn hash_expr_rec(p: AstPool, eid: i64, h: VecI64, callees: VecStr, seen_c: HashMapStrI64) -> void {
+  if eid < 0 {
+    hash_mix_i64(h, 999)
+    return
+  }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  let a: i64 = vec_i64_get(p.e_a, eid)
+  let b: i64 = vec_i64_get(p.e_b, eid)
+  let c: i64 = vec_i64_get(p.e_c, eid)
+  let s1: str = vec_str_get(p.e_s1, eid)
+  hash_mix_i64(h, k)
+  hash_mix_str(h, s1)
+
+  if k == ek_int() || k == ek_float() || k == ek_ident() || k == ek_str() || k == ek_none() {
+    hash_mix_i64(h, a)
+    return
+  }
+  if k == ek_bool() {
+    hash_mix_i64(h, a)
+    return
+  }
+  if k == ek_unary() || k == ek_try() || k == ek_cast() || k == ek_call_arg_mut() || k == ek_call_arg_move() {
+    hash_expr_rec(p, a, h, callees, seen_c)
+    return
+  }
+  if k == ek_binary() || k == ek_index() {
+    hash_expr_rec(p, a, h, callees, seen_c)
+    hash_expr_rec(p, b, h, callees, seen_c)
+    return
+  }
+  if k == ek_member() {
+    hash_expr_rec(p, a, h, callees, seen_c)
+    return
+  }
+  if k == ek_array() {
+    hash_mix_i64(h, c)
+    for i in 0..c {
+      hash_expr_rec(p, vec_i64_get(p.list_idx, b + i), h, callees, seen_c)
+    }
+    return
+  }
+  if k == ek_struct_lit() {
+    hash_mix_i64(h, c)
+    for i in 0..c {
+      hash_mix_str(h, vec_str_get(p.str_a, a + i))
+      hash_expr_rec(p, vec_i64_get(p.list_idx, b + i), h, callees, seen_c)
+    }
+    return
+  }
+  if k == ek_call() {
+    if vec_i64_get(p.e_kind, a) == ek_ident() {
+      let cnm: str = vec_str_get(p.e_s1, a)
+      if !map_str_i64_has(seen_c, cnm) {
+        map_str_i64_set(seen_c, cnm, 1)
+        vec_str_push(callees, cnm)
+      }
+    }
+    hash_expr_rec(p, a, h, callees, seen_c)
+    hash_mix_i64(h, c)
+    for i in 0..c {
+      hash_expr_rec(p, vec_i64_get(p.list_idx, b + i), h, callees, seen_c)
+    }
+    return
+  }
+  if k == ek_spawn() {
+    if !map_str_i64_has(seen_c, s1) {
+      map_str_i64_set(seen_c, s1, 1)
+      vec_str_push(callees, s1)
+    }
+    hash_mix_i64(h, c)
+    for i in 0..c {
+      hash_expr_rec(p, vec_i64_get(p.list_idx, b + i), h, callees, seen_c)
+    }
+    return
+  }
+  if k == ek_race() || k == ek_timeout() {
+    hash_expr_rec(p, a, h, callees, seen_c)
+    hash_expr_rec(p, b, h, callees, seen_c)
+    return
+  }
+}
+
+fn hash_stmt_one(p: AstPool, sid: i64, h: VecI64, callees: VecStr, seen_c: HashMapStrI64) -> void {
+  if sid < 0 { return }
+  let k: i64 = vec_i64_get(p.s_kind, sid)
+  let a: i64 = vec_i64_get(p.s_a, sid)
+  let b: i64 = vec_i64_get(p.s_b, sid)
+  let c: i64 = vec_i64_get(p.s_c, sid)
+  let d: i64 = vec_i64_get(p.s_d, sid)
+  let e: i64 = vec_i64_get(p.s_e, sid)
+  let f: i64 = vec_i64_get(p.s_f, sid)
+  hash_mix_i64(h, k)
+  hash_mix_str(h, vec_str_get(p.s_s1, sid))
+  hash_mix_str(h, vec_str_get(p.s_s2, sid))
+
+  if k == sk_let() {
+    hash_mix_i64(h, a)
+    hash_expr_rec(p, b, h, callees, seen_c)
+    return
+  }
+  if k == sk_assign() {
+    hash_expr_rec(p, a, h, callees, seen_c)
+    hash_expr_rec(p, b, h, callees, seen_c)
+    return
+  }
+  if k == sk_return() || k == sk_expr() || k == sk_require() || k == sk_ensure() {
+    hash_expr_rec(p, a, h, callees, seen_c)
+    return
+  }
+  if k == sk_defer() {
+    hash_stmt_one(p, a, h, callees, seen_c)
+    return
+  }
+  if k == sk_if() {
+    hash_expr_rec(p, a, h, callees, seen_c)
+    hash_stmts_rec(p, b, c, h, callees, seen_c)
+    hash_stmts_rec(p, d, e, h, callees, seen_c)
+    return
+  }
+  if k == sk_while() {
+    hash_expr_rec(p, a, h, callees, seen_c)
+    hash_stmts_rec(p, b, c, h, callees, seen_c)
+    return
+  }
+  if k == sk_region() || k == sk_comptime() || k == sk_scope() {
+    hash_stmts_rec(p, b, c, h, callees, seen_c)
+    return
+  }
+  if k == sk_for() {
+    hash_mix_i64(h, c)
+    hash_mix_i64(h, f)
+    hash_expr_rec(p, a, h, callees, seen_c)
+    hash_expr_rec(p, b, h, callees, seen_c)
+    hash_stmts_rec(p, d, e, h, callees, seen_c)
+    return
+  }
+  if k == sk_provide() {
+    hash_mix_i64(h, b)
+    for pi in 0..b {
+      hash_mix_str(h, vec_str_get(p.str_a, a + pi))
+      hash_mix_str(h, vec_str_get(p.str_b, a + pi))
+      hash_expr_rec(p, vec_i64_get(p.list_idx, e + pi), h, callees, seen_c)
+    }
+    hash_stmts_rec(p, c, d, h, callees, seen_c)
+    return
+  }
+}
+
+fn hash_stmts_rec(p: AstPool, start: i64, cnt: i64, h: VecI64, callees: VecStr, seen_c: HashMapStrI64) -> void {
+  hash_mix_i64(h, cnt + 31)
+  for i in 0..cnt {
+    hash_stmt_one(p, vec_i64_get(p.list_idx, start + i), h, callees, seen_c)
+  }
+}
+
+fn compute_globals_hash(p: AstPool, input_file: str, toml_path: str) -> str {
+  let h: VecI64 = hash_new()
+  hash_mix_i64(h, vec_i64_get(p.sec_flags, 0))
+  hash_mix_i64(h, vec_i64_get(p.sec_flags, 1))
+  let mut tp: str = toml_path
+  if str_eq(tp, "") {
+    let sib: str = sys_path_join(sys_path_dir(input_file), "axm.toml")
+    if fs_exists(sib) { tp = sib }
+    else { if fs_exists("axm.toml") { tp = "axm.toml" } }
+  }
+  if !str_eq(tp, "") && fs_exists(tp) {
+    hash_mix_str(h, fs_read_file(tp))
+  }
+  let dummy_c: VecStr = vec_str_new()
+  let dummy_s: HashMapStrI64 = map_str_i64_new()
+  let nd: i64 = vec_i64_len(p.d_kind)
+  for di in 0..nd {
+    let dk: i64 = vec_i64_get(p.d_kind, di)
+    if dk == dk_struct() {
+      hash_mix_i64(h, 2)
+      hash_mix_str(h, vec_str_get(p.d_s1, di))
+      hash_mix_i64(h, vec_i64_get(p.d_e, di))
+      let fs0: i64 = vec_i64_get(p.d_a, di)
+      let fc: i64 = vec_i64_get(p.d_b, di)
+      for fi in 0..fc {
+        hash_mix_str(h, vec_str_get(p.str_a, fs0 + fi))
+        hash_mix_str(h, vec_str_get(p.str_b, fs0 + fi))
+      }
+    }
+    if dk == dk_type_ref() {
+      hash_mix_i64(h, 5)
+      hash_mix_str(h, vec_str_get(p.d_s1, di))
+      hash_mix_str(h, vec_str_get(p.d_s2, di))
+      hash_expr_rec(p, vec_i64_get(p.d_a, di), h, dummy_c, dummy_s)
+    }
+    if dk == dk_const() {
+      hash_mix_i64(h, 3)
+      hash_mix_str(h, vec_str_get(p.d_s1, di))
+      hash_mix_str(h, vec_str_get(p.d_s2, di))
+      hash_expr_rec(p, vec_i64_get(p.d_a, di), h, dummy_c, dummy_s)
+    }
+  }
+  vec_str_free(dummy_c)
+  map_str_i64_free(dummy_s)
+  return hash_finish(h)
+}
+
+fn get_external_cache_dir() -> str uses sys.proc {
+  let home: str = sys_getenv("HOME")
+  let mut base: str = home
+  if str_eq(base, "") { base = "/tmp" }
+  let cdir: str = str_concat(base, "/.cache/axm")
+  sys_exec(str_concat("mkdir -p \"", str_concat(cdir, "\"")))
+  return cdir
+}
+
+fn cache_file_path(kind: str, input_file: str) -> str uses sys.proc {
+  let cdir: str = get_external_cache_dir()
+  let h: VecI64 = hash_new()
+  hash_mix_str(h, input_file)
+  let kh: str = hash_finish(h)
+  return str_concat(cdir, str_concat("/", str_concat(kind, str_concat("_", str_concat(kh, ".txt")))))
+}
+
+fn join_csv(v: VecStr) -> str {
+  let sb: StrBuf = strbuf_new()
+  let n: i64 = vec_str_len(v)
+  for i in 0..n {
+    if i > 0 { strbuf_push(sb, ",") }
+    strbuf_push(sb, vec_str_get(v, i))
+  }
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
+fn run_cached_analysis(
+  pool: AstPool, input_file: str, toml_path: str, kind: str,
+  out_stats: VecI64, out_test_dirty: VecI64, do_sema: i64, want_test_dirty: i64
+) -> void uses fs.read, fs.write, sys.proc {
+  let ghash: str = compute_globals_hash(pool, input_file, toml_path)
+  let cpath: str = cache_file_path(kind, input_file)
+
+  let fn_names: VecStr = vec_str_new()
+  let fn_sigs: VecStr = vec_str_new()
+  let fn_bodies: VecStr = vec_str_new()
+  let fn_callees: VecStr = vec_str_new()
+  let cur_sig_map: HashMapStrI64 = map_str_i64_new()
+
+  let nd: i64 = vec_i64_len(pool.d_kind)
+  for di in 0..nd {
+    if vec_i64_get(pool.d_kind, di) != dk_fn() { continue }
+    let fnm: str = vec_str_get(pool.d_s1, di)
+    let sh: VecI64 = hash_new()
+    hash_mix_str(sh, fnm)
+    hash_mix_str(sh, vec_str_get(pool.d_s2, di))
+    hash_mix_str(sh, vec_str_get(pool.d_s3, di))
+    hash_mix_str(sh, vec_str_get(pool.d_needs, di))
+    hash_mix_i64(sh, vec_i64_get(pool.d_e, di))
+    let pstart: i64 = vec_i64_get(pool.d_a, di)
+    let pcnt: i64 = vec_i64_get(pool.d_b, di)
+    hash_mix_i64(sh, pcnt)
+    for pi in 0..pcnt {
+      hash_mix_str(sh, vec_str_get(pool.str_a, pstart + pi))
+      hash_mix_str(sh, vec_str_get(pool.str_b, pstart + pi))
+    }
+    let sig_s: str = hash_finish(sh)
+
+    let bh: VecI64 = hash_new()
+    let cs: VecStr = vec_str_new()
+    let seen_c: HashMapStrI64 = map_str_i64_new()
+    hash_stmts_rec(pool, vec_i64_get(pool.d_c, di), vec_i64_get(pool.d_d, di), bh, cs, seen_c)
+    let body_s: str = hash_finish(bh)
+    let ccsv: str = join_csv(cs)
+    vec_str_free(cs)
+    map_str_i64_free(seen_c)
+
+    let idx: i64 = vec_str_len(fn_names)
+    vec_str_push(fn_names, fnm)
+    vec_str_push(fn_sigs, sig_s)
+    vec_str_push(fn_bodies, body_s)
+    vec_str_push(fn_callees, ccsv)
+    map_str_i64_set(cur_sig_map, fnm, idx)
+  }
+
+  let test_decls: VecI64 = vec_i64_new()
+  let test_keys: VecStr = vec_str_new()
+  let test_hashes: VecStr = vec_str_new()
+  let test_callees: VecStr = vec_str_new()
+  for di in 0..nd {
+    if vec_i64_get(pool.d_kind, di) != dk_test() { continue }
+    let tkey: str = str_concat("#test#", str_concat(i64_to_str(vec_i64_len(test_decls)), str_concat(":", vec_str_get(pool.d_s1, di))))
+    let th: VecI64 = hash_new()
+    let tcs: VecStr = vec_str_new()
+    let tseen: HashMapStrI64 = map_str_i64_new()
+    hash_stmts_rec(pool, vec_i64_get(pool.d_c, di), vec_i64_get(pool.d_d, di), th, tcs, tseen)
+    vec_i64_push(test_decls, di)
+    vec_str_push(test_keys, tkey)
+    vec_str_push(test_hashes, hash_finish(th))
+    vec_str_push(test_callees, join_csv(tcs))
+    vec_str_free(tcs)
+    map_str_i64_free(tseen)
+  }
+
+  let prev_sig: VecStr = vec_str_new()
+  let prev_body: VecStr = vec_str_new()
+  let prev_idx: HashMapStrI64 = map_str_i64_new()
+  let prev_tidx: HashMapStrI64 = map_str_i64_new()
+  let prev_tbody: VecStr = vec_str_new()
+  let prev_fn_names: VecStr = vec_str_new()
+  let mut prev_ok: i64 = 0
+  let mut prev_g: str = ""
+  let has_cache: bool = fs_exists(cpath)
+
+  if has_cache {
+    let raw: str = fs_read_file(cpath)
+    let rn: i64 = str_len(raw)
+    let mut pos: i64 = 0
+    while pos < rn {
+      let mut nl: i64 = str_index_of(raw, "\n", pos)
+      if nl < 0 { nl = rn }
+      let line: str = str_substr(raw, pos, nl)
+      pos = nl + 1
+      if str_starts_with(line, "OK\t") {
+        prev_ok = str_to_i64(str_substr(line, 3, str_len(line)))
+      }
+      if str_starts_with(line, "G\t") {
+        prev_g = str_substr(line, 2, str_len(line))
+      }
+      if str_starts_with(line, "F\t") {
+        let t1: i64 = str_index_of(line, "\t", 2)
+        if t1 > 2 {
+          let t2: i64 = str_index_of(line, "\t", t1 + 1)
+          if t2 > t1 {
+            let mut t3: i64 = str_index_of(line, "\t", t2 + 1)
+            if t3 < 0 { t3 = str_len(line) }
+            let fnm: str = str_substr(line, 2, t1)
+            let sg: str = str_substr(line, t1 + 1, t2)
+            let bd: str = str_substr(line, t2 + 1, t3)
+            let pid: i64 = vec_str_len(prev_sig)
+            vec_str_push(prev_fn_names, fnm)
+            vec_str_push(prev_sig, sg)
+            vec_str_push(prev_body, bd)
+            map_str_i64_set(prev_idx, fnm, pid)
+          }
+        }
+      }
+      if str_starts_with(line, "T\t") {
+        let t1: i64 = str_index_of(line, "\t", 2)
+        if t1 > 2 {
+          let tk: str = str_substr(line, 2, t1)
+          let tb: str = str_substr(line, t1 + 1, str_len(line))
+          let tid: i64 = vec_str_len(prev_tbody)
+          vec_str_push(prev_tbody, tb)
+          map_str_i64_set(prev_tidx, tk, tid)
+        }
+      }
+    }
+  }
+
+  let dirty: HashMapStrI64 = map_str_i64_new()
+  let sig_changed: HashMapStrI64 = map_str_i64_new()
+  let nf: i64 = vec_str_len(fn_names)
+  let glob_dirty: bool = !has_cache || prev_ok == 0 || !str_eq(prev_g, ghash)
+
+  if glob_dirty {
+    for fi in 0..nf {
+      let fnm: str = vec_str_get(fn_names, fi)
+      map_str_i64_set(dirty, fnm, 1)
+      map_str_i64_set(sig_changed, fnm, 1)
+    }
+  } else {
+    let np: i64 = vec_str_len(prev_fn_names)
+    for pi in 0..np {
+      let pfn: str = vec_str_get(prev_fn_names, pi)
+      if !map_str_i64_has(cur_sig_map, pfn) {
+        map_str_i64_set(sig_changed, pfn, 1)
+      }
+    }
+    for fi in 0..nf {
+      let fnm: str = vec_str_get(fn_names, fi)
+      if !map_str_i64_has(prev_idx, fnm) {
+        map_str_i64_set(dirty, fnm, 1)
+        map_str_i64_set(sig_changed, fnm, 1)
+      } else {
+        let pid: i64 = map_str_i64_get(prev_idx, fnm)
+        if !str_eq(vec_str_get(fn_sigs, fi), vec_str_get(prev_sig, pid)) {
+          map_str_i64_set(dirty, fnm, 1)
+          map_str_i64_set(sig_changed, fnm, 1)
+        } else {
+          if !str_eq(vec_str_get(fn_bodies, fi), vec_str_get(prev_body, pid)) {
+            map_str_i64_set(dirty, fnm, 1)
+          }
+        }
+      }
+    }
+    for fi in 0..nf {
+      let fnm: str = vec_str_get(fn_names, fi)
+      if map_str_i64_get(dirty, fnm) != 0 { continue }
+      let ccsv: str = vec_str_get(fn_callees, fi)
+      let clen: i64 = str_len(ccsv)
+      let mut cp: i64 = 0
+      while cp < clen {
+        let mut cm: i64 = str_index_of(ccsv, ",", cp)
+        if cm < 0 { cm = clen }
+        let callee: str = str_substr(ccsv, cp, cm)
+        if map_str_i64_get(sig_changed, callee) != 0 {
+          map_str_i64_set(dirty, fnm, 1)
+          break
+        }
+        cp = cm + 1
+      }
+    }
+  }
+
+  let skip_fns: HashMapStrI64 = map_str_i64_new()
+  let mut reused: i64 = 0
+  let mut rechecked: i64 = 0
+  for fi in 0..nf {
+    let fnm: str = vec_str_get(fn_names, fi)
+    if map_str_i64_get(dirty, fnm) == 0 {
+      map_str_i64_set(skip_fns, fnm, 1)
+      reused = reused + 1
+    } else {
+      rechecked = rechecked + 1
+    }
+  }
+
+  if do_sema != 0 {
+    analyze_semantics_inc(pool, skip_fns)
+  }
+
+  # Propagate dirty closure across callees when determining which test blocks are affected
+  if want_test_dirty != 0 {
+    let nt: i64 = vec_i64_len(test_decls)
+    for ti in 0..nt {
+      vec_i64_push(out_test_dirty, 0)
+    }
+    if glob_dirty {
+      for ti in 0..nt { vec_i64_set(out_test_dirty, ti, 1) }
+    } else {
+      # Build transitive dirty set over call graph for tests
+      let td: HashMapStrI64 = map_str_i64_new()
+      for fi in 0..nf {
+        let fnm: str = vec_str_get(fn_names, fi)
+        if map_str_i64_get(dirty, fnm) != 0 { map_str_i64_set(td, fnm, 1) }
+      }
+      let mut pass: i64 = 0
+      while pass < 4 {
+        let mut chg: i64 = 0
+        for fi in 0..nf {
+          let fnm: str = vec_str_get(fn_names, fi)
+          if map_str_i64_get(td, fnm) != 0 { continue }
+          let ccsv: str = vec_str_get(fn_callees, fi)
+          let clen: i64 = str_len(ccsv)
+          let mut cp: i64 = 0
+          while cp < clen {
+            let mut cm: i64 = str_index_of(ccsv, ",", cp)
+            if cm < 0 { cm = clen }
+            let callee: str = str_substr(ccsv, cp, cm)
+            if map_str_i64_get(td, callee) != 0 {
+              map_str_i64_set(td, fnm, 1)
+              chg = 1
+              break
+            }
+            cp = cm + 1
+          }
+        }
+        if chg == 0 { break }
+        pass = pass + 1
+      }
+      for ti in 0..nt {
+        let tk: str = vec_str_get(test_keys, ti)
+        let mut is_tdirty: i64 = 0
+        if !map_str_i64_has(prev_tidx, tk) {
+          is_tdirty = 1
+        } else {
+          let pid: i64 = map_str_i64_get(prev_tidx, tk)
+          if !str_eq(vec_str_get(test_hashes, ti), vec_str_get(prev_tbody, pid)) {
+            is_tdirty = 1
+          }
+        }
+        if is_tdirty == 0 {
+          let tcsv: str = vec_str_get(test_callees, ti)
+          let tclen: i64 = str_len(tcsv)
+          let mut cp: i64 = 0
+          while cp < tclen {
+            let mut cm: i64 = str_index_of(tcsv, ",", cp)
+            if cm < 0 { cm = tclen }
+            if map_str_i64_get(td, str_substr(tcsv, cp, cm)) != 0 {
+              is_tdirty = 1
+              break
+            }
+            cp = cm + 1
+          }
+        }
+        vec_i64_set(out_test_dirty, ti, is_tdirty)
+      }
+      map_str_i64_free(td)
+    }
+  }
+
+  vec_i64_set(out_stats, 0, reused)
+  vec_i64_set(out_stats, 1, rechecked)
+  vec_i64_set(out_stats, 2, prev_ok)
+
+  map_str_i64_free(cur_sig_map)
+  map_str_i64_free(prev_idx)
+  map_str_i64_free(prev_tidx)
+  map_str_i64_free(dirty)
+  map_str_i64_free(sig_changed)
+  map_str_i64_free(skip_fns)
+  vec_str_free(prev_sig)
+  vec_str_free(prev_body)
+  vec_str_free(prev_tbody)
+  vec_str_free(prev_fn_names)
+  vec_str_free(fn_names)
+  vec_str_free(fn_sigs)
+  vec_str_free(fn_bodies)
+  vec_str_free(fn_callees)
+  vec_i64_free(test_decls)
+  vec_str_free(test_keys)
+  vec_str_free(test_hashes)
+  vec_str_free(test_callees)
+}
+
+fn write_cache_snapshot(pool: AstPool, input_file: str, toml_path: str, kind: str, ok_val: i64) -> void uses fs.read, fs.write, sys.proc {
+  let ghash: str = compute_globals_hash(pool, input_file, toml_path)
+  let cpath: str = cache_file_path(kind, input_file)
+  let sb: StrBuf = strbuf_with_capacity(1024)
+  strbuf_push(sb, "OK\t")
+  strbuf_push_i64(sb, ok_val)
+  strbuf_push(sb, "\nG\t")
+  strbuf_push(sb, ghash)
+  strbuf_push(sb, "\n")
+
+  let nd: i64 = vec_i64_len(pool.d_kind)
+  for di in 0..nd {
+    let dk: i64 = vec_i64_get(pool.d_kind, di)
+    if dk == dk_fn() {
+      let fnm: str = vec_str_get(pool.d_s1, di)
+      let sh: VecI64 = hash_new()
+      hash_mix_str(sh, fnm)
+      hash_mix_str(sh, vec_str_get(pool.d_s2, di))
+      hash_mix_str(sh, vec_str_get(pool.d_s3, di))
+      hash_mix_str(sh, vec_str_get(pool.d_needs, di))
+      hash_mix_i64(sh, vec_i64_get(pool.d_e, di))
+      let pstart: i64 = vec_i64_get(pool.d_a, di)
+      let pcnt: i64 = vec_i64_get(pool.d_b, di)
+      hash_mix_i64(sh, pcnt)
+      for pi in 0..pcnt {
+        hash_mix_str(sh, vec_str_get(pool.str_a, pstart + pi))
+        hash_mix_str(sh, vec_str_get(pool.str_b, pstart + pi))
+      }
+      let bh: VecI64 = hash_new()
+      let cs: VecStr = vec_str_new()
+      let seen_c: HashMapStrI64 = map_str_i64_new()
+      hash_stmts_rec(pool, vec_i64_get(pool.d_c, di), vec_i64_get(pool.d_d, di), bh, cs, seen_c)
+      strbuf_push(sb, "F\t")
+      strbuf_push(sb, fnm)
+      strbuf_push(sb, "\t")
+      strbuf_push(sb, hash_finish(sh))
+      strbuf_push(sb, "\t")
+      strbuf_push(sb, hash_finish(bh))
+      strbuf_push(sb, "\n")
+      vec_str_free(cs)
+      map_str_i64_free(seen_c)
+    }
+  }
+  let mut tidx: i64 = 0
+  for di in 0..nd {
+    if vec_i64_get(pool.d_kind, di) == dk_test() {
+      let tk: str = str_concat("#test#", str_concat(i64_to_str(tidx), str_concat(":", vec_str_get(pool.d_s1, di))))
+      tidx = tidx + 1
+      let th: VecI64 = hash_new()
+      let tcs: VecStr = vec_str_new()
+      let tseen: HashMapStrI64 = map_str_i64_new()
+      hash_stmts_rec(pool, vec_i64_get(pool.d_c, di), vec_i64_get(pool.d_d, di), th, tcs, tseen)
+      strbuf_push(sb, "T\t")
+      strbuf_push(sb, tk)
+      strbuf_push(sb, "\t")
+      strbuf_push(sb, hash_finish(th))
+      strbuf_push(sb, "\n")
+      vec_str_free(tcs)
+      map_str_i64_free(tseen)
+    }
+  }
+  fs_write_file(cpath, strbuf_finish(sb))
+  strbuf_free(sb)
 }
 
 fn print_diagnostics(p: AstPool, as_json: i64) -> void {
@@ -100,6 +726,9 @@ fn compile_c_to_bin(c_path: str, bin_path: str, c_code: str, release: i64, debug
   if str_index_of(c_code, "#include <math.h>", 0) >= 0 {
     strbuf_push(cmd, " -lm")
   }
+  if str_index_of(c_code, "#include <pthread.h>", 0) >= 0 {
+    strbuf_push(cmd, " -pthread")
+  }
   let rc: i64 = sys_exec(strbuf_finish(cmd))
   strbuf_free(cmd)
   return rc
@@ -114,7 +743,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
 
   let cmd: str = sys_argv(1)
   if str_eq(cmd, "version") || str_eq(cmd, "--version") || str_eq(cmd, "-V") {
-    io.print("axmc 9.0.0 (self-hosted native)")
+    io.print("axmc 10.0.0-alpha (self-hosted native)")
     return 0
   }
   if str_eq(cmd, "--help") || str_eq(cmd, "-h") || str_eq(cmd, "help") {
@@ -126,10 +755,16 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   let mut out_bin: str = ""
   let mut emit_c_path: str = ""
   let mut toml_path: str = ""
+  let mut target: str = "native"
   let mut release: i64 = 0
   let mut debug_mode: i64 = 0
   let mut fast_math: i64 = 0
   let mut as_json: i64 = 0
+  let mut prop_mode: i64 = 0
+  let mut incremental: i64 = 0
+  let mut changed_mode: i64 = 0
+  let mut prop_runs: str = ""
+  let mut replay_seed: str = ""
 
   let mut ai: i64 = 2
   while ai < argc {
@@ -149,9 +784,29 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
       ai = ai + 1
       continue
     }
+    if str_eq(a, "--incremental") {
+      incremental = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--changed") {
+      changed_mode = 1
+      ai = ai + 1
+      continue
+    }
     if str_eq(a, "--format=json") {
       as_json = 1
       ai = ai + 1
+      continue
+    }
+    if str_starts_with(a, "--target=") {
+      target = str_substr(a, 9, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--target") && (ai + 1) < argc {
+      target = sys_argv(ai + 1)
+      ai = ai + 2
       continue
     }
     if str_starts_with(a, "--out=") {
@@ -184,6 +839,21 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
       ai = ai + 2
       continue
     }
+    if str_eq(a, "--prop") {
+      prop_mode = 1
+      ai = ai + 1
+      continue
+    }
+    if str_starts_with(a, "--runs=") {
+      prop_runs = str_substr(a, 7, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_starts_with(a, "--replay=") {
+      replay_seed = str_substr(a, 9, str_len(a))
+      ai = ai + 1
+      continue
+    }
     if !str_starts_with(a, "-") && str_eq(input_file, "") {
       input_file = a
     }
@@ -199,6 +869,118 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   let pool: AstPool = ast_pool_new()
   load_manifest_toml(pool, input_file, toml_path)
   parse_file_recursive(pool, input_file, 1, sys_path_dir(input_file))
+
+  let stats: VecI64 = vec_i64_new()
+  vec_i64_push(stats, 0)
+  vec_i64_push(stats, 0)
+  vec_i64_push(stats, 0)
+
+  if str_eq(cmd, "check") && incremental != 0 {
+    let dummy_td: VecI64 = vec_i64_new()
+    run_cached_analysis(pool, input_file, toml_path, "inc", stats, dummy_td, 1, 0)
+    vec_i64_free(dummy_td)
+    if has_errors(pool) {
+      write_cache_snapshot(pool, input_file, toml_path, "inc", 0)
+      print_diagnostics(pool, as_json)
+      vec_i64_free(stats)
+      return 1
+    }
+    write_cache_snapshot(pool, input_file, toml_path, "inc", 1)
+    let reused: i64 = vec_i64_get(stats, 0)
+    let rechecked: i64 = vec_i64_get(stats, 1)
+    vec_i64_free(stats)
+    if as_json != 0 {
+      print_diagnostics(pool, 1)
+    } else {
+      let dt: i64 = sys_time_ms() - t0
+      io.print("OK ({input_file}) checked in {dt} ms (reused {reused} functions, rechecked {rechecked} functions)")
+    }
+    return 0
+  }
+
+  if str_eq(cmd, "test") && changed_mode != 0 {
+    let test_dirty: VecI64 = vec_i64_new()
+    run_cached_analysis(pool, input_file, toml_path, "test", stats, test_dirty, 1, 1)
+    if has_errors(pool) {
+      write_cache_snapshot(pool, input_file, toml_path, "test", 0)
+      print_diagnostics(pool, as_json)
+      vec_i64_free(test_dirty)
+      vec_i64_free(stats)
+      return 1
+    }
+    let nt: i64 = vec_i64_len(test_dirty)
+    let mut chg_t: i64 = 0
+    for ti in 0..nt {
+      if vec_i64_get(test_dirty, ti) != 0 { chg_t = chg_t + 1 }
+    }
+    let reused_f: i64 = vec_i64_get(stats, 0)
+    let prev_tok: i64 = vec_i64_get(stats, 2)
+    vec_i64_free(stats)
+
+    if chg_t == 0 && prev_tok != 0 && prop_mode == 0 {
+      vec_i64_free(test_dirty)
+      let dt_skip: i64 = sys_time_ms() - t0
+      io.print("[axmc test --changed] 0/{nt} changed tests (reused {reused_f} functions) — PASS in {dt_skip} ms")
+      return 0
+    }
+
+    if chg_t < nt && chg_t > 0 && prev_tok != 0 {
+      let mut tidx: i64 = 0
+      let nd: i64 = vec_i64_len(pool.d_kind)
+      for di in 0..nd {
+        if vec_i64_get(pool.d_kind, di) == dk_test() {
+          if vec_i64_get(test_dirty, tidx) == 0 {
+            vec_i64_set(pool.d_kind, di, 0)
+          }
+          tidx = tidx + 1
+        }
+      }
+      io.print("[axmc test --changed] running {chg_t}/{nt} affected tests (reused {reused_f} functions)")
+    } else {
+      io.print("[axmc test --changed] running {nt}/{nt} tests")
+    }
+    vec_i64_free(test_dirty)
+
+    optimize_ast(pool)
+    let tc_code: str = emit_c11_test(pool, debug_mode)
+    let mut tkeep_c: bool = true
+    if str_eq(emit_c_path, "") {
+      emit_c_path = str_concat(sys_tmp_path("axmc_test"), ".c")
+      tkeep_c = false
+    }
+    fs_write_file(emit_c_path, tc_code)
+    let tbin: str = sys_tmp_path("axmc_test_bin")
+    let tcc_rc: i64 = compile_c_to_bin(emit_c_path, tbin, tc_code, release, debug_mode, fast_math)
+    if !tkeep_c { sys_remove_file(emit_c_path) }
+    if tcc_rc != 0 {
+      sys_eprintln("error: C11 test backend compilation failed.")
+      return 1
+    }
+    let tcmd: StrBuf = strbuf_new()
+    strbuf_push(tcmd, "\"")
+    strbuf_push(tcmd, tbin)
+    strbuf_push(tcmd, "\"")
+    if prop_mode != 0 { strbuf_push(tcmd, " --prop") }
+    if !str_eq(prop_runs, "") {
+      strbuf_push(tcmd, " --runs=")
+      strbuf_push(tcmd, prop_runs)
+    }
+    if !str_eq(replay_seed, "") {
+      strbuf_push(tcmd, " --replay=")
+      strbuf_push(tcmd, replay_seed)
+    }
+    let trun_rc: i64 = sys_exec(strbuf_finish(tcmd))
+    strbuf_free(tcmd)
+    sys_remove_file(tbin)
+    if trun_rc != 0 {
+      write_cache_snapshot(pool, input_file, toml_path, "test", 0)
+      return 1
+    }
+    write_cache_snapshot(pool, input_file, toml_path, "test", 1)
+    return 0
+  }
+
+  vec_i64_free(stats)
   analyze_semantics(pool)
   optimize_ast(pool)
 
@@ -217,9 +999,68 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     return 0
   }
 
+  if str_eq(cmd, "test") {
+    let tc_code: str = emit_c11_test(pool, debug_mode)
+    let mut tkeep_c: bool = true
+    if str_eq(emit_c_path, "") {
+      emit_c_path = str_concat(sys_tmp_path("axmc_test"), ".c")
+      tkeep_c = false
+    }
+    fs_write_file(emit_c_path, tc_code)
+    let tbin: str = sys_tmp_path("axmc_test_bin")
+    let tcc_rc: i64 = compile_c_to_bin(emit_c_path, tbin, tc_code, release, debug_mode, fast_math)
+    if !tkeep_c { sys_remove_file(emit_c_path) }
+    if tcc_rc != 0 {
+      sys_eprintln("error: C11 test backend compilation failed.")
+      return 1
+    }
+    let tcmd: StrBuf = strbuf_new()
+    strbuf_push(tcmd, "\"")
+    strbuf_push(tcmd, tbin)
+    strbuf_push(tcmd, "\"")
+    if prop_mode != 0 { strbuf_push(tcmd, " --prop") }
+    if !str_eq(prop_runs, "") {
+      strbuf_push(tcmd, " --runs=")
+      strbuf_push(tcmd, prop_runs)
+    }
+    if !str_eq(replay_seed, "") {
+      strbuf_push(tcmd, " --replay=")
+      strbuf_push(tcmd, replay_seed)
+    }
+    let trun_rc: i64 = sys_exec(strbuf_finish(tcmd))
+    strbuf_free(tcmd)
+    sys_remove_file(tbin)
+    if trun_rc != 0 { return 1 }
+    return 0
+  }
+
   if !str_eq(cmd, "build") && !str_eq(cmd, "run") {
     sys_eprintln(str_concat("error: unknown command: ", cmd))
     return 2
+  }
+
+  if str_eq(cmd, "build") && str_eq(target, "wasm") {
+    let mut wasm_target: str = out_bin
+    if str_eq(wasm_target, "") {
+      wasm_target = str_concat(stem_no_ext(input_file), ".wasm")
+    }
+    let ok_w: bool = emit_wasm_file(pool, wasm_target)
+    if !ok_w {
+      sys_eprintln("error: failed to write WebAssembly output.")
+      return 1
+    }
+    if as_json != 0 {
+      let ms_w: i64 = sys_time_ms() - t0
+      let jsb: StrBuf = strbuf_new()
+      strbuf_push(jsb, "{\"ok\":true,\"target\":\"wasm\",\"out\":\"")
+      strbuf_push(jsb, wasm_target)
+      strbuf_push(jsb, "\",\"ms\":")
+      strbuf_push_i64(jsb, ms_w)
+      strbuf_push(jsb, "}\n")
+      sys_print_raw(strbuf_finish(jsb))
+      strbuf_free(jsb)
+    }
+    return 0
   }
 
   let c_code: str = emit_c11(pool, debug_mode)

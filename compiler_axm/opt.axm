@@ -78,7 +78,7 @@ fn fold_expr(p: AstPool, eid: i64, comptime_fns: HashMapStrI64, tmp_ok: VecI64) 
   if eid < 0 { return }
   let k: i64 = vec_i64_get(p.e_kind, eid)
 
-  if k == ek_unary() || k == ek_member() || k == ek_try() || k == ek_cast() {
+  if k == ek_unary() || k == ek_member() || k == ek_try() || k == ek_cast() || k == ek_call_arg_mut() || k == ek_call_arg_move() {
     fold_expr(p, vec_i64_get(p.e_a, eid), comptime_fns, tmp_ok)
     return
   }
@@ -176,7 +176,11 @@ fn fold_stmts(p: AstPool, start: i64, cnt: i64, comptime_fns: HashMapStrI64, tmp
       fold_stmts(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), comptime_fns, tmp_ok)
       continue
     }
-    if k == sk_while() || k == sk_region() || k == sk_comptime() {
+    if k == sk_provide() {
+      fold_stmts(p, vec_i64_get(p.s_c, sid), vec_i64_get(p.s_d, sid), comptime_fns, tmp_ok)
+      continue
+    }
+    if k == sk_while() || k == sk_region() || k == sk_comptime() || k == sk_scope() {
       if k == sk_while() {
         fold_expr(p, vec_i64_get(p.s_a, sid), comptime_fns, tmp_ok)
       }
@@ -192,29 +196,130 @@ fn fold_stmts(p: AstPool, start: i64, cnt: i64, comptime_fns: HashMapStrI64, tmp
   }
 }
 
+fn pred_proves_nonzero(p: AstPool, eid: i64) -> bool {
+  if eid < 0 { return false }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_binary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let l: i64 = vec_i64_get(p.e_a, eid)
+    let r: i64 = vec_i64_get(p.e_b, eid)
+    if str_eq(op, "&&") {
+      return pred_proves_nonzero(p, l) || pred_proves_nonzero(p, r)
+    }
+    if vec_i64_get(p.e_kind, l) == ek_ident() && str_eq(vec_str_get(p.e_s1, l), "self") && vec_i64_get(p.e_kind, r) == ek_int() {
+      let v: i64 = str_to_i64(vec_str_get(p.e_s1, r))
+      if str_eq(op, "!=") && v == 0 { return true }
+      if str_eq(op, ">=") && v > 0 { return true }
+      if str_eq(op, ">") && v >= 0 { return true }
+      if str_eq(op, "<=") && v < 0 { return true }
+      if str_eq(op, "<") && v <= 0 { return true }
+    }
+  }
+  return false
+}
+
+fn count_ref_div_elims(p: AstPool, eid: i64, nonzero_vars: HashMapStrI64) -> void {
+  if eid < 0 { return }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_binary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let r: i64 = vec_i64_get(p.e_b, eid)
+    if (str_eq(op, "/") || str_eq(op, "%")) && vec_i64_get(p.e_kind, r) == ek_ident() {
+      if map_str_i64_get(nonzero_vars, vec_str_get(p.e_s1, r)) != 0 {
+        vec_i64_set(p.opt_stats, 3, vec_i64_get(p.opt_stats, 3) + 1)
+      }
+    }
+    count_ref_div_elims(p, vec_i64_get(p.e_a, eid), nonzero_vars)
+    count_ref_div_elims(p, r, nonzero_vars)
+    return
+  }
+  if k == ek_unary() || k == ek_cast() || k == ek_try() || k == ek_call_arg_mut() || k == ek_call_arg_move() {
+    count_ref_div_elims(p, vec_i64_get(p.e_a, eid), nonzero_vars)
+  }
+}
+
+fn scan_ref_elims_stmts(p: AstPool, start: i64, cnt: i64, nonzero_types: HashMapStrI64, nonzero_vars: HashMapStrI64) -> void {
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_let() {
+      let ty: str = vec_str_get(p.s_s2, sid)
+      let nm: str = vec_str_get(p.s_s1, sid)
+      if map_str_i64_get(nonzero_types, ty) != 0 {
+        map_str_i64_set(nonzero_vars, nm, 1)
+      }
+      count_ref_div_elims(p, vec_i64_get(p.s_b, sid), nonzero_vars)
+    }
+    if k == sk_return() || k == sk_expr() {
+      count_ref_div_elims(p, vec_i64_get(p.s_a, sid), nonzero_vars)
+    }
+    if k == sk_assign() {
+      count_ref_div_elims(p, vec_i64_get(p.s_b, sid), nonzero_vars)
+    }
+    if k == sk_if() {
+      scan_ref_elims_stmts(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), nonzero_types, nonzero_vars)
+      scan_ref_elims_stmts(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), nonzero_types, nonzero_vars)
+    }
+    if k == sk_provide() {
+      scan_ref_elims_stmts(p, vec_i64_get(p.s_c, sid), vec_i64_get(p.s_d, sid), nonzero_types, nonzero_vars)
+    }
+    if k == sk_while() || k == sk_region() || k == sk_comptime() || k == sk_scope() {
+      scan_ref_elims_stmts(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), nonzero_types, nonzero_vars)
+    }
+    if k == sk_for() {
+      scan_ref_elims_stmts(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), nonzero_types, nonzero_vars)
+    }
+  }
+}
+
 pub fn optimize_ast(p: AstPool) -> void {
   let comptime_fns: HashMapStrI64 = map_str_i64_new()
+  let nonzero_types: HashMapStrI64 = map_str_i64_new()
   let tmp_ok: VecI64 = vec_i64_new()
   vec_i64_push(tmp_ok, 0)
 
   let nd: i64 = vec_i64_len(p.d_kind)
   for di in 0..nd {
-    if vec_i64_get(p.d_kind, di) == dk_fn() {
+    let dk: i64 = vec_i64_get(p.d_kind, di)
+    if dk == dk_fn() {
       let mask: i64 = vec_i64_get(p.d_e, di)
       if (mask & 2) != 0 {
         map_str_i64_set(comptime_fns, vec_str_get(p.d_s1, di), di)
       }
     }
+    if dk == dk_type_ref() {
+      if pred_proves_nonzero(p, vec_i64_get(p.d_a, di)) {
+        map_str_i64_set(nonzero_types, vec_str_get(p.d_s1, di), 1)
+      }
+    }
   }
 
   for di in 0..nd {
-    if vec_i64_get(p.d_kind, di) == dk_fn() {
+    let dk: i64 = vec_i64_get(p.d_kind, di)
+    if dk == dk_fn() || dk == dk_test() {
       let bs: i64 = vec_i64_get(p.d_c, di)
       let bc: i64 = vec_i64_get(p.d_d, di)
       fold_stmts(p, bs, bc, comptime_fns, tmp_ok)
+
+      let nz_vars: HashMapStrI64 = map_str_i64_new()
+      if dk == dk_fn() {
+        let pstart: i64 = vec_i64_get(p.d_a, di)
+        let pcnt: i64 = vec_i64_get(p.d_b, di)
+        for pi in 0..pcnt {
+          let pn: str = vec_str_get(p.str_a, pstart + pi)
+          let mut pt: str = vec_str_get(p.str_b, pstart + pi)
+          if str_starts_with(pt, "&mut ") { pt = str_substr(pt, 5, str_len(pt)) }
+          if map_str_i64_get(nonzero_types, pt) != 0 {
+            map_str_i64_set(nz_vars, pn, 1)
+          }
+        }
+      }
+      scan_ref_elims_stmts(p, bs, bc, nonzero_types, nz_vars)
+      map_str_i64_free(nz_vars)
     }
   }
 
   vec_i64_free(tmp_ok)
+  map_str_i64_free(nonzero_types)
   map_str_i64_free(comptime_fns)
 }

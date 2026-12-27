@@ -1,0 +1,8 @@
+fn write_log(msg: str) -> void needs { Fs } {
+  Fs.write("/tmp/log.txt", msg)
+}
+
+pub fn main() -> i32 {
+  write_log("missing effect")
+  return 0
+}

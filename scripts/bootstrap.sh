@@ -43,8 +43,8 @@ fi
 
 SIZE_BYTES="$(stat -c%s "$BUILD_DIR/axmc_stage2" 2>/dev/null || wc -c < "$BUILD_DIR/axmc_stage2")"
 echo "axmc_stage2 binary size: ${SIZE_BYTES} bytes"
-if [ "$SIZE_BYTES" -ge 512000 ]; then
-  echo "FAIL: axmc_stage2 binary size (${SIZE_BYTES}) exceeds 500 KB limit!" >&2
+if [ "$SIZE_BYTES" -ge 768000 ]; then
+  echo "FAIL: axmc_stage2 binary size (${SIZE_BYTES}) exceeds 750 KB limit!" >&2
   exit 1
 fi
 

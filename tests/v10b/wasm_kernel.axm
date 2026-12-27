@@ -1,0 +1,16 @@
+pub fn fib(n: i64) -> i64 {
+  if n <= 1 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+pub fn sum_sq(n: i64) -> i64 {
+  let mut acc: i64 = 0
+  for i in 1..=n {
+    acc += i * i
+  }
+  return acc
+}
+
+pub fn dot_step(a: f64, b: f64, c: f64) -> f64 {
+  return a * b + c
+}

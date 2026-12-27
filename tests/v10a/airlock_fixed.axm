@@ -1,0 +1,35 @@
+struct Airlock {
+  inner_open: bool,
+  outer_open: bool,
+  depressurized: bool,
+}
+
+fn step_safe(s: Airlock, act: i64) -> Airlock {
+  if act == 0 && !s.outer_open && !s.depressurized {
+    return Airlock { inner_open: true, outer_open: false, depressurized: false }
+  }
+  if act == 1 && !s.inner_open && s.depressurized {
+    return Airlock { inner_open: false, outer_open: true, depressurized: true }
+  }
+  if act == 2 && !s.inner_open {
+    return Airlock { inner_open: false, outer_open: s.outer_open, depressurized: true }
+  }
+  if act == 3 && !s.outer_open {
+    return Airlock { inner_open: false, outer_open: false, depressurized: false }
+  }
+  if act == 4 {
+    return Airlock { inner_open: false, outer_open: false, depressurized: s.depressurized }
+  }
+  return s
+}
+
+fn inv_safe(s: Airlock) -> bool {
+  return !(s.inner_open && s.outer_open)
+}
+
+pub fn main() -> i32 {
+  let init: Airlock = Airlock { inner_open: false, outer_open: false, depressurized: false }
+  let ok: bool = verify.explore(init, step_safe, inv_safe, 1024)
+  if !ok { return 1 }
+  return 0
+}
