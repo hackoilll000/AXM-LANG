@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-9.1.0-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 9.1.0" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-10.0.0--alpha-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 10.0.0-alpha" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
   <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-250%2F250%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="250/250 TS tests passing" /></a>
   <a href="./.github/workflows/verify-and-bench.yml"><img src="https://github.com/hackoilll000/AXM-LANG/actions/workflows/verify-and-bench.yml/badge.svg" alt="Independent Proof &amp; Fair Benchmarks" /></a>
@@ -17,13 +17,13 @@
   </a>
 </p>
 
-# AXM-LANG (v9.1 — Self-Hosted, Audit-Verified Zero-Trust Compiler)
+# AXM-LANG (v10.0-alpha — Self-Hosted, Zero-GC, Audit-Verified Zero-Trust Compiler)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **self-hosting C11-backend systems language** created by **Ayush Mondal (TRB FireOps)**. It delivers **C/C++-class native speed and ~14–16 KB stripped binaries**, a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `SHA-256: 759b664980ab877f08d813fe28dfe442dfd6421817d37bedd9ca53cf55d47f3e`, `358 KB` standalone native binary with zero Node.js/V8 dependencies), **compile-time `Secret<T>` taint tracking** (`AXM-SEC-201`), **`-O3`-verified memory wiping** with a compiler memory barrier (`movb $0x0,(%rdx)` verified via `objdump -d`), **real RFC 8439 ChaCha20-Poly1305 AEAD** (`encrypt()`/`decrypt()` with OS CSPRNG 96-bit nonces), **NIST FIPS 180-4 SHA-256**, and **250/250 passing tests**.
+**AXM** (`.axm`) is an open-source, offline-first, **self-hosting C11- and WebAssembly-backend systems language** created by **Ayush Mondal (TRB FireOps)**. It delivers **C/C++-class native speed and ~14–16 KB stripped binaries**, a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `SHA-256: 875cb0df759073f829b4ec8ba21f63e3a9e5f6d26266b95109cf9ee22ff42d30`, `647,000`-byte standalone native binary with zero Node.js/V8 dependencies), **compile-time `mut`/`move` ownership, linear types (`AXM-LIN-303/304`), refinement types (`AXM-REF-401`), compile-time effects (`AXM-EFF-501`)**, **`Secret<T>` taint tracking** (`AXM-SEC-201`), **`-O3`-verified memory wiping** (`movb $0x0,(%rdx)` verified via `objdump -d`), **real RFC 8439 ChaCha20-Poly1305 AEAD**, **NIST FIPS 180-4 SHA-256**, and **250/250 passing Stage-0 tests**.
 
 Every claim is backed by runnable verification scripts and a public GitHub Actions workflow ([`.github/workflows/verify-and-bench.yml`](./.github/workflows/verify-and-bench.yml)):
 - `bash scripts/bootstrap.sh` — 3-stage self-host fixed-point SHA-256 + `ldd` check
