@@ -1,0 +1,48 @@
+/// Flagship CLI Tool: axmjq (Pure AXM implementation)
+/// High-performance JSON record filtering and streaming extraction.
+
+import "std/sys"
+import "std/fs"
+import "std/json"
+import "std/str"
+
+pub fn main() -> i32 uses fs.read, sys.proc {
+  let n: i64 = argc()
+  if n < 4 {
+    io.print("Usage: axmjq <file_path> <field> <expected_value>")
+    return 1
+  }
+
+  let filepath: str = argv(1)
+  let field: str = argv(2)
+  let expected: str = argv(3)
+
+  if !file_exists(filepath) {
+    io.print(str_concat("Error: file not found: ", filepath))
+    return 1
+  }
+
+  let content: str = read_text_file(filepath)
+  let mut line_start: i64 = 0
+  let content_len: i64 = str_len(content)
+
+  let mut i: i64 = 0
+  while i < content_len {
+    let ch: i64 = str_char_at(content, i)
+    if ch == 10 || i == content_len - 1 {
+      let mut extra: i64 = 1
+      if ch == 10 { extra = 0 }
+      let line_len: i64 = i - line_start + extra
+      let record: str = str_substr(content, line_start, line_len)
+      if str_len(record) > 2 {
+        if json_match_record(record, field, expected) {
+          io.print(record)
+        }
+      }
+      line_start = i + 1
+    }
+    i = i + 1
+  }
+
+  return 0
+}

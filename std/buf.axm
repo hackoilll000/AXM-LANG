@@ -1,5 +1,5 @@
-/// AXM Standard Library — buf module (v4.1.0)
-/// Safe typed heap buffer helpers backed by tree-shaken C11 calloc/free shims.
+/// AXM Standard Library — buf module (Production v10.0)
+/// Growable byte buffers and typed heap allocations.
 
 pub fn buf_alloc_f64(n: i32) -> [f64] {
   require n > 0
@@ -55,4 +55,24 @@ pub fn buf_free_i32(buf: [i32]) {
 
 pub fn buf_free_u8(buf: [u8]) {
   free_buf(buf)
+}
+
+pub fn sbuf_new() -> StrBuf {
+  return strbuf_new()
+}
+
+pub fn sbuf_push(sb: StrBuf, s: str) {
+  strbuf_push(sb, s)
+}
+
+pub fn sbuf_push_char(sb: StrBuf, ch: i64) {
+  strbuf_push_char(sb, ch)
+}
+
+pub fn sbuf_finish(sb: StrBuf) -> str {
+  return strbuf_finish(sb)
+}
+
+pub fn sbuf_free(sb: StrBuf) {
+  strbuf_free(sb)
 }

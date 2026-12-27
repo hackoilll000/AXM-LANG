@@ -1,0 +1,6 @@
+fn f(x: str) -> i32 {
+  let y = move x
+  let z = x
+  return 0
+}
+pub fn main() -> i32 { return 0 }

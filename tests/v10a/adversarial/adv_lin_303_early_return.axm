@@ -1,0 +1,6 @@
+linear struct Fd { id: i32 }
+fn consume(f: linear Fd) {}
+pub fn main() -> i32 {
+  let f = Fd { id: 1 }
+  return 0
+}

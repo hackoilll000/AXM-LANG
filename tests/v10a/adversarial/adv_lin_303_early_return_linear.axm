@@ -1,0 +1,12 @@
+linear struct Res { val: i64 }
+
+fn use_res(r: move Res) -> void {}
+
+pub fn process(cond: bool) -> i32 {
+  let r: Res = Res { val: 42 }
+  if cond {
+    return 1
+  }
+  use_res(move r)
+  return 0
+}

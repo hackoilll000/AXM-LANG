@@ -1,0 +1,10 @@
+linear struct Box { n: i64 }
+
+fn use_box(b: move Box) -> void {}
+
+pub fn main() -> i32 {
+  let b: Box = Box { n: 10 }
+  use_box(move b)
+  use_box(move b)
+  return 0
+}

@@ -1,0 +1,6 @@
+type NonZero = i64 where self != 0
+
+pub fn main() -> i32 {
+  let nz: NonZero = 0
+  return 0
+}

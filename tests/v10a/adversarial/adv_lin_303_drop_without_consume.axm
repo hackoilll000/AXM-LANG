@@ -1,0 +1,8 @@
+linear struct Token { id: i64 }
+
+fn consume_token(t: move Token) -> void { }
+
+pub fn main() -> i32 {
+  let tok: Token = Token { id: 123 }
+  return 0
+}

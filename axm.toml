@@ -1,22 +1,23 @@
 [package]
 name = "axm-lang"
-version = "9.0.0"
+version = "10.0.0"
 edition = "2026"
 authors = ["AYUSH MONDAL (YT: TRB FIREOPS)"]
 entry = "examples/01_futuresafe_app.axm"
 license = "Apache-2.0"
 
 [build]
-target = "web"
+target = "native"
 mode = "release"
 superopt = true
 deterministic = true
 
 [capabilities]
 crypto = true
-fs.read = ["./vault"]
-fs.write = ["./vault"]
+fs.read = ["*"]
+fs.write = ["*"]
 net = false
+sys.proc = true
 gpu = true
 hw.mmio = false
 ffi = false

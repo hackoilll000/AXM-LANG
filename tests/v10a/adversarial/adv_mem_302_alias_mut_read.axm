@@ -1,0 +1,7 @@
+fn inspect(a: mut i64, b: i64) -> void { }
+
+pub fn main() -> i32 {
+  let mut x: i64 = 42
+  inspect(mut x, x)
+  return 0
+}

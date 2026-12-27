@@ -1,5 +1,5 @@
-/// AXM Standard Library — str module (v4.1.0)
-/// Zero-overhead, C11-compatible string length, equality, prefix/suffix, and formatting helpers.
+/// AXM Standard Library — str module (Production v10.0)
+/// Robust string scanning, line splitting, and SWAR byte helpers.
 
 pub fn string_length(s: str) -> i64 {
   return str_len(s)
@@ -21,6 +21,10 @@ pub fn string_ends_with(s: str, suffix: str) -> bool {
   return str_ends_with(s, suffix)
 }
 
+pub fn string_contains(s: str, sub: str) -> bool {
+  return str_index_of(s, sub, 0) >= 0
+}
+
 pub fn string_or_default(s: str, fallback: str) -> str {
   if str_len(s) == 0 {
     return fallback
@@ -32,7 +36,6 @@ pub fn redact_label(s: str) -> str {
   return redact(s)
 }
 
-/// Zero-copy StrSlice SWAR helpers (v7.0 SINGULARITY)
 pub fn slice_find_byte(s: StrSlice, byte_val: i64) -> i64 {
   return str_slice_find_byte(s, byte_val)
 }

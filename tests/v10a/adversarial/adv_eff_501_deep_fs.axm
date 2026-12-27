@@ -1,0 +1,3 @@
+fn g() -> i32 uses fs.read { return 1 }
+fn f() -> i32 { return g() }
+pub fn main() -> i32 { return f() }

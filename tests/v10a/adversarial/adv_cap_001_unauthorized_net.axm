@@ -1,0 +1,3 @@
+pub fn main() -> void uses net.http {
+  net_fetch("https://api.example.com")
+}

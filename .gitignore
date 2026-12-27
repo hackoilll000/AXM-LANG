@@ -1,10 +1,72 @@
+# Dependencies
 node_modules/
+.pnp/
+.pnp.js
+
+# Build outputs (Node/Vite, AXM compiler, Rust, Android/Gradle)
 build/
 dist/
-coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
+out/
+.next/
+.turbo/
+**/target/
 axm-lang/target/
+archive/rust-legacy/target/
+.gradle/
+app/build/
+
+# Caches & temp files
+coverage/
+.cache/
 .axm-cache/
+.eslintcache
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+__pycache__/
+*.py[cod]
+
+# Logs & OS files
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Archives & large binary artifacts
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+*.7z
+*.rar
+*.apk
+*.aab
+*.so
+*.dylib
+*.dll
+*.exe
+*.o
+*.a
+*.wasm
+
+# Local secrets & environment files
+.env
+.env.*
+!.env.example
+local.properties
+*.pem
+*.key
+*.keystore
+*.jks
+
+# AI Studio internal workspace artifacts
+.aistudio/

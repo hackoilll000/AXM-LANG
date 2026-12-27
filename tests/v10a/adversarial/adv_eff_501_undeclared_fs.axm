@@ -1,0 +1,4 @@
+pub fn main() -> i32 {
+  let content: str = fs_read_file("config.txt")
+  return 0
+}

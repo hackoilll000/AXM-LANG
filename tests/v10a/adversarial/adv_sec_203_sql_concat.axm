@@ -1,0 +1,5 @@
+pub fn query_user(name: str) -> i32 {
+  let q: str = "SELECT * FROM users WHERE name = " + name
+  query { q }
+  return 0
+}

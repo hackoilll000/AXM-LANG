@@ -34,7 +34,7 @@
   ],
   "type": "module",
   "bin": {
-    "axm": "./src/cli/axm.ts"
+    "axm": "./bootstrap/stage0-ts/cli/axm.ts"
   },
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -42,7 +42,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "axm": "tsx src/cli/axm.ts",
+    "axm": "tsx bootstrap/stage0-ts/cli/axm.ts",
     "bootstrap": "bash scripts/bootstrap.sh"
   },
   "dependencies": {

@@ -1,0 +1,5 @@
+fn f(secret: Secret<str>) -> i32 {
+  io.print(secret)
+  return 0
+}
+pub fn main() -> i32 { return 0 }

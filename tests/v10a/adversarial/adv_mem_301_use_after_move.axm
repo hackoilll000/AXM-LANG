@@ -1,0 +1,6 @@
+pub fn main() -> i32 {
+  let x: str = "hello"
+  let y: str = move x
+  let z: str = x
+  return 0
+}

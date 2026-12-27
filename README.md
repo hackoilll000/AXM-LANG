@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/axm-banner.svg" alt="AXM-LANG v4.1.0 — Offline-first, zero-trust systems and hardware synthesis programming language" width="100%" />
+  <img src="./assets/axm-banner.svg" alt="AXM-LANG v10.0.0-alpha — Self-Hosted, Zero-Trust Systems Programming Language" width="100%" />
 </p>
 
 <p align="center">

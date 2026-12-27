@@ -1,0 +1,68 @@
+/// Flagship CLI Tool: axmgrep (Pure AXM implementation)
+/// High-performance pattern matching over files and logs.
+
+import "std/sys"
+import "std/fs"
+import "std/str"
+
+pub fn main() -> i32 uses fs.read, sys.proc {
+  let n: i64 = argc()
+  if n < 3 {
+    io.print("Usage: axmgrep [-c] <pattern> <file_path>")
+    return 1
+  }
+
+  let mut mode_count: bool = false
+  let mut pattern_arg_idx: i64 = 1
+  let mut file_arg_idx: i64 = 2
+
+  let arg1: str = argv(1)
+  if str_eq(arg1, "-c") {
+    mode_count = true
+    pattern_arg_idx = 2
+    file_arg_idx = 3
+  }
+
+  if argc() <= file_arg_idx {
+    io.print("Error: missing file path")
+    return 1
+  }
+
+  let pattern: str = argv(pattern_arg_idx)
+  let filepath: str = argv(file_arg_idx)
+
+  if !file_exists(filepath) {
+    io.print(str_concat("Error: file not found: ", filepath))
+    return 1
+  }
+
+  let content: str = read_text_file(filepath)
+  let mut match_count: i64 = 0
+  let mut line_start: i64 = 0
+  let content_len: i64 = str_len(content)
+
+  let mut i: i64 = 0
+  while i < content_len {
+    let ch: i64 = str_char_at(content, i)
+    if ch == 10 || i == content_len - 1 {
+      let mut extra: i64 = 1
+      if ch == 10 { extra = 0 }
+      let line_len: i64 = i - line_start + extra
+      let line_str: str = str_substr(content, line_start, line_len)
+      if str_index_of(line_str, pattern, 0) >= 0 {
+        match_count = match_count + 1
+        if !mode_count {
+          io.print(line_str)
+        }
+      }
+      line_start = i + 1
+    }
+    i = i + 1
+  }
+
+  if mode_count {
+    io.print(i64_to_str(match_count))
+  }
+
+  return 0
+}

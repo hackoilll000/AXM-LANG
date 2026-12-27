@@ -1,0 +1,6 @@
+type Month = u8 where self >= 1 && self <= 12
+
+pub fn main() -> i32 {
+  let m: Month = 13
+  return 0
+}

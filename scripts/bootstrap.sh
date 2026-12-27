@@ -25,7 +25,7 @@ echo "PASS: Clean build/ wiped; 0 hand-edited .c/.h files in compiler_axm/."
 
 # 2. Stage 0 (TypeScript bootstrap) -> Stage 1
 echo "[Stage 0 -> Stage 1] Compiling compiler_axm/main.axm with Stage-0 TS compiler..."
-npx tsx src/cli/axm.ts build compiler_axm/main.axm --target=native --release --no-cache --out="$BUILD_DIR/axmc_stage1"
+npx tsx bootstrap/stage0-ts/cli/axm.ts build compiler_axm/main.axm --target=native --release --no-cache --out="$BUILD_DIR/axmc_stage1"
 
 # 3. Stage 1 -> Stage 2
 echo "[Stage 1 -> Stage 2] Self-compiling compiler_axm/main.axm with axmc_stage1..."

@@ -1,0 +1,7 @@
+fn mutate(a: mut i64, b: mut i64) -> void { }
+
+pub fn main() -> i32 {
+  let mut x: i64 = 42
+  mutate(mut x, mut x)
+  return 0
+}

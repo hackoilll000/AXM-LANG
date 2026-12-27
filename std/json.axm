@@ -1,5 +1,5 @@
-/// AXM Standard Library — json module (v5.0.0)
-/// Fast, low-allocation JSON field extractor backed by zero-dependency C11 shims.
+/// AXM Standard Library — json module (Production v10.0)
+/// Fast JSON parsing and record attribute extraction.
 
 pub fn has_key(json: str, key: str) -> bool {
   return json_has_key(json, key)
@@ -11,4 +11,14 @@ pub fn get_str(json: str, key: str) -> str {
 
 pub fn get_i64(json: str, key: str) -> i64 {
   return json_get_i64(json, key)
+}
+
+pub fn json_match_record(record: str, field: str, expected: str) -> bool {
+  let val: str = json_get_str(record, field)
+  return str_eq(val, expected)
+}
+
+pub fn json_match_threshold(record: str, field: str, min_val: i64) -> bool {
+  let v: i64 = json_get_i64(record, field)
+  return v >= min_val
 }

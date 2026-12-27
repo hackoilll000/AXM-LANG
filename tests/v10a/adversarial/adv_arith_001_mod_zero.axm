@@ -1,0 +1,4 @@
+pub fn main() -> i32 {
+  let x: i64 = 100 % 0
+  return 0
+}
