@@ -411,6 +411,57 @@ fn parse_block(p: AstPool, t: LexerTokens, file: str, out_start_cnt: VecI64) -> 
   vec_i64_set(out_start_cnt, 1, cnt)
 }
 
+fn scan_query_block(p: AstPool, t: LexerTokens, file: str) -> void {
+  let qln: i64 = cur_line(t)
+  let qcl: i64 = cur_col(t)
+  advance(t)
+  if !eat_text(t, "{") { return }
+  let mut depth: i64 = 1
+  let mut bad_concat: i64 = 0
+  let mut bad_interp: i64 = 0
+  let mut bad_ln: i64 = qln
+  let mut bad_cl: i64 = qcl
+  while peek_kind(t, 0) != tk_eof() && depth > 0 {
+    let tk: i64 = peek_kind(t, 0)
+    let tx: str = peek_text(t, 0)
+    let tln: i64 = cur_line(t)
+    let tcl: i64 = cur_col(t)
+    if str_eq(tx, "{") {
+      if depth == 1 && bad_interp == 0 {
+        bad_interp = 1
+        bad_ln = tln
+        bad_cl = tcl
+      }
+      depth = depth + 1
+      advance(t)
+      continue
+    }
+    if str_eq(tx, "}") {
+      depth = depth - 1
+      advance(t)
+      continue
+    }
+    if tk == tk_op() && str_eq(tx, "+") && bad_concat == 0 {
+      bad_concat = 1
+      bad_ln = tln
+      bad_cl = tcl
+    }
+    if tk == tk_str() && str_index_of(tx, "{", 0) >= 0 && str_index_of(tx, "}", 0) >= 0 && bad_interp == 0 {
+      bad_interp = 1
+      bad_ln = tln
+      bad_cl = tcl
+    }
+    advance(t)
+  }
+  if (bad_concat != 0 || bad_interp != 0) && vec_i64_get(p.sec_flags, 0) != 0 {
+    let mut reason: str = "unparameterized {expr} interpolation inside SQL query"
+    if bad_concat != 0 {
+      reason = "string concatenation (+) inside SQL query"
+    }
+    add_diag(p, "AXM-SEC-203", str_concat("SQL injection risk: ", str_concat(reason, ". Use bound parameters (:param) instead.")), file, bad_ln, bad_cl, 1)
+  }
+}
+
 fn parse_stmt(p: AstPool, t: LexerTokens, file: str) -> i64 {
   let ln: i64 = cur_line(t)
   let cl: i64 = cur_col(t)
@@ -645,6 +696,11 @@ fn parse_stmt(p: AstPool, t: LexerTokens, file: str) -> i64 {
     let bc: i64 = vec_i64_get(sc, 1)
     vec_i64_free(sc)
     return add_stmt(p, sk_scope(), 0, bs, bc, 0, 0, 0, svar, "", ln, cl)
+  }
+
+  if at_text(t, "query") && str_eq(peek_text(t, 1), "{") {
+    scan_query_block(p, t, file)
+    return add_stmt(p, sk_expr(), add_expr(p, ek_int(), 0, 0, 0, "0", ln, cl), 0, 0, 0, 0, 0, "", "", ln, cl)
   }
 
   let lhs: i64 = parse_expr(p, t, file, 1)
@@ -1018,6 +1074,32 @@ pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir:
           }
         }
       }
+      continue
+    }
+
+    if at_text(t, "api") || at_text(t, "server") {
+      advance(t)
+      while peek_kind(t, 0) != tk_eof() && !at_text(t, "{") {
+        advance(t)
+      }
+      if eat_text(t, "{") {
+        let mut depth: i64 = 1
+        while peek_kind(t, 0) != tk_eof() && depth > 0 {
+          if at_text(t, "query") && str_eq(peek_text(t, 1), "{") {
+            scan_query_block(p, t, file_path)
+            continue
+          }
+          if eat_text(t, "{") { depth = depth + 1 }
+          else {
+            if eat_text(t, "}") { depth = depth - 1 } else { advance(t) }
+          }
+        }
+      }
+      continue
+    }
+
+    if at_text(t, "query") && str_eq(peek_text(t, 1), "{") {
+      scan_query_block(p, t, file_path)
       continue
     }
 

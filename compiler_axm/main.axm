@@ -10,12 +10,14 @@ import "codegen_c11"
 import "codegen_wasm"
 
 fn print_usage() -> void {
-  io.print("axmc 10.0.0 — Self-Hosted AXM-LANG Native Compiler (AYUSH MONDAL / Apache-2.0)")
+  io.print("axmc 10.0.0-alpha — Canonical Self-Hosted AXM-LANG Compiler (AYUSH MONDAL / Apache-2.0)")
+  io.print("Backend: ISO C11 (gcc/clang) + experimental freestanding .wasm emitter")
   io.print("Usage:")
   io.print("  axmc version")
   io.print("  axmc check <file.axm> [--incremental] [--toml=<path>] [--format=json]")
-  io.print("  axmc build <file.axm> [--target=native|wasm] [--release] [--debug] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>]")
+  io.print("  axmc build <file.axm> [--target=native|wasm] [--release] [--debug] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>] [--format=json]")
   io.print("  axmc run <file.axm> [--release] [--debug] [--toml=<path>]")
+  io.print("  axmc fmt <file.axm> [--check] [--write] [--format=json]")
   io.print("  axmc test <file.axm> [--changed] [--prop] [--runs=<N>] [--replay=<seed>] [--toml=<path>]")
 }
 
@@ -651,28 +653,210 @@ fn write_cache_snapshot(pool: AstPool, input_file: str, toml_path: str, kind: st
   strbuf_free(sb)
 }
 
-fn print_diagnostics(p: AstPool, as_json: i64) -> void {
+fn push_json_escaped(sb: StrBuf, s: str) -> void {
+  let n: i64 = str_len(s)
+  for i in 0..n {
+    let ch: i64 = str_char_at(s, i)
+    if ch == 34 {
+      strbuf_push(sb, "\\\"")
+    } else {
+      if ch == 92 {
+        strbuf_push(sb, "\\\\")
+      } else {
+        if ch == 10 {
+          strbuf_push(sb, "\\n")
+        } else {
+          if ch == 13 {
+            strbuf_push(sb, "\\r")
+          } else {
+            if ch == 9 {
+              strbuf_push(sb, "\\t")
+            } else {
+              strbuf_push_char(sb, ch)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn hint_for_diag(code: str) -> str {
+  if str_eq(code, "AXM-SEC-201") {
+    return "Sanitize Secret<T> values with sha256(...), encrypt(...), redact(...), or ct_eq(...) before logging or output."
+  }
+  if str_eq(code, "AXM-SEC-202") {
+    return "Replace == or != on Secret<T> with constant-time ct_eq(a, b)."
+  }
+  if str_eq(code, "AXM-SEC-203") {
+    return "Use bound SQL parameters (:param) inside query { ... } instead of + concatenation or {expr} interpolation."
+  }
+  if str_eq(code, "AXM-CAP-001") {
+    return "Grant only the minimum required capability in axm.toml [capabilities] or remove the gated call."
+  }
+  if str_eq(code, "AXM-ARITH-001") {
+    return "Guard divisors with a non-zero check or require divisor != 0 precondition before dividing."
+  }
+  if str_eq(code, "AXM-MEM-301") {
+    return "Do not read or move a binding after ownership was transferred via move."
+  }
+  if str_eq(code, "AXM-MEM-302") {
+    return "Avoid simultaneous mut/move and shared borrows of the same variable in a single call."
+  }
+  if str_eq(code, "AXM-LIN-303") {
+    return "Consume the linear value along every control-flow path via move, .join(), .await(), race(), or timeout()."
+  }
+  if str_eq(code, "AXM-LIN-304") {
+    return "Consume each linear value at most once."
+  }
+  if str_eq(code, "AXM-REF-401") {
+    return "Pass a value that satisfies the target refinement type predicate."
+  }
+  if str_eq(code, "AXM-EFF-501") {
+    return "Declare the required effect in 'needs { ... }' or handle it with 'provide { ... }'."
+  }
+  return "Inspect the highlighted source span and resolve the reported issue."
+}
+
+fn patch_for_diag(code: str) -> str {
+  if str_eq(code, "AXM-SEC-201") { return "redact(secret)" }
+  if str_eq(code, "AXM-SEC-202") { return "ct_eq(a, b)" }
+  if str_eq(code, "AXM-SEC-203") { return ":param" }
+  return ""
+}
+
+fn trim_ws_fmt(s: str) -> str {
+  let n: i64 = str_len(s)
+  let mut a: i64 = 0
+  let mut b: i64 = n
+  while a < b && (str_char_at(s, a) == 32 || str_char_at(s, a) == 9 || str_char_at(s, a) == 13) {
+    a = a + 1
+  }
+  while b > a && (str_char_at(s, b - 1) == 32 || str_char_at(s, b - 1) == 9 || str_char_at(s, b - 1) == 13) {
+    b = b - 1
+  }
+  return str_substr(s, a, b)
+}
+
+fn format_axm_source(src: str) -> str {
+  let n: i64 = str_len(src)
+  let out: StrBuf = strbuf_with_capacity(n + 32)
+  let mut indent: i64 = 0
+  let mut pos: i64 = 0
+  let mut prev_blank: i64 = 1
+  let mut wrote_any: i64 = 0
+
+  while pos < n {
+    let mut nl: i64 = str_index_of(src, "\n", pos)
+    if nl < 0 { nl = n }
+    let line: str = trim_ws_fmt(str_substr(src, pos, nl))
+    pos = nl + 1
+
+    if str_len(line) == 0 {
+      if wrote_any != 0 && prev_blank == 0 {
+        strbuf_push(out, "\n")
+        prev_blank = 1
+      }
+      continue
+    }
+
+    let c0: i64 = str_char_at(line, 0)
+    if c0 == 125 || c0 == 93 {
+      if indent > 0 { indent = indent - 1 }
+    }
+    for ii in 0..indent {
+      strbuf_push(out, "  ")
+    }
+    strbuf_push(out, line)
+    strbuf_push(out, "\n")
+    wrote_any = 1
+    prev_blank = 0
+
+    if c0 != 35 {
+      let mut opens: i64 = 0
+      let mut closes: i64 = 0
+      let mut in_str: i64 = 0
+      let mut esc: i64 = 0
+      let ln_len: i64 = str_len(line)
+      for ci in 0..ln_len {
+        let ch: i64 = str_char_at(line, ci)
+        if esc != 0 {
+          esc = 0
+          continue
+        }
+        if ch == 92 && in_str != 0 {
+          esc = 1
+          continue
+        }
+        if ch == 34 {
+          if in_str == 0 { in_str = 1 } else { in_str = 0 }
+          continue
+        }
+        if in_str == 0 {
+          if ch == 35 { break }
+          if ch == 123 { opens = opens + 1 }
+          if ch == 125 { closes = closes + 1 }
+        }
+      }
+      if opens > closes {
+        indent = indent + (opens - closes)
+      }
+    }
+  }
+  let res_raw: str = strbuf_finish(out)
+  strbuf_free(out)
+  let rlen: i64 = str_len(res_raw)
+  let mut end_idx: i64 = rlen
+  while end_idx > 1 && str_char_at(res_raw, end_idx - 1) == 10 && str_char_at(res_raw, end_idx - 2) == 10 {
+    end_idx = end_idx - 1
+  }
+  if end_idx < rlen {
+    return str_substr(res_raw, 0, end_idx)
+  }
+  return res_raw
+}
+
+fn print_diagnostics(p: AstPool, input_file: str, as_json: i64) -> void {
   let n: i64 = vec_i64_len(p.diag_err)
   if as_json != 0 {
     let sb: StrBuf = strbuf_new()
     strbuf_push(sb, "{\"ok\":")
     if has_errors(p) { strbuf_push(sb, "false") } else { strbuf_push(sb, "true") }
-    strbuf_push(sb, ",\"diagnostics\":[")
+    strbuf_push(sb, ",\"file\":\"")
+    push_json_escaped(sb, input_file)
+    strbuf_push(sb, "\",\"compiler\":\"axmc\",\"backend\":\"c11\",\"diagnostics\":[")
     for i in 0..n {
       if i > 0 { strbuf_push(sb, ",") }
+      let dcode: str = vec_str_get(p.diag_code, i)
+      let dmsg: str = vec_str_get(p.diag_msg, i)
+      let dfile: str = vec_str_get(p.diag_file, i)
+      let dline: i64 = vec_i64_get(p.diag_line, i)
+      let dcol: i64 = vec_i64_get(p.diag_col, i)
+      let dhint: str = hint_for_diag(dcode)
+      let dpatch: str = patch_for_diag(dcode)
       strbuf_push(sb, "{\"code\":\"")
-      strbuf_push(sb, vec_str_get(p.diag_code, i))
+      push_json_escaped(sb, dcode)
       strbuf_push(sb, "\",\"severity\":\"")
       if vec_i64_get(p.diag_err, i) != 0 { strbuf_push(sb, "error") } else { strbuf_push(sb, "warning") }
       strbuf_push(sb, "\",\"file\":\"")
-      strbuf_push(sb, vec_str_get(p.diag_file, i))
+      push_json_escaped(sb, dfile)
       strbuf_push(sb, "\",\"line\":")
-      strbuf_push_i64(sb, vec_i64_get(p.diag_line, i))
+      strbuf_push_i64(sb, dline)
+      strbuf_push(sb, ",\"column\":")
+      strbuf_push_i64(sb, dcol)
       strbuf_push(sb, ",\"col\":")
-      strbuf_push_i64(sb, vec_i64_get(p.diag_col, i))
+      strbuf_push_i64(sb, dcol)
       strbuf_push(sb, ",\"message\":\"")
-      strbuf_push(sb, vec_str_get(p.diag_msg, i))
-      strbuf_push(sb, "\"}")
+      push_json_escaped(sb, dmsg)
+      strbuf_push(sb, "\",\"hint\":\"")
+      push_json_escaped(sb, dhint)
+      strbuf_push(sb, "\"")
+      if !str_eq(dpatch, "") {
+        strbuf_push(sb, ",\"suggested_fix\":\"")
+        push_json_escaped(sb, dpatch)
+        strbuf_push(sb, "\"")
+      }
+      strbuf_push(sb, "}")
     }
     strbuf_push(sb, "]}\n")
     sys_print_raw(strbuf_finish(sb))
@@ -763,6 +947,8 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   let mut prop_mode: i64 = 0
   let mut incremental: i64 = 0
   let mut changed_mode: i64 = 0
+  let mut fmt_check: i64 = 0
+  let mut fmt_write: i64 = 0
   let mut prop_runs: str = ""
   let mut replay_seed: str = ""
 
@@ -794,7 +980,17 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
       ai = ai + 1
       continue
     }
-    if str_eq(a, "--format=json") {
+    if str_eq(a, "--check") {
+      fmt_check = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--write") {
+      fmt_write = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--format=json") || str_eq(a, "--json") {
       as_json = 1
       ai = ai + 1
       continue
@@ -865,6 +1061,51 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     return 2
   }
 
+  if str_eq(cmd, "fmt") {
+    if !fs_exists(input_file) {
+      sys_eprintln(str_concat("error: file not found: ", input_file))
+      return 2
+    }
+    let orig: str = fs_read_file(input_file)
+    let formatted: str = format_axm_source(orig)
+    let changed: bool = !str_eq(formatted, orig)
+    if fmt_write != 0 && changed {
+      fs_write_file(input_file, formatted)
+    }
+    if as_json != 0 {
+      let jsb: StrBuf = strbuf_new()
+      strbuf_push(jsb, "{\"ok\":")
+      if fmt_check != 0 && changed { strbuf_push(jsb, "false") } else { strbuf_push(jsb, "true") }
+      strbuf_push(jsb, ",\"command\":\"fmt\",\"file\":\"")
+      push_json_escaped(jsb, input_file)
+      strbuf_push(jsb, "\",\"changed\":")
+      if changed { strbuf_push(jsb, "true") } else { strbuf_push(jsb, "false") }
+      strbuf_push(jsb, "}\n")
+      sys_print_raw(strbuf_finish(jsb))
+      strbuf_free(jsb)
+    } else {
+      if fmt_check != 0 {
+        if changed {
+          io.print("[axmc fmt] {input_file}: NEEDS FORMATTING")
+        } else {
+          io.print("[axmc fmt] {input_file}: OK")
+        }
+      } else {
+        if fmt_write != 0 {
+          if changed {
+            io.print("[axmc fmt] {input_file}: formatted")
+          } else {
+            io.print("[axmc fmt] {input_file}: unchanged")
+          }
+        } else {
+          sys_print_raw(formatted)
+        }
+      }
+    }
+    if fmt_check != 0 && changed { return 1 }
+    return 0
+  }
+
   let t0: i64 = sys_time_ms()
   let pool: AstPool = ast_pool_new()
   load_manifest_toml(pool, input_file, toml_path)
@@ -881,7 +1122,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     vec_i64_free(dummy_td)
     if has_errors(pool) {
       write_cache_snapshot(pool, input_file, toml_path, "inc", 0)
-      print_diagnostics(pool, as_json)
+      print_diagnostics(pool, input_file, as_json)
       vec_i64_free(stats)
       return 1
     }
@@ -890,7 +1131,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     let rechecked: i64 = vec_i64_get(stats, 1)
     vec_i64_free(stats)
     if as_json != 0 {
-      print_diagnostics(pool, 1)
+      print_diagnostics(pool, input_file, 1)
     } else {
       let dt: i64 = sys_time_ms() - t0
       io.print("OK ({input_file}) checked in {dt} ms (reused {reused} functions, rechecked {rechecked} functions)")
@@ -903,7 +1144,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     run_cached_analysis(pool, input_file, toml_path, "test", stats, test_dirty, 1, 1)
     if has_errors(pool) {
       write_cache_snapshot(pool, input_file, toml_path, "test", 0)
-      print_diagnostics(pool, as_json)
+      print_diagnostics(pool, input_file, as_json)
       vec_i64_free(test_dirty)
       vec_i64_free(stats)
       return 1
@@ -985,13 +1226,13 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   optimize_ast(pool)
 
   if has_errors(pool) {
-    print_diagnostics(pool, as_json)
+    print_diagnostics(pool, input_file, as_json)
     return 1
   }
 
   if str_eq(cmd, "check") {
     if as_json != 0 {
-      print_diagnostics(pool, 1)
+      print_diagnostics(pool, input_file, 1)
     } else {
       let dt: i64 = sys_time_ms() - t0
       io.print("OK ({input_file}) checked in {dt} ms")

@@ -22,7 +22,7 @@ import { runAllAxmTests } from '../axm/tests';
 import { runEcosystemChecks } from './ecosystem_checks';
 import { startAxmLsp } from './lsp';
 
-const AXM_VERSION = '9.0.0';
+const AXM_VERSION = '10.0.0-alpha';
 
 type OutputFormat = 'human' | 'json';
 type BuildTarget = 'c11' | 'llvm' | 'native' | 'web' | 'sv' | 'wgsl';
@@ -193,7 +193,8 @@ function serializeDiagnostics(diags: Diagnostic[]) {
 function printUsage(): void {
   process.stdout.write(
     [
-      'AXM v8.0 OMNI-SOVEREIGN Toolchain (axm)',
+      'AXM v10.0-alpha Stage-0 Bootstrap & Workbench CLI (axm)',
+      'Canonical compiler: compiler_axm/ (axmc) · Backend: ISO C11 (gcc/clang) + experimental .wasm',
       '',
       'Usage:',
       '  axm new <project_name>',
@@ -204,10 +205,10 @@ function printUsage(): void {
       '  axm sim <file.axm|rv32i|alu8> [--cycles=N] [--stim=<json>] [--format=json|human]',
       '  axm pkg <init|add|verify> [path] [--dir=<project>] [--format=json|human]',
       '  axm lsp',
-      '  axm bench [--format=json|human]',
+      '  axm bench [--track=A|MT|B] [--warmup=N] [--runs=N] [--format=json|human]',
       '  axm repl',
       '  axm dev <file.axm> [--port=3001] [--toml=axm.toml]',
-      '  axm test [--format=json|human]',
+      '  axm test [--unit-only] [--format=json|human]',
       '',
     ].join('\n')
   );
@@ -959,12 +960,16 @@ axm fmt main.axm --check
       }
 
       case 'bench': {
-        const benchScript = path.resolve(path.dirname(process.argv[1] || '.'), '../../benchmarks/run_benchmarks.ts');
-        const resolvedBench = fs.existsSync(benchScript) ? benchScript : path.resolve('benchmarks/run_benchmarks.ts');
+        const fairCandidate = path.resolve(path.dirname(process.argv[1] || '.'), '../../benchmarks/fair_bench.ts');
+        const resolvedBench = fs.existsSync(fairCandidate) ? fairCandidate : path.resolve('benchmarks/fair_bench.ts');
         if (!fs.existsSync(resolvedBench)) {
           emitError(format, `Benchmark runner not found at ${resolvedBench}`);
         }
-        const benchArgs = format === 'json' ? ['--format=json'] : [];
+        const benchArgs: string[] = [];
+        if (format === 'json') benchArgs.push('--format=json');
+        if (typeof args.flags.track === 'string') benchArgs.push(`--track=${args.flags.track}`);
+        if (typeof args.flags.warmup === 'string') benchArgs.push(`--warmup=${args.flags.warmup}`);
+        if (typeof args.flags.runs === 'string') benchArgs.push(`--runs=${args.flags.runs}`);
         const res = spawnSync(process.execPath, [...process.execArgv, resolvedBench, ...benchArgs], {
           stdio: 'inherit',
           env: process.env,
@@ -974,7 +979,7 @@ axm fmt main.axm --check
 
       case 'test': {
         const unitResults = runAllAxmTests();
-        const ecoResults = runEcosystemChecks();
+        const ecoResults = args.flags['unit-only'] ? [] : runEcosystemChecks();
         const results = [...unitResults, ...ecoResults.map((r, i) => ({ ...r, id: unitResults.length + i + 1 }))];
         const passed = results.filter((r) => r.passed).length;
         const failed = results.filter((r) => !r.passed);

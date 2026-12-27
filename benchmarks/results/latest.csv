@@ -1,35 +1,45 @@
-track,workload,language,role,threads,loc,total_lines,warmup,runs,min_ms,median_ms,mean_ms,stddev_ms,rss_kb,bin_bytes,compile_ms,parity_ok,flags,stdout
-Track A,A1_int_arith_50m,AXM (Stage-0 GCC),identical,1,10,10,5,20,13.607,14.239,14.676,1.041,4356,14480,275.2,true,-O3 -march=native -flto -s -std=c11,arith=3751756689279680
-Track A,A1_int_arith_50m,AXM (Self-Host GCC),identical,1,10,10,5,20,13.353,13.912,14.031,0.583,4040,14480,292.7,true,-O3 -march=native -flto -s -std=c11,arith=3751756689279680
-Track A,A1_int_arith_50m,C (GCC),identical,1,12,12,5,20,13.451,13.683,14.634,2.971,4356,14480,178.1,true,-O3 -march=native -flto -s -std=c11,arith=3751756689279680
-Track A,A1_int_arith_50m,C++20 (G++),identical,1,12,12,5,20,13.542,13.751,13.798,0.19,4340,14480,240.7,true,-O3 -march=native -flto -s -std=c++20,arith=3751756689279680
-Track A,A2_collatz_3m_1t,AXM (Stage-0 GCC),identical,1,19,19,5,20,889.838,897.682,900.805,11.414,4204,14480,216.5,true,-O3 -march=native -flto -s -std=c11,collatz=428343467
-Track A,A2_collatz_3m_1t,AXM (Self-Host GCC),identical,1,19,19,5,20,929.104,950.746,969.413,46.404,4360,14480,290.3,true,-O3 -march=native -flto -s -std=c11,collatz=428343467
-Track A,A2_collatz_3m_1t,C (GCC),identical,1,17,17,5,20,818.009,833.562,839.852,20.029,4336,14480,177.1,true,-O3 -march=native -flto -s -std=c11,collatz=428343467
-Track A,A2_collatz_3m_1t,C++20 (G++),identical,1,17,17,5,20,816.014,824.332,826.274,6.559,4360,14480,243.7,true,-O3 -march=native -flto -s -std=c++20,collatz=428343467
-Track A,A3_gemm_512_tiled_1t,AXM (Stage-0 GCC),identical 32x32 tiled,1,59,59,5,20,52.796,53.69,54.573,2.312,10524,14496,300.8,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
-Track A,A3_gemm_512_tiled_1t,AXM (Self-Host GCC),identical 32x32 tiled,1,59,59,5,20,72.71,73.34,73.601,0.941,12268,14520,468.1,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
-Track A,A3_gemm_512_tiled_1t,C (GCC),identical 32x32 tiled,1,45,45,5,20,57.658,58.646,59.696,3.233,10376,14496,230.4,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
-Track A,A3_gemm_512_tiled_1t,C++20 (G++),identical 32x32 tiled,1,41,41,5,20,80.564,83.782,84.232,2.978,13336,14600,690.1,true,-O3 -march=native -flto -s -std=c++20,gemm=29589881
-Track A,A4_nbody_2000_soa_1t,AXM (Stage-0 GCC),identical SoA,1,53,53,5,20,423.424,466.697,503.476,79.688,4672,14520,303.8,true,-O3 -march=native -flto -s -std=c11,nbody=14993
-Track A,A4_nbody_2000_soa_1t,C (GCC),identical SoA,1,42,42,5,20,537.864,556.522,557.535,10.638,4676,14504,408.7,true,-O3 -march=native -flto -s -std=c11,nbody=14993
-Track A,A4_nbody_2000_soa_1t,C++20 (G++),identical SoA,1,36,36,5,20,411.129,424.293,429.559,14.104,7264,14624,946.6,true,-O3 -march=native -flto -s -std=c++20,nbody=14993
-Track A,A5_collatz_3m_mt,AXM @compute (2T),parallel identical,2,19,19,5,20,466.283,630.464,613.287,48.775,6016,14512,226,true,-O3 -march=native -flto -s -fopenmp -std=c11,collatz=428343467
-Track A,A5_collatz_3m_mt,AXM Self-Host (2T),parallel identical,2,19,19,5,20,490.673,573.766,578.069,62.962,6132,14504,374.9,true,-O3 -march=native -flto -s -fopenmp -std=c11,collatz=428343467
-Track A,A5_collatz_3m_mt,C OpenMP (2T),parallel identical,2,18,18,5,20,454.868,594.659,578.636,78.146,6432,14504,208.3,true,-O3 -march=native -flto -s -fopenmp -std=c11,collatz=428343467
-Track A,A5_collatz_3m_mt,C++20 OpenMP (2T),parallel identical,2,18,18,5,20,460.306,615.241,591.61,65.619,6632,14504,265.2,true,-O3 -march=native -flto -s -fopenmp -std=c++20,collatz=428343467
-Track B,B1_gemm_512_ergo,AXM (@fast naive),auto-tiled,1,33,33,5,20,58.39,59.43,59.867,1.571,10488,14496,326.5,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
-Track B,B1_gemm_512_ergo,C (naive i-j-k),naive,1,25,25,5,20,153.666,167.445,166.66,6.04,10516,14496,215.8,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
-Track B,B1_gemm_512_ergo,C++20 (naive i-j-k),naive,1,22,22,5,20,495.865,531.668,535.069,22.889,13316,14600,645.6,true,-O3 -march=native -flto -s -std=c++20,gemm=29589881
-Track B,B1_gemm_512_ergo,C (hand-tiled 32x32),hand-tuned,1,45,45,5,20,57.044,58.267,58.427,0.996,10428,14496,225.8,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
-Track B,B1_gemm_512_ergo,C++20 (hand-tiled 32x32),hand-tuned,1,41,41,5,20,78.261,79.321,80.579,2.63,13312,14600,653.4,true,-O3 -march=native -flto -s -std=c++20,gemm=29589881
-Track B,B2_nbody_2000_ergo,AXM (soa_alloc<Body>),ergonomic SoA,1,53,53,5,20,404.075,420.916,456.94,62.859,4844,14520,423.2,true,-O3 -march=native -flto -s -std=c11,nbody=14993
-Track B,B2_nbody_2000_ergo,C (naive AoS),naive AoS,1,34,34,5,20,481.047,495.912,496.508,8.884,4888,14504,256,true,-O3 -march=native -flto -s -std=c11,nbody=14993
-Track B,B2_nbody_2000_ergo,C++20 (naive AoS),naive AoS,1,33,33,5,20,404.487,420.701,420.997,9.679,7252,14504,832.5,true,-O3 -march=native -flto -s -std=c++20,nbody=14993
-Track B,B2_nbody_2000_ergo,C (hand-tuned SoA),hand-tuned SoA,1,42,42,5,20,536.079,552.033,554.148,10.138,4700,14504,268.3,true,-O3 -march=native -flto -s -std=c11,nbody=14993
-Track B,B2_nbody_2000_ergo,C++20 (hand-tuned SoA),hand-tuned SoA,1,36,36,5,20,408.795,414.341,417.194,6.915,7124,14624,885.2,true,-O3 -march=native -flto -s -std=c++20,nbody=14993
-Track B,B3_collatz_3m_ergo,AXM (@compute 2T),1-annotation MT,2,19,19,5,20,468.803,609.983,619.388,103.064,6416,14512,261.6,true,-O3 -march=native -flto -s -fopenmp -std=c11,collatz=428343467
-Track B,B3_collatz_3m_ergo,C (1T baseline),serial,1,17,17,5,20,818.279,834.491,837.227,12.398,4336,14480,173.9,true,-O3 -march=native -flto -s -std=c11,collatz=428343467
-Track B,B3_collatz_3m_ergo,C++20 (1T baseline),serial,1,17,17,5,20,820.378,840.521,845.175,17.908,4276,14480,256.9,true,-O3 -march=native -flto -s -std=c++20,collatz=428343467
-Track B,B3_collatz_3m_ergo,C (explicit OpenMP 2T),hand-parallel,2,18,18,5,20,459.825,659.285,631.461,65.306,6316,14504,208.6,true,-O3 -march=native -flto -s -fopenmp -std=c11,collatz=428343467
-Track B,B3_collatz_3m_ergo,C++20 (explicit OpenMP 2T),hand-parallel,2,18,18,5,20,458.421,651.462,622.767,57.341,6160,14504,284.8,true,-O3 -march=native -flto -s -fopenmp -std=c++20,collatz=428343467
+track,workload,language,role,status,threads,loc,total_lines,warmup,runs,kernel_min_ms,kernel_median_ms,kernel_mean_ms,kernel_stddev_ms,wall_min_ms,wall_median_ms,wall_mean_ms,wall_stddev_ms,rss_kb,bin_bytes,compile_ms,parity_ok,flags,stdout
+Track A,A1_int_arith_50m,AXM (Self-Host GCC),identical,OK,1,13,13,5,20,11.009,11.181,11.537,0.89,13.772,14.112,14.584,1.08,4372,14528,363.3,true,-O3 -march=native -flto -s -std=c11,arith=3751756689279680
+Track A,A1_int_arith_50m,AXM (Stage-0 GCC),identical,OK,1,13,13,5,20,10.942,11.169,11.184,0.146,13.675,14.102,14.107,0.238,4280,14528,290,true,-O3 -march=native -flto -s -std=c11,arith=3751756689279680
+Track A,A1_int_arith_50m,C (GCC),identical,OK,1,21,21,5,20,10.931,11.15,11.421,0.599,13.803,14.142,14.423,0.749,4356,14496,188.7,true,-O3 -march=native -flto -s -std=c11,arith=3751756689279680
+Track A,A1_int_arith_50m,C (Clang),identical,SKIPPED (not installed),1,21,21,5,20,,,,,,,,,,,,,N/A,
+Track A,A1_int_arith_50m,C++20 (G++),identical,OK,1,20,20,5,20,11.01,11.145,11.648,1.56,15.092,15.337,15.905,1.657,7084,14496,1098.5,true,-O3 -march=native -flto -s -std=c++20,arith=3751756689279680
+Track A,A1_int_arith_50m,Rust,identical,SKIPPED (not installed),1,12,12,5,20,,,,,,,,,,,,,N/A,
+Track A,A1_int_arith_50m,Go,identical,SKIPPED (not installed),1,13,13,5,20,,,,,,,,,,,,,N/A,
+Track A,A1_int_arith_50m,Python 3,interpreted baseline,OK,1,9,9,1,2,12896.209,13023.952,13023.952,180.656,12923.322,13050.385,13050.385,179.694,17332,256,0,true,python3 (CPython),arith=3751756689279680
+Track A,A2_collatz_3m_1t,AXM (Self-Host GCC),identical,OK,1,22,22,5,20,874.757,881.677,884.354,13.394,877.507,884.606,887.219,13.412,4312,14528,352,true,-O3 -march=native -flto -s -std=c11,collatz=428343467
+Track A,A2_collatz_3m_1t,AXM (Stage-0 GCC),identical,OK,1,22,22,5,20,824.681,842.12,867.053,47.971,827.565,845.197,870.307,48.305,4380,14528,227.6,true,-O3 -march=native -flto -s -std=c11,collatz=428343467
+Track A,A2_collatz_3m_1t,C (GCC),identical,OK,1,26,26,5,20,818.423,834.167,844.978,27.392,821.29,837.119,848.107,27.586,4224,14496,187.5,true,-O3 -march=native -flto -s -std=c11,collatz=428343467
+Track A,A2_collatz_3m_1t,C (Clang),identical,SKIPPED (not installed),1,26,26,5,20,,,,,,,,,,,,,N/A,
+Track A,A2_collatz_3m_1t,C++20 (G++),identical,OK,1,25,25,5,20,910.469,959.143,957.505,29.82,916.22,963.766,962.867,29.824,6988,14496,1088.3,true,-O3 -march=native -flto -s -std=c++20,collatz=428343467
+Track A,A2_collatz_3m_1t,Rust,identical,SKIPPED (not installed),1,17,17,5,20,,,,,,,,,,,,,N/A,
+Track A,A2_collatz_3m_1t,Go,identical,SKIPPED (not installed),1,18,18,5,20,,,,,,,,,,,,,N/A,
+Track A,A2_collatz_3m_1t,Python 3,interpreted baseline,OK,1,16,16,0,1,68329.356,68329.356,68329.356,0,68357.145,68357.145,68357.145,0,16504,369,0,true,python3 (CPython),collatz=428343467
+Track A,A3a_gemm_512_naive_1t,AXM (Self-Host GCC),identical naive i-j-k,OK,1,35,35,2,10,503.265,522.004,519.324,14.785,521.086,539.619,537.337,14.863,11644,14560,560.9,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
+Track A,A3a_gemm_512_naive_1t,AXM (Stage-0 GCC),identical naive i-j-k,OK,1,35,35,2,10,144.672,153.525,156.84,9.546,161.357,170.262,173.923,10.009,10500,14536,306.9,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
+Track A,A3a_gemm_512_naive_1t,C (GCC),identical naive i-j-k,OK,1,33,33,2,10,149.483,173.002,172.842,10.3,162.815,187.481,186.622,10.367,10528,14512,238.3,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
+Track A,A3a_gemm_512_naive_1t,C (Clang),identical naive i-j-k,SKIPPED (not installed),1,33,33,2,10,,,,,,,,,,,,,N/A,
+Track A,A3a_gemm_512_naive_1t,C++20 (G++),identical naive i-j-k,OK,1,29,29,2,10,517.335,563.971,571.472,48.27,536.59,585.097,591.115,49.219,13280,14616,1388.1,true,-O3 -march=native -flto -s -std=c++20,gemm=29589881
+Track A,A3a_gemm_512_naive_1t,Rust,identical naive i-j-k,SKIPPED (not installed),1,25,25,2,10,,,,,,,,,,,,,N/A,
+Track A,A3a_gemm_512_naive_1t,Go,identical naive i-j-k,SKIPPED (not installed),1,25,25,2,10,,,,,,,,,,,,,N/A,
+Track A,A3b_gemm_512_tiled_1t,AXM (Self-Host GCC),identical 32x32 tiled,OK,1,62,62,5,20,56.912,58.574,59.415,2.384,74.051,76.401,77.259,2.742,12096,14560,580.5,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
+Track A,A3b_gemm_512_tiled_1t,AXM (Stage-0 GCC),identical 32x32 tiled,OK,1,62,62,5,20,37.325,38.887,39.968,2.296,54.147,58.197,58.675,3.394,10444,14536,347.1,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
+Track A,A3b_gemm_512_tiled_1t,C (GCC),identical 32x32 tiled,OK,1,50,50,5,20,45.389,47.279,47.421,1.483,57.638,60.392,61.225,2.891,10436,14512,273.6,true,-O3 -march=native -flto -s -std=c11,gemm=29589881
+Track A,A3b_gemm_512_tiled_1t,C (Clang),identical 32x32 tiled,SKIPPED (not installed),1,50,50,5,20,,,,,,,,,,,,,N/A,
+Track A,A3b_gemm_512_tiled_1t,C++20 (G++),identical 32x32 tiled,OK,1,45,45,5,20,60.69,61.748,62.886,3.762,78.44,79.879,81.286,4.206,13280,14616,1311.6,true,-O3 -march=native -flto -s -std=c++20,gemm=29589881
+Track A,A3b_gemm_512_tiled_1t,Rust,identical 32x32 tiled,SKIPPED (not installed),1,44,44,5,20,,,,,,,,,,,,,N/A,
+Track A,A3b_gemm_512_tiled_1t,Go,identical 32x32 tiled,SKIPPED (not installed),1,38,38,5,20,,,,,,,,,,,,,N/A,
+Track A,A4a_nbody_2000_soa_1t,AXM (Self-Host GCC),identical SoA,OK,1,55,55,2,5,407.427,425.522,424.318,11.15,410.872,429.163,427.887,11.167,4828,14568,518.3,true,-O3 -march=native -flto -s -std=c11,nbody=14993
+Track A,A4a_nbody_2000_soa_1t,AXM (Stage-0 GCC),identical SoA,OK,1,55,55,2,5,408.975,420.26,421.327,9.468,413.911,423.712,425.075,8.995,4784,14568,317.1,true,-O3 -march=native -flto -s -std=c11,nbody=14993
+Track A,A4a_nbody_2000_soa_1t,C (GCC),identical SoA,OK,1,50,50,2,5,536.871,553.474,552.382,10.939,540.064,556.854,555.825,11.112,4820,14520,274.3,true,-O3 -march=native -flto -s -std=c11,nbody=14993
+Track A,A4a_nbody_2000_soa_1t,C (Clang),identical SoA,SKIPPED (not installed),1,50,50,2,5,,,,,,,,,,,,,N/A,
+Track A,A4a_nbody_2000_soa_1t,C++20 (G++),identical SoA,OK,1,43,43,2,5,409.375,419.113,417.651,4.734,413.739,424.156,422.334,4.884,7148,14640,1548.1,true,-O3 -march=native -flto -s -std=c++20,nbody=14993
+Track A,A4a_nbody_2000_soa_1t,Rust,identical SoA,SKIPPED (not installed),1,37,37,2,5,,,,,,,,,,,,,N/A,
+Track A,A4a_nbody_2000_soa_1t,Go,identical SoA,SKIPPED (not installed),1,34,34,2,5,,,,,,,,,,,,,N/A,
+Track A,A4b_nbody_2000_aos_1t,AXM (Self-Host GCC),identical AoS stride-6,OK,1,66,66,2,5,408.895,420.404,420.782,8.124,412.366,423.923,424.353,8.118,4840,14568,554.5,true,-O3 -march=native -flto -s -std=c11,nbody=14993
+Track A,A4b_nbody_2000_aos_1t,AXM (Stage-0 GCC),identical AoS stride-6,OK,1,66,66,2,5,404.253,415.743,417.679,12.218,407.635,419.45,421.175,12.195,4740,14544,353.4,true,-O3 -march=native -flto -s -std=c11,nbody=14993
+Track A,A4b_nbody_2000_aos_1t,C (GCC),identical AoS struct,OK,1,43,43,2,5,492.655,499.754,501.795,8.304,495.86,503.207,505.159,8.348,4644,14520,307.1,true,-O3 -march=native -flto -s -std=c11,nbody=14993
+Track A,A4b_nbody_2000_aos_1t,C (Clang),identical AoS struct,SKIPPED (not installed),1,43,43,2,5,,,,,,,,,,,,,N/A,
+Track A,A4b_nbody_2000_aos_1t,C++20 (G++),identical AoS struct,OK,1,41,41,2,5,395.906,403.657,404.182,5.989,400.386,408.067,408.684,5.927,7148,14616,1404.5,true,-O3 -march=native -flto -s -std=c++20,nbody=14993
+Track A,A4b_nbody_2000_aos_1t,Rust,identical AoS struct,SKIPPED (not installed),1,30,30,2,5,,,,,,,,,,,,,N/A,
+Track A,A4b_nbody_2000_aos_1t,Go,identical AoS struct,SKIPPED (not installed),1,34,34,2,5,,,,,,,,,,,,,N/A,

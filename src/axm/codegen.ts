@@ -1030,7 +1030,7 @@ export function emitC11WithDiagnostics(
       if (name === 'select' && expr.args[1]) return inferExprCType(expr.args[1], localTypes, closureMap);
       if (name === 'sqrt' || name === 'floor' || name === 'ceil') return 'double';
       if (name === 'strbuf_new' || name === 'strbuf_with_capacity') return 'AxmStrBuf *';
-      if (name === 'strbuf_len' || name === 'str_char_at' || name === 'str_index_of' || name === 'str_to_i64' || name === 'sys_argc' || name === 'sys_time_ms') return 'int64_t';
+      if (name === 'strbuf_len' || name === 'str_char_at' || name === 'str_index_of' || name === 'str_to_i64' || name === 'sys_argc' || name === 'sys_time_ms' || name === 'sys_time_us') return 'int64_t';
       if (name === 'strbuf_finish' || name === 'str_substr' || name === 'str_concat' || name === 'i64_to_str' || name === 'char_to_str' || name === 'sys_argv' || name === 'sys_getenv' || name === 'sys_tmp_path' || name === 'sys_path_dir' || name === 'sys_path_join') return 'const char *';
       if (name === 'sys_exec' || name === 'sys_remove_file') return 'int32_t';
       if (name === 'strbuf_push' || name === 'strbuf_push_char' || name === 'strbuf_push_i64' || name === 'strbuf_clear' || name === 'strbuf_free' || name === 'sys_eprintln' || name === 'sys_eprint' || name === 'sys_print_raw' || name === 'vec_str_set') return 'void';
@@ -1387,6 +1387,7 @@ export function emitC11WithDiagnostics(
           if (fn === 'sys_path_dir') return `axm_sys_path_dir(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_path_join') return `axm_sys_path_join(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_time_ms') return 'axm_sys_time_ms()';
+          if (fn === 'sys_time_us') return 'axm_sys_time_us()';
           // Open-addressed FNV-1a HashMap builtins (v5.0)
           if (fn === 'map_str_i64_new') return 'axm_map_str_i64_new()';
           if (fn === 'map_str_i64_set') return `axm_map_str_i64_set(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
@@ -2278,7 +2279,7 @@ export function emitC11WithDiagnostics(
   const needStrHeap = usesAny(['axm_str_substr', 'axm_str_concat', 'axm_i64_to_str', 'axm_char_to_str', 'axm_sys_path_dir', 'axm_sys_path_join', 'axm_sys_tmp_path']);
   const needSysArgs = usesAny(['axm_sys_argc', 'axm_sys_argv']);
   const needSysExec = uses('axm_sys_exec');
-  const needSysTime = uses('axm_sys_time_ms');
+  const needSysTime = uses('axm_sys_time_ms') || uses('axm_sys_time_us');
   const needSysTmp = uses('axm_sys_tmp_path');
   const needAlloc =
     uses('axm_alloc_f64') || uses('axm_alloc_f32') || uses('axm_alloc_i32') || uses('axm_alloc_u8') || uses('axm_alloc_aligned64') || uses('free(') || uses('axm_sys_getenv') ||
@@ -3472,6 +3473,20 @@ export function emitC11WithDiagnostics(
       '    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);',
       '#else',
       '    return (int64_t)((clock() * 1000LL) / CLOCKS_PER_SEC);',
+      '#endif',
+      '}',
+      ''
+    );
+  }
+  if (uses('axm_sys_time_us')) {
+    shimLines.push(
+      'static inline int64_t axm_sys_time_us(void) {',
+      '#if defined(__unix__) || defined(__APPLE__)',
+      '    struct timespec ts;',
+      '    clock_gettime(CLOCK_MONOTONIC, &ts);',
+      '    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000LL);',
+      '#else',
+      '    return (int64_t)((clock() * 1000000LL) / CLOCKS_PER_SEC);',
       '#endif',
       '}',
       ''
