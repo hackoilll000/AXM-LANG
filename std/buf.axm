@@ -61,8 +61,24 @@ pub fn sbuf_new() -> StrBuf {
   return strbuf_new()
 }
 
+pub fn sbuf_with_cap(cap: i64) -> StrBuf {
+  if cap <= 0 {
+    return strbuf_new()
+  }
+  return strbuf_with_capacity(cap)
+}
+
 pub fn sbuf_push(sb: StrBuf, s: str) {
   strbuf_push(sb, s)
+}
+
+pub fn sbuf_push_i64(sb: StrBuf, v: i64) {
+  strbuf_push_i64(sb, v)
+}
+
+pub fn sbuf_push_line(sb: StrBuf, s: str) {
+  strbuf_push(sb, s)
+  strbuf_push_char(sb, 10)
 }
 
 pub fn sbuf_push_char(sb: StrBuf, ch: i64) {

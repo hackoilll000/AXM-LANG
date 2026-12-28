@@ -1,5 +1,7 @@
 /// AXM Standard Library — str module (Production v10.0)
-/// Robust string scanning, line splitting, and SWAR byte helpers.
+/// Robust string scanning, bounds-safe slicing, line trimming, and SWAR byte helpers.
+/// Note: built-in str_substr(s, start, end) takes an EXCLUSIVE end index, NOT a length.
+/// Use str_substr_len(s, start, len) when slicing by start offset and length.
 
 pub fn string_length(s: str) -> i64 {
   return str_len(s)
@@ -23,6 +25,70 @@ pub fn string_ends_with(s: str, suffix: str) -> bool {
 
 pub fn string_contains(s: str, sub: str) -> bool {
   return str_index_of(s, sub, 0) >= 0
+}
+
+pub fn string_index_of(s: str, sub: str, from: i64) -> i64 {
+  let n: i64 = str_len(s)
+  if from < 0 { return str_index_of(s, sub, 0) }
+  if from >= n { return -1 }
+  return str_index_of(s, sub, from)
+}
+
+/// Bounds-safe slice using (start, exclusive_end).
+pub fn str_slice_safe(s: str, start: i64, end_idx: i64) -> str {
+  let n: i64 = str_len(s)
+  let mut a: i64 = start
+  let mut b: i64 = end_idx
+  if a < 0 { a = 0 }
+  if b > n { b = n }
+  if a >= b { return "" }
+  return str_substr(s, a, b)
+}
+
+/// Bounds-safe slice using (start, length).
+pub fn str_substr_len(s: str, start: i64, length: i64) -> str {
+  if length <= 0 { return "" }
+  let n: i64 = str_len(s)
+  let mut a: i64 = start
+  if a < 0 { a = 0 }
+  if a >= n { return "" }
+  let mut b: i64 = a + length
+  if b > n { b = n }
+  return str_substr(s, a, b)
+}
+
+/// Strip a single trailing carriage return (\r) for CRLF lines.
+pub fn str_strip_cr(s: str) -> str {
+  let n: i64 = str_len(s)
+  if n > 0 && str_char_at(s, n - 1) == 13 {
+    return str_substr(s, 0, n - 1)
+  }
+  return s
+}
+
+/// Trim leading and trailing ASCII whitespace (space, tab, CR, LF).
+pub fn str_trim(s: str) -> str {
+  let n: i64 = str_len(s)
+  let mut a: i64 = 0
+  let mut b: i64 = n
+  while a < b {
+    let ch: i64 = str_char_at(s, a)
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+      a = a + 1
+    } else {
+      break
+    }
+  }
+  while b > a {
+    let ch: i64 = str_char_at(s, b - 1)
+    if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+      b = b - 1
+    } else {
+      break
+    }
+  }
+  if a >= b { return "" }
+  return str_substr(s, a, b)
 }
 
 pub fn string_or_default(s: str, fallback: str) -> str {

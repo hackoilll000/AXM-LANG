@@ -182,7 +182,7 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
 
   if str_eq(cname, "strbuf_finish") || str_eq(cname, "vec_str_get") || str_eq(cname, "vec_str_pop") { return "const char *" }
   if str_eq(cname, "str_substr") || str_eq(cname, "str_concat") || str_eq(cname, "i64_to_str") || str_eq(cname, "char_to_str") { return "const char *" }
-  if str_eq(cname, "fs.read_file") || str_eq(cname, "fs_read_file") || str_eq(cname, "json_get_str") { return "const char *" }
+  if str_eq(cname, "fs.read_file") || str_eq(cname, "fs_read_file") || str_eq(cname, "json_get_str") || str_eq(cname, "json_get_val_as_str") { return "const char *" }
   if str_eq(cname, "sys_argv") || str_eq(cname, "sys_getenv") || str_eq(cname, "sys_tmp_path") || str_eq(cname, "sys_path_dir") || str_eq(cname, "sys_path_join") { return "const char *" }
   if str_eq(cname, "sha256") || str_eq(cname, "blake3") || str_eq(cname, "sha3") || str_eq(cname, "encrypt") || str_eq(cname, "decrypt") || str_eq(cname, "seal") || str_eq(cname, "redact") || str_eq(cname, "hash") || str_eq(cname, "mask") { return "const char *" }
   if str_eq(cname, "result_unwrap_str") || str_eq(cname, "net.http_get") || str_eq(cname, "net_http_get") || str_eq(cname, "net.recv") || str_eq(cname, "net_recv") { return "const char *" }
@@ -2587,6 +2587,27 @@ fn emit_post_struct_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "static inline const char *axm_json_get_str(const char *js, const char *key) { const char *vp = axm_json_find_val(js, key); return axm_json_parse_str(vp); }\n")
     strbuf_push(hdr, "static inline int64_t axm_json_get_i64(const char *js, const char *key) { const char *vp = axm_json_find_val(js, key); return axm_json_parse_i64(vp); }\n")
     strbuf_push(hdr, "static inline int axm_json_has_key(const char *js, const char *key) { return axm_json_find_val(js, key) != NULL ? 1 : 0; }\n")
+    strbuf_push(hdr, "static inline const char *axm_json_get_val_as_str(const char *js, const char *key) {\n")
+    strbuf_push(hdr, "    const char *vp = axm_json_find_val(js, key);\n")
+    strbuf_push(hdr, "    if (!vp) return \"\";\n")
+    strbuf_push(hdr, "    vp = axm_json_skip_ws(vp);\n")
+    strbuf_push(hdr, "    if (*vp == '\"') {\n")
+    strbuf_push(hdr, "        return axm_json_parse_str(vp);\n")
+    strbuf_push(hdr, "    } else if ((*vp >= '0' && *vp <= '9') || *vp == '-') {\n")
+    strbuf_push(hdr, "        int64_t n = (int64_t)strtoll(vp, NULL, 10);\n")
+    strbuf_push(hdr, "        char buf[64];\n")
+    strbuf_push(hdr, "        snprintf(buf, sizeof(buf), \"%lld\", (long long)n);\n")
+    strbuf_push(hdr, "        size_t slen = strlen(buf);\n")
+    strbuf_push(hdr, "        char *out = (char *)malloc(slen + 1);\n")
+    strbuf_push(hdr, "        if (out) memcpy(out, buf, slen + 1);\n")
+    strbuf_push(hdr, "        return out ? out : \"\";\n")
+    strbuf_push(hdr, "    } else if (strncmp(vp, \"true\", 4) == 0) {\n")
+    strbuf_push(hdr, "        return \"true\";\n")
+    strbuf_push(hdr, "    } else if (strncmp(vp, \"false\", 5) == 0) {\n")
+    strbuf_push(hdr, "        return \"false\";\n")
+    strbuf_push(hdr, "    }\n")
+    strbuf_push(hdr, "    return \"\";\n")
+    strbuf_push(hdr, "}\n")
   }
   if str_index_of(body, "axm_derive_parse_cli_", 0) >= 0 {
     strbuf_push(hdr, "static inline int axm_cli_match_flag(const char *arg, const char *fld, const char **eq_out) {\n    if (!arg || !fld || arg[0] != '-' || arg[1] != '-') return 0;\n    const char *ap = arg + 2; size_t i = 0;\n    while (fld[i]) {\n        char fc = fld[i]; char ac = ap[i];\n        if (!ac) return 0;\n        if (ac != fc && !(fc == '_' && ac == '-')) return 0;\n        i++;\n    }\n    if (ap[i] == '\\0') return 1;\n    if (ap[i] == '=') { if (eq_out) *eq_out = ap + i + 1; return 2; }\n    return 0;\n}\n")

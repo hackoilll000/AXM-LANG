@@ -9,7 +9,7 @@ import "std/str"
 pub fn main() -> i32 uses fs.read, sys.proc {
   let n: i64 = argc()
   if n < 4 {
-    io.print("Usage: axmjq <file_path> <field> <expected_value>")
+    sys_eprintln("Usage: axmjq <file_path> <field> <expected_value>")
     return 1
   }
 
@@ -18,7 +18,7 @@ pub fn main() -> i32 uses fs.read, sys.proc {
   let expected: str = argv(3)
 
   if !file_exists(filepath) {
-    io.print(str_concat("Error: file not found: ", filepath))
+    sys_eprintln(str_concat("Error: file not found: ", filepath))
     return 1
   }
 
@@ -26,14 +26,22 @@ pub fn main() -> i32 uses fs.read, sys.proc {
   let mut line_start: i64 = 0
   let content_len: i64 = str_len(content)
 
+  if content_len == 0 {
+    return 0
+  }
+
   let mut i: i64 = 0
   while i < content_len {
     let ch: i64 = str_char_at(content, i)
     if ch == 10 || i == content_len - 1 {
-      let mut extra: i64 = 1
-      if ch == 10 { extra = 0 }
-      let line_len: i64 = i - line_start + extra
-      let record: str = str_substr(content, line_start, line_len)
+      let mut end_idx: i64 = i
+      if ch != 10 {
+        end_idx = i + 1
+      }
+      let mut record: str = str_substr(content, line_start, end_idx)
+      if str_ends_with(record, "\r") {
+        record = str_substr(record, 0, str_len(record) - 1)
+      }
       if str_len(record) > 2 {
         if json_match_record(record, field, expected) {
           io.print(record)

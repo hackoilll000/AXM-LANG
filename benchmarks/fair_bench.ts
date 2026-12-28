@@ -38,8 +38,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { compileAxm } from '../src/axm/compiler';
-import { DEFAULT_AXM_TOML } from '../src/axm/manifest';
+import { compileAxm } from '../bootstrap/stage0-ts/axm/compiler';
+import { DEFAULT_AXM_TOML } from '../bootstrap/stage0-ts/axm/manifest';
 
 type Track = 'Track A' | 'Track MT' | 'Track B';
 type TargetKind = 'axm' | 'axm-selfhost' | 'c-gcc' | 'c-clang' | 'cpp' | 'rust' | 'go' | 'python';

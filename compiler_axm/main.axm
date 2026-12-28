@@ -19,6 +19,93 @@ fn print_usage() -> void {
   io.print("  axmc run <file.axm> [--release] [--debug] [--toml=<path>]")
   io.print("  axmc fmt <file.axm> [--check] [--write] [--format=json]")
   io.print("  axmc test <file.axm> [--changed] [--prop] [--runs=<N>] [--replay=<seed>] [--toml=<path>]")
+  io.print("  axmc guide [topic]  (topics: syntax, memory, security, effects, testing, cli)")
+}
+
+fn print_guide(topic: str) -> i64 {
+  if str_eq(topic, "") || str_eq(topic, "overview") {
+    sys_print_raw("AXM-LANG v10.0.0-alpha Offline Guide (axmc self-hosted native compiler)\n")
+    sys_print_raw("Backend: lowers AXM to ISO C11 compiled via gcc/clang (+ experimental .wasm).\n")
+    sys_print_raw("Not a standalone x86_64/ARM64 machine-code backend.\n\n")
+    sys_print_raw("Topics (run: axmc guide <topic>):\n")
+    sys_print_raw("  syntax   - Types, functions, control flow, strings, structs, imports\n")
+    sys_print_raw("  memory   - Zero-GC ownership, borrows, moves, linear types\n")
+    sys_print_raw("  security - Secret<T>, taint tracking, ct_eq, SQL queries, capabilities\n")
+    sys_print_raw("  effects  - uses / needs / provide algebraic & capability effects\n")
+    sys_print_raw("  testing  - test blocks, assertions, property testing, --changed\n")
+    sys_print_raw("  cli      - axmc commands, flags, JSON diagnostics, incremental cache\n")
+    return 0
+  }
+  if str_eq(topic, "syntax") {
+    sys_print_raw("=== AXM Syntax ===\n")
+    sys_print_raw("Types: i32, i64, u8, u64, f32, f64, bool, str, void, [T], StrBuf, VecI64, VecStr\n")
+    sys_print_raw("Bindings: let x: i64 = 10   |   let mut y: i64 = 0   (no inline if-expressions)\n")
+    sys_print_raw("Functions: pub fn add(a: i64, b: i64) -> i64 { return a + b }\n")
+    sys_print_raw("Contracts: require cond   |   ensure cond   |   type Month = u8 where self >= 1 && self <= 12\n")
+    sys_print_raw("Loops: for i in 0..n { ... }   |   while cond { ... }\n")
+    sys_print_raw("Structs/Methods: struct Point { x: f64, y: f64 }  and  impl Point { pub fn ... }\n")
+    sys_print_raw("Imports: import \"std/str\"  (relative to current file, entry dir, or std/)\n")
+    sys_print_raw("String slicing: str_substr(s, start, end) uses an EXCLUSIVE end index, NOT length.\n")
+    sys_print_raw("  Use str_substr_len(s, start, len) from std/str for length-based slices.\n")
+    return 0
+  }
+  if str_eq(topic, "memory") {
+    sys_print_raw("=== Zero-GC Memory & Linear Types ===\n")
+    sys_print_raw("Call-site ownership (no lifetime annotations):\n")
+    sys_print_raw("  f(x)       read-only borrow\n")
+    sys_print_raw("  f(mut x)   exclusive mutable borrow\n")
+    sys_print_raw("  f(move x)  ownership transfer; x becomes uninitialized in caller\n")
+    sys_print_raw("Errors:\n")
+    sys_print_raw("  AXM-MEM-301  use-after-move (including moves inside loops)\n")
+    sys_print_raw("  AXM-MEM-302  aliasing violation (mut/move + another borrow in one call)\n")
+    sys_print_raw("  AXM-LIN-303  linear struct/Secret/Fd dropped unconsumed on a path\n")
+    sys_print_raw("  AXM-LIN-304  linear value consumed more than once\n")
+    return 0
+  }
+  if str_eq(topic, "security") {
+    sys_print_raw("=== Security Model & Taint Tracking ===\n")
+    sys_print_raw("Secret<T> values are tracked at compile time and cannot leak to logs/IO.\n")
+    sys_print_raw("Sanitizers: sha256(x), encrypt(x), redact(x), ct_eq(a, b)\n")
+    sys_print_raw("Errors:\n")
+    sys_print_raw("  AXM-SEC-201  Secret<T> leaked to print/IO/sink without sanitization\n")
+    sys_print_raw("  AXM-SEC-202  non-constant-time ==, !=, or str_eq on Secret<T> (use ct_eq)\n")
+    sys_print_raw("  AXM-SEC-203  SQL injection risk in query { ... } (use bound :param)\n")
+    sys_print_raw("  AXM-CAP-001  call requires capability not enabled in axm.toml [capabilities]\n")
+    sys_print_raw("Note: v10.0.0-alpha is pre-1.0; crypto primitives have not had a 3rd-party audit.\n")
+    return 0
+  }
+  if str_eq(topic, "effects") {
+    sys_print_raw("=== Compile-Time Effects ===\n")
+    sys_print_raw("Capability effects: fn read_cfg(p: str) -> str uses fs.read { ... }\n")
+    sys_print_raw("Algebraic effects : fn save(x: str) -> void needs { Fs } { ... }\n")
+    sys_print_raw("Effect handlers   : provide { Fs: MemFs } { save(\"ok\") }\n")
+    sys_print_raw("Parent capability covers children (e.g., uses fs covers fs.read and fs.write).\n")
+    sys_print_raw("Transitive calls propagate required effects; missing declarations fail AXM-EFF-501.\n")
+    return 0
+  }
+  if str_eq(topic, "testing") {
+    sys_print_raw("=== Testing & Property Checking ===\n")
+    sys_print_raw("Unit test: test \"adds numbers\" { assert_eq(add(2, 3), 5) }\n")
+    sys_print_raw("Assertions: assert_true(cond), assert_eq(a, b)\n")
+    sys_print_raw("Property test: test \"commutative\" (t: Tape) { ... }\n")
+    sys_print_raw("Run: axmc test file.axm [--changed] [--prop] [--runs=<N>] [--replay=<seed>]\n")
+    return 0
+  }
+  if str_eq(topic, "cli") {
+    sys_print_raw("=== axmc CLI Reference ===\n")
+    sys_print_raw("  axmc version\n")
+    sys_print_raw("  axmc check <file.axm> [--incremental] [--toml=<path>] [--format=json]\n")
+    sys_print_raw("  axmc build <file.axm> [--target=native|wasm] [--release|--debug] [--emit-c=<p>] [--out=<p>]\n")
+    sys_print_raw("  axmc run <file.axm> [--release|--debug] [--toml=<path>]\n")
+    sys_print_raw("  axmc fmt <file.axm> [--check|--write] [--format=json]\n")
+    sys_print_raw("  axmc test <file.axm> [--changed] [--prop] [--runs=<N>] [--replay=<seed>]\n")
+    sys_print_raw("  axmc guide [syntax|memory|security|effects|testing|cli]\n")
+    sys_print_raw("Env: AXM_CACHE_DIR overrides default ~/.cache/axm for incremental caches.\n")
+    return 0
+  }
+  sys_eprintln(str_concat("error: unknown guide topic: ", topic))
+  sys_eprintln("available topics: syntax, memory, security, effects, testing, cli")
+  return 2
 }
 
 fn stem_no_ext(p: str) -> str {
@@ -222,7 +309,7 @@ fn hash_stmts_rec(p: AstPool, start: i64, cnt: i64, h: VecI64, callees: VecStr, 
   }
 }
 
-fn compute_globals_hash(p: AstPool, input_file: str, toml_path: str) -> str {
+fn compute_globals_hash(p: AstPool, input_file: str, toml_path: str) -> str uses fs.read {
   let h: VecI64 = hash_new()
   hash_mix_i64(h, vec_i64_get(p.sec_flags, 0))
   hash_mix_i64(h, vec_i64_get(p.sec_flags, 1))
@@ -269,16 +356,33 @@ fn compute_globals_hash(p: AstPool, input_file: str, toml_path: str) -> str {
   return hash_finish(h)
 }
 
-fn get_external_cache_dir() -> str uses sys.proc {
+fn is_safe_cache_path(p: str) -> bool {
+  let n: i64 = str_len(p)
+  if n == 0 { return false }
+  for i in 0..n {
+    let ch: i64 = str_char_at(p, i)
+    let ok_alnum: bool = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+    let ok_sym: bool = ch == 47 || ch == 95 || ch == 45 || ch == 46
+    if !ok_alnum && !ok_sym { return false }
+  }
+  return true
+}
+
+fn get_external_cache_dir() -> str uses fs.write, sys.proc {
+  let ov: str = sys_getenv("AXM_CACHE_DIR")
+  if !str_eq(ov, "") && is_safe_cache_path(ov) {
+    sys_exec(str_concat("mkdir -p \"", str_concat(ov, "\"")))
+    return ov
+  }
   let home: str = sys_getenv("HOME")
   let mut base: str = home
-  if str_eq(base, "") { base = "/tmp" }
+  if str_eq(base, "") || !is_safe_cache_path(base) { base = "/tmp" }
   let cdir: str = str_concat(base, "/.cache/axm")
   sys_exec(str_concat("mkdir -p \"", str_concat(cdir, "\"")))
   return cdir
 }
 
-fn cache_file_path(kind: str, input_file: str) -> str uses sys.proc {
+fn cache_file_path(kind: str, input_file: str) -> str uses fs.write, sys.proc {
   let cdir: str = get_external_cache_dir()
   let h: VecI64 = hash_new()
   hash_mix_str(h, input_file)
@@ -296,6 +400,498 @@ fn join_csv(v: VecStr) -> str {
   let res: str = strbuf_finish(sb)
   strbuf_free(sb)
   return res
+}
+
+fn hash_raw_str(s: str) -> str {
+  let h: VecI64 = hash_new()
+  hash_mix_str(h, s)
+  return hash_finish(h)
+}
+
+fn mod_cache_path(fpath: str) -> str uses fs.write, sys.proc {
+  let cdir: str = get_external_cache_dir()
+  let kh: str = hash_raw_str(fpath)
+  return str_concat(cdir, str_concat("/mod_", str_concat(kh, ".cache")))
+}
+
+fn compute_toml_hash(input_file: str, toml_path: str) -> str uses fs.read {
+  let mut tp: str = toml_path
+  if str_eq(tp, "") {
+    let sib: str = sys_path_join(sys_path_dir(input_file), "axm.toml")
+    if fs_exists(sib) { tp = sib }
+    else { if fs_exists("axm.toml") { tp = "axm.toml" } }
+  }
+  if !str_eq(tp, "") && fs_exists(tp) {
+    return hash_raw_str(fs_read_file(tp))
+  }
+  return "none"
+}
+
+fn is_ident_ch(ch: i64) -> bool {
+  return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+}
+
+fn scan_raw_imports(src: str, cur_dir: str, entry_dir: str, out_imps: VecStr) -> void uses fs.read {
+  let n: i64 = str_len(src)
+  let mut i: i64 = 0
+  let mut depth: i64 = 0
+  while i < n {
+    let ch: i64 = str_char_at(src, i)
+    if ch == 35 || (ch == 47 && i + 1 < n && str_char_at(src, i + 1) == 47) {
+      while i < n && str_char_at(src, i) != 10 { i = i + 1 }
+      continue
+    }
+    if ch == 34 {
+      i = i + 1
+      while i < n && str_char_at(src, i) != 34 {
+        if str_char_at(src, i) == 92 && i + 1 < n { i = i + 2 } else { i = i + 1 }
+      }
+      if i < n { i = i + 1 }
+      continue
+    }
+    if ch == 123 { depth = depth + 1; i = i + 1; continue }
+    if ch == 125 { if depth > 0 { depth = depth - 1 }; i = i + 1; continue }
+    if depth == 0 && ch == 105 && i + 7 < n && str_eq(str_substr(src, i, i + 6), "import") && !is_ident_ch(str_char_at(src, i + 6)) {
+      if i == 0 || !is_ident_ch(str_char_at(src, i - 1)) {
+        let mut j: i64 = i + 6
+        while j < n && (str_char_at(src, j) == 32 || str_char_at(src, j) == 9) { j = j + 1 }
+        if j < n && str_char_at(src, j) == 34 {
+          j = j + 1
+          let st: i64 = j
+          while j < n && str_char_at(src, j) != 34 && str_char_at(src, j) != 10 { j = j + 1 }
+          let tgt: str = str_substr(src, st, j)
+          vec_str_push(out_imps, resolve_import_path_pub(cur_dir, entry_dir, tgt))
+          if j < n { j = j + 1 }
+          i = j
+          continue
+        }
+      }
+    }
+    i = i + 1
+  }
+}
+
+fn skip_balanced_braces(src: str, start_brace: i64) -> i64 {
+  let n: i64 = str_len(src)
+  if start_brace < 0 || start_brace >= n { return n }
+  let mut i: i64 = start_brace
+  i = i + 1
+  let mut d: i64 = 1
+  while i < n && d > 0 {
+    let ch: i64 = str_char_at(src, i)
+    if ch == 35 || (ch == 47 && i + 1 < n && str_char_at(src, i + 1) == 47) {
+      while i < n && str_char_at(src, i) != 10 { i = i + 1 }
+      continue
+    }
+    if ch == 34 {
+      i = i + 1
+      while i < n && str_char_at(src, i) != 34 {
+        if str_char_at(src, i) == 92 && i + 1 < n { i = i + 2 } else { i = i + 1 }
+      }
+      if i < n { i = i + 1 }
+      continue
+    }
+    if ch == 123 { d = d + 1 }
+    if ch == 125 { d = d - 1 }
+    i = i + 1
+  }
+  return i
+}
+
+fn extract_mod_stub(src: str) -> str {
+  let n: i64 = str_len(src)
+  let sb: StrBuf = strbuf_with_capacity(512)
+  let mut i: i64 = 0
+  let mut in_fn_sig: i64 = 0
+  let mut fn_need_br: i64 = 0
+  let mut in_impl_hdr: i64 = 0
+  let mut impl_depth: i64 = 0
+
+  while i < n {
+    let ch: i64 = str_char_at(src, i)
+    if ch == 35 || (ch == 47 && i + 1 < n && str_char_at(src, i + 1) == 47) {
+      while i < n && str_char_at(src, i) != 10 { i = i + 1 }
+      continue
+    }
+    if ch == 34 {
+      let st: i64 = i
+      i = i + 1
+      while i < n && str_char_at(src, i) != 34 {
+        if str_char_at(src, i) == 92 && i + 1 < n { i = i + 2 } else { i = i + 1 }
+      }
+      if i < n { i = i + 1 }
+      strbuf_push(sb, str_substr(src, st, i))
+      continue
+    }
+    if is_ident_ch(ch) {
+      let st: i64 = i
+      while i < n && is_ident_ch(str_char_at(src, i)) { i = i + 1 }
+      let w: str = str_substr(src, st, i)
+      if str_eq(w, "import") && in_fn_sig == 0 {
+        while i < n && str_char_at(src, i) != 10 { i = i + 1 }
+        continue
+      }
+      if str_eq(w, "test") && in_fn_sig == 0 && impl_depth == 0 {
+        while i < n && str_char_at(src, i) != 123 { i = i + 1 }
+        if i < n { i = skip_balanced_braces(src, i) }
+        continue
+      }
+      if str_eq(w, "fn") { in_fn_sig = 1; fn_need_br = 0 }
+      if str_eq(w, "needs") && in_fn_sig != 0 { fn_need_br = 1 }
+      if str_eq(w, "impl") && in_fn_sig == 0 { in_impl_hdr = 1 }
+      strbuf_push(sb, w)
+      continue
+    }
+    if ch == 123 {
+      if in_fn_sig != 0 {
+        if fn_need_br != 0 {
+          fn_need_br = 0
+          let end_nb: i64 = skip_balanced_braces(src, i)
+          strbuf_push(sb, str_substr(src, i, end_nb))
+          i = end_nb
+          continue
+        }
+        strbuf_push(sb, "{ }\n")
+        i = skip_balanced_braces(src, i)
+        in_fn_sig = 0
+        continue
+      }
+      if in_impl_hdr != 0 {
+        in_impl_hdr = 0
+        impl_depth = impl_depth + 1
+        strbuf_push(sb, "{\n")
+        i = i + 1
+        continue
+      }
+      let end_b: i64 = skip_balanced_braces(src, i)
+      strbuf_push(sb, str_substr(src, i, end_b))
+      strbuf_push(sb, "\n")
+      i = end_b
+      continue
+    }
+    if ch == 125 && impl_depth > 0 {
+      impl_depth = impl_depth - 1
+      strbuf_push(sb, "}\n")
+      i = i + 1
+      continue
+    }
+    strbuf_push_char(sb, ch)
+    i = i + 1
+  }
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
+fn read_mod_cache(fpath: str, out_meta: VecStr) -> i64 uses fs.read, fs.write, sys.proc {
+  # out_meta: [0]=toml_hash, [1]=content_hash, [2]=iface_hash, [3]=dep_hash, [4]=stub
+  vec_str_set(out_meta, 0, "")
+  vec_str_set(out_meta, 1, "")
+  vec_str_set(out_meta, 2, "")
+  vec_str_set(out_meta, 3, "")
+  vec_str_set(out_meta, 4, "")
+  let cp: str = mod_cache_path(fpath)
+  if !fs_exists(cp) { return 0 }
+  let raw: str = fs_read_file(cp)
+  let n: i64 = str_len(raw)
+  let mut ok: i64 = 0
+  let mut pos: i64 = 0
+  let mut stub_start: i64 = -1
+  while pos < n {
+    let mut nl: i64 = str_index_of(raw, "\n", pos)
+    if nl < 0 { nl = n }
+    let line: str = str_substr(raw, pos, nl)
+    if str_eq(line, "---STUB---") {
+      stub_start = nl + 1
+      break
+    }
+    if str_starts_with(line, "OK\t") { ok = str_to_i64(str_substr(line, 3, str_len(line))) }
+    if str_starts_with(line, "T\t") { vec_str_set(out_meta, 0, str_substr(line, 2, str_len(line))) }
+    if str_starts_with(line, "H\t") { vec_str_set(out_meta, 1, str_substr(line, 2, str_len(line))) }
+    if str_starts_with(line, "E\t") { vec_str_set(out_meta, 2, str_substr(line, 2, str_len(line))) }
+    if str_starts_with(line, "D\t") { vec_str_set(out_meta, 3, str_substr(line, 2, str_len(line))) }
+    pos = nl + 1
+  }
+  if stub_start >= 0 && stub_start <= n {
+    vec_str_set(out_meta, 4, str_substr(raw, stub_start, n))
+  }
+  return ok
+}
+
+fn write_mod_cache(fpath: str, ok_val: i64, toml_h: str, content_h: str, iface_h: str, dep_h: str, stub: str) -> void uses fs.write, sys.proc {
+  let cp: str = mod_cache_path(fpath)
+  let sb: StrBuf = strbuf_with_capacity(str_len(stub) + 160)
+  strbuf_push(sb, "OK\t")
+  strbuf_push_i64(sb, ok_val)
+  strbuf_push(sb, "\nT\t")
+  strbuf_push(sb, toml_h)
+  strbuf_push(sb, "\nH\t")
+  strbuf_push(sb, content_h)
+  strbuf_push(sb, "\nE\t")
+  strbuf_push(sb, iface_h)
+  strbuf_push(sb, "\nD\t")
+  strbuf_push(sb, dep_h)
+  strbuf_push(sb, "\n---STUB---\n")
+  strbuf_push(sb, stub)
+  fs_write_file(cp, strbuf_finish(sb))
+  strbuf_free(sb)
+}
+
+fn collect_transitive_deps(start_idx: i64, mod_imp_csv: VecStr, mod_idx: HashMapStrI64, out_ids: VecI64, seen: HashMapStrI64) -> void {
+  let csv: str = vec_str_get(mod_imp_csv, start_idx)
+  let clen: i64 = str_len(csv)
+  let mut cp: i64 = 0
+  while cp < clen {
+    let mut cm: i64 = str_index_of(csv, "\n", cp)
+    if cm < 0 { cm = clen }
+    let dep: str = str_substr(csv, cp, cm)
+    cp = cm + 1
+    if str_len(dep) == 0 { continue }
+    if !map_str_i64_has(seen, dep) {
+      map_str_i64_set(seen, dep, 1)
+      if map_str_i64_has(mod_idx, dep) {
+        let di: i64 = map_str_i64_get(mod_idx, dep)
+        vec_i64_push(out_ids, di)
+        collect_transitive_deps(di, mod_imp_csv, mod_idx, out_ids, seen)
+      }
+    }
+  }
+}
+
+fn check_incremental_modules(input_file: str, toml_path: str, as_json: i64, t0: i64) -> i64 uses fs.read, fs.write, sys.proc {
+  if !fs_exists(input_file) {
+    let ep: AstPool = ast_pool_new()
+    add_diag(ep, "AXM-IO-001", str_concat("Source file not found: ", input_file), input_file, 1, 1, 1)
+    print_diagnostics(ep, input_file, as_json)
+    return 1
+  }
+  let entry_dir: str = sys_path_dir(input_file)
+  let toml_h: str = compute_toml_hash(input_file, toml_path)
+
+  let mod_paths: VecStr = vec_str_new()
+  let mod_src: VecStr = vec_str_new()
+  let mod_h: VecStr = vec_str_new()
+  let mod_imp_csv: VecStr = vec_str_new()
+  let mod_e: VecStr = vec_str_new()
+  let mod_stub: VecStr = vec_str_new()
+  let mod_dirty: VecI64 = vec_i64_new()
+  let mod_sig_chg: VecI64 = vec_i64_new()
+  let mod_cached_d: VecStr = vec_str_new()
+  let mod_idx: HashMapStrI64 = map_str_i64_new()
+
+  map_str_i64_set(mod_idx, input_file, 0)
+  vec_str_push(mod_paths, input_file)
+
+  let meta: VecStr = vec_str_new()
+  vec_str_push(meta, "")
+  vec_str_push(meta, "")
+  vec_str_push(meta, "")
+  vec_str_push(meta, "")
+  vec_str_push(meta, "")
+
+  let mut qi: i64 = 0
+  while qi < vec_str_len(mod_paths) {
+    let fp: str = vec_str_get(mod_paths, qi)
+    if !fs_exists(fp) {
+      let ep: AstPool = ast_pool_new()
+      add_diag(ep, "AXM-IO-001", str_concat("Source file not found: ", fp), fp, 1, 1, 1)
+      print_diagnostics(ep, input_file, as_json)
+      return 1
+    }
+    let src: str = fs_read_file(fp)
+    let ch: str = hash_raw_str(src)
+    let imps: VecStr = vec_str_new()
+    scan_raw_imports(src, sys_path_dir(fp), entry_dir, imps)
+    let imp_sb: StrBuf = strbuf_new()
+    let ni: i64 = vec_str_len(imps)
+    for ii in 0..ni {
+      let ip: str = vec_str_get(imps, ii)
+      if ii > 0 { strbuf_push(imp_sb, "\n") }
+      strbuf_push(imp_sb, ip)
+      if !map_str_i64_has(mod_idx, ip) {
+        let nid: i64 = vec_str_len(mod_paths)
+        map_str_i64_set(mod_idx, ip, nid)
+        vec_str_push(mod_paths, ip)
+      }
+    }
+    let icsv: str = strbuf_finish(imp_sb)
+    strbuf_free(imp_sb)
+    vec_str_free(imps)
+
+    let ok_c: i64 = read_mod_cache(fp, meta)
+    let c_toml: str = vec_str_get(meta, 0)
+    let c_h: str = vec_str_get(meta, 1)
+    let c_e: str = vec_str_get(meta, 2)
+    let c_d: str = vec_str_get(meta, 3)
+    let c_stub: str = vec_str_get(meta, 4)
+
+    vec_str_push(mod_src, src)
+    vec_str_push(mod_h, ch)
+    vec_str_push(mod_imp_csv, icsv)
+    vec_str_push(mod_cached_d, c_d)
+
+    if ok_c != 0 && str_eq(c_toml, toml_h) && str_eq(c_h, ch) {
+      vec_str_push(mod_e, c_e)
+      vec_str_push(mod_stub, c_stub)
+      vec_i64_push(mod_dirty, 0)
+      vec_i64_push(mod_sig_chg, 0)
+    } else {
+      let st: str = extract_mod_stub(src)
+      let ne: str = hash_raw_str(st)
+      vec_str_push(mod_e, ne)
+      vec_str_push(mod_stub, st)
+      vec_i64_push(mod_dirty, 1)
+      if ok_c == 0 || !str_eq(c_toml, toml_h) || !str_eq(ne, c_e) {
+        vec_i64_push(mod_sig_chg, 1)
+      } else {
+        vec_i64_push(mod_sig_chg, 0)
+      }
+    }
+    qi = qi + 1
+  }
+  vec_str_free(meta)
+
+  let nmods: i64 = vec_str_len(mod_paths)
+  let mod_cur_d: VecStr = vec_str_new()
+  for mi in 0..nmods {
+    let dh: VecI64 = hash_new()
+    let csv: str = vec_str_get(mod_imp_csv, mi)
+    let clen: i64 = str_len(csv)
+    let mut cp: i64 = 0
+    while cp < clen {
+      let mut cm: i64 = str_index_of(csv, "\n", cp)
+      if cm < 0 { cm = clen }
+      let dep: str = str_substr(csv, cp, cm)
+      cp = cm + 1
+      if str_len(dep) == 0 { continue }
+      hash_mix_str(dh, dep)
+      if map_str_i64_has(mod_idx, dep) {
+        hash_mix_str(dh, vec_str_get(mod_e, map_str_i64_get(mod_idx, dep)))
+      }
+    }
+    vec_str_push(mod_cur_d, hash_finish(dh))
+  }
+
+  # Mark clean modules dirty if any dependency interface hash changed
+  let mut pass: i64 = 0
+  while pass < 8 {
+    let mut chg: i64 = 0
+    for mi in 0..nmods {
+      if vec_i64_get(mod_dirty, mi) != 0 { continue }
+      if !str_eq(vec_str_get(mod_cached_d, mi), vec_str_get(mod_cur_d, mi)) {
+        vec_i64_set(mod_dirty, mi, 1)
+        chg = 1
+        continue
+      }
+      let csv: str = vec_str_get(mod_imp_csv, mi)
+      let clen: i64 = str_len(csv)
+      let mut cp: i64 = 0
+      while cp < clen {
+        let mut cm: i64 = str_index_of(csv, "\n", cp)
+        if cm < 0 { cm = clen }
+        let dep: str = str_substr(csv, cp, cm)
+        cp = cm + 1
+        if str_len(dep) == 0 { continue }
+        if map_str_i64_has(mod_idx, dep) {
+          let di: i64 = map_str_i64_get(mod_idx, dep)
+          if vec_i64_get(mod_sig_chg, di) != 0 {
+            vec_i64_set(mod_dirty, mi, 1)
+            chg = 1
+            break
+          }
+        }
+      }
+    }
+    if chg == 0 { break }
+    pass = pass + 1
+  }
+
+  let mut cached_cnt: i64 = 0
+  let mut rechecked_cnt: i64 = 0
+  let mut failed: i64 = 0
+
+  # Recheck dirty modules bottom-up (reverse BFS order)
+  let mut ri: i64 = nmods
+  while ri > 0 {
+    ri = ri - 1
+    let fp: str = vec_str_get(mod_paths, ri)
+    if vec_i64_get(mod_dirty, ri) == 0 {
+      cached_cnt = cached_cnt + 1
+      continue
+    }
+    rechecked_cnt = rechecked_cnt + 1
+    let mp: AstPool = ast_pool_new()
+    load_manifest_toml(mp, input_file, toml_path)
+    let mut is_root: i64 = 0
+    if ri == 0 { is_root = 1 }
+    parse_source_into_pool(mp, fp, vec_str_get(mod_src, ri), is_root, entry_dir, 0)
+    let own_decls: i64 = vec_i64_len(mp.d_kind)
+
+    let deps: VecI64 = vec_i64_new()
+    let seen_d: HashMapStrI64 = map_str_i64_new()
+    map_str_i64_set(seen_d, fp, 1)
+    collect_transitive_deps(ri, mod_imp_csv, mod_idx, deps, seen_d)
+    let ndep: i64 = vec_i64_len(deps)
+    for dk in 0..ndep {
+      let di: i64 = vec_i64_get(deps, dk)
+      parse_source_into_pool(mp, vec_str_get(mod_paths, di), vec_str_get(mod_stub, di), 0, entry_dir, 0)
+    }
+    vec_i64_free(deps)
+    map_str_i64_free(seen_d)
+
+    let skip_fns: HashMapStrI64 = map_str_i64_new()
+    let tot_decls: i64 = vec_i64_len(mp.d_kind)
+    let mut di2: i64 = own_decls
+    while di2 < tot_decls {
+      if vec_i64_get(mp.d_kind, di2) == dk_fn() {
+        map_str_i64_set(skip_fns, vec_str_get(mp.d_s1, di2), 1)
+      }
+      di2 = di2 + 1
+    }
+
+    analyze_semantics_inc(mp, skip_fns)
+    map_str_i64_free(skip_fns)
+
+    if has_errors(mp) {
+      write_mod_cache(fp, 0, toml_h, vec_str_get(mod_h, ri), vec_str_get(mod_e, ri), vec_str_get(mod_cur_d, ri), vec_str_get(mod_stub, ri))
+      print_diagnostics(mp, input_file, as_json)
+      failed = 1
+      break
+    }
+    write_mod_cache(fp, 1, toml_h, vec_str_get(mod_h, ri), vec_str_get(mod_e, ri), vec_str_get(mod_cur_d, ri), vec_str_get(mod_stub, ri))
+  }
+
+  vec_str_free(mod_paths)
+  vec_str_free(mod_src)
+  vec_str_free(mod_h)
+  vec_str_free(mod_imp_csv)
+  vec_str_free(mod_e)
+  vec_str_free(mod_stub)
+  vec_str_free(mod_cached_d)
+  vec_str_free(mod_cur_d)
+  vec_i64_free(mod_dirty)
+  vec_i64_free(mod_sig_chg)
+  map_str_i64_free(mod_idx)
+
+  if failed != 0 { return 1 }
+  let dt: i64 = sys_time_ms() - t0
+  if as_json != 0 {
+    let sb: StrBuf = strbuf_new()
+    strbuf_push(sb, "{\"ok\":true,\"file\":\"")
+    push_json_escaped(sb, input_file)
+    strbuf_push(sb, "\",\"compiler\":\"axmc\",\"backend\":\"c11\",\"modules_cached\":")
+    strbuf_push_i64(sb, cached_cnt)
+    strbuf_push(sb, ",\"modules_rechecked\":")
+    strbuf_push_i64(sb, rechecked_cnt)
+    strbuf_push(sb, ",\"ms\":")
+    strbuf_push_i64(sb, dt)
+    strbuf_push(sb, ",\"diagnostics\":[]}\n")
+    sys_print_raw(strbuf_finish(sb))
+    strbuf_free(sb)
+  } else {
+    io.print("OK ({input_file}) checked in {dt} ms (modules cached: {cached_cnt}, rechecked: {rechecked_cnt})")
+  }
+  return 0
 }
 
 fn run_cached_analysis(
@@ -884,7 +1480,7 @@ fn print_diagnostics(p: AstPool, input_file: str, as_json: i64) -> void {
   }
 }
 
-fn compile_c_to_bin(c_path: str, bin_path: str, c_code: str, release: i64, debug_mode: i64, fast_math: i64) -> i64 {
+fn compile_c_to_bin(c_path: str, bin_path: str, c_code: str, release: i64, debug_mode: i64, fast_math: i64) -> i64 uses sys.proc {
   let cmd: StrBuf = strbuf_with_capacity(256)
   strbuf_push(cmd, "gcc -std=c11")
   if debug_mode != 0 {
@@ -932,6 +1528,13 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   }
   if str_eq(cmd, "--help") || str_eq(cmd, "-h") || str_eq(cmd, "help") {
     print_usage()
+    return 0
+  }
+  if str_eq(cmd, "guide") {
+    let mut topic: str = ""
+    if argc >= 3 { topic = sys_argv(2) }
+    let grc: i64 = print_guide(topic)
+    if grc != 0 { return 2 }
     return 0
   }
 
@@ -1107,6 +1710,12 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   }
 
   let t0: i64 = sys_time_ms()
+  if str_eq(cmd, "check") && incremental != 0 {
+    let irc: i64 = check_incremental_modules(input_file, toml_path, as_json, t0)
+    if irc != 0 { return 1 }
+    return 0
+  }
+
   let pool: AstPool = ast_pool_new()
   load_manifest_toml(pool, input_file, toml_path)
   parse_file_recursive(pool, input_file, 1, sys_path_dir(input_file))
@@ -1115,29 +1724,6 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   vec_i64_push(stats, 0)
   vec_i64_push(stats, 0)
   vec_i64_push(stats, 0)
-
-  if str_eq(cmd, "check") && incremental != 0 {
-    let dummy_td: VecI64 = vec_i64_new()
-    run_cached_analysis(pool, input_file, toml_path, "inc", stats, dummy_td, 1, 0)
-    vec_i64_free(dummy_td)
-    if has_errors(pool) {
-      write_cache_snapshot(pool, input_file, toml_path, "inc", 0)
-      print_diagnostics(pool, input_file, as_json)
-      vec_i64_free(stats)
-      return 1
-    }
-    write_cache_snapshot(pool, input_file, toml_path, "inc", 1)
-    let reused: i64 = vec_i64_get(stats, 0)
-    let rechecked: i64 = vec_i64_get(stats, 1)
-    vec_i64_free(stats)
-    if as_json != 0 {
-      print_diagnostics(pool, input_file, 1)
-    } else {
-      let dt: i64 = sys_time_ms() - t0
-      io.print("OK ({input_file}) checked in {dt} ms (reused {reused} functions, rechecked {rechecked} functions)")
-    }
-    return 0
-  }
 
   if str_eq(cmd, "test") && changed_mode != 0 {
     let test_dirty: VecI64 = vec_i64_new()

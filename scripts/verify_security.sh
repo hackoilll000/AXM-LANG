@@ -203,8 +203,8 @@ gcc -O2 -std=c11 -Wall -Wextra -I"$TMP_DIR" "$TMP_DIR/crypto_vectors.c" -o "$TMP
 echo "[4/4] Cross-checking Stage-0 TS emitted C11 crypto runtime..."
 npx tsx -e "
 import fs from 'node:fs';
-import { compileAxm } from './src/axm/compiler';
-import { DEFAULT_AXM_TOML } from './src/axm/manifest';
+import { compileAxm } from './bootstrap/stage0-ts/axm/compiler';
+import { DEFAULT_AXM_TOML } from './bootstrap/stage0-ts/axm/manifest';
 const src = \`pub fn main() -> i32 uses crypto {
   let d = sha256(\"abc\")
   let e = encrypt(\"hello\", \"k\")

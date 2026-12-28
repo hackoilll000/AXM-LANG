@@ -1,4 +1,6 @@
-fn f(a: i32, b: i32) -> bool {
-  return a == b
+pub fn main() -> i32 {
+  let a: Secret<str> = secret("a")
+  let b: Secret<str> = secret("b")
+  let eq: bool = a == b
+  return 0
 }
-pub fn main() -> i32 { return 0 }

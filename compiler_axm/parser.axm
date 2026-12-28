@@ -419,6 +419,10 @@ fn scan_query_block(p: AstPool, t: LexerTokens, file: str) -> void {
   let mut depth: i64 = 1
   let mut bad_concat: i64 = 0
   let mut bad_interp: i64 = 0
+  let mut bad_var: i64 = 0
+  let mut tok_count: i64 = 0
+  let mut has_ident: i64 = 0
+  let mut has_sql_kw: i64 = 0
   let mut bad_ln: i64 = qln
   let mut bad_cl: i64 = qcl
   while peek_kind(t, 0) != tk_eof() && depth > 0 {
@@ -441,6 +445,17 @@ fn scan_query_block(p: AstPool, t: LexerTokens, file: str) -> void {
       advance(t)
       continue
     }
+    tok_count = tok_count + 1
+    if tk == tk_ident() {
+      has_ident = has_ident + 1
+      if str_eq(tx, "SELECT") || str_eq(tx, "select") || str_eq(tx, "INSERT") || str_eq(tx, "insert") || str_eq(tx, "UPDATE") || str_eq(tx, "update") || str_eq(tx, "DELETE") || str_eq(tx, "delete") || str_eq(tx, "WITH") || str_eq(tx, "with") {
+        has_sql_kw = 1
+      }
+      if tok_count == 1 {
+        bad_ln = tln
+        bad_cl = tcl
+      }
+    }
     if tk == tk_op() && str_eq(tx, "+") && bad_concat == 0 {
       bad_concat = 1
       bad_ln = tln
@@ -453,10 +468,17 @@ fn scan_query_block(p: AstPool, t: LexerTokens, file: str) -> void {
     }
     advance(t)
   }
-  if (bad_concat != 0 || bad_interp != 0) && vec_i64_get(p.sec_flags, 0) != 0 {
+  if tok_count == 1 && has_ident == 1 && has_sql_kw == 0 {
+    bad_var = 1
+  }
+  if (bad_concat != 0 || bad_interp != 0 || bad_var != 0) && vec_i64_get(p.sec_flags, 0) != 0 {
     let mut reason: str = "unparameterized {expr} interpolation inside SQL query"
     if bad_concat != 0 {
       reason = "string concatenation (+) inside SQL query"
+    } else {
+      if bad_var != 0 {
+        reason = "dynamic string variable passed directly into SQL query block"
+      }
     }
     add_diag(p, "AXM-SEC-203", str_concat("SQL injection risk: ", str_concat(reason, ". Use bound parameters (:param) instead.")), file, bad_ln, bad_cl, 1)
   }
@@ -722,7 +744,7 @@ fn parse_stmt(p: AstPool, t: LexerTokens, file: str) -> i64 {
   return add_stmt(p, sk_expr(), lhs, 0, 0, 0, 0, 0, "", "", ln, cl)
 }
 
-fn resolve_import_path(cur_dir: str, entry_dir: str, target: str) -> str {
+fn resolve_import_path(cur_dir: str, entry_dir: str, target: str) -> str uses fs.read {
   let mut norm: str = target
   if !str_ends_with(norm, ".axm") {
     norm = str_concat(norm, ".axm")
@@ -866,7 +888,11 @@ fn parse_fn_decl(
   set_decl_needs(p, did, needs_str)
 }
 
-pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir: str) -> void {
+pub fn resolve_import_path_pub(cur_dir: str, entry_dir: str, target: str) -> str uses fs.read {
+  return resolve_import_path(cur_dir, entry_dir, target)
+}
+
+pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir: str) -> void uses fs.read {
   if map_str_i64_has(p.seen_files, file_path) { return }
   if !fs_exists(file_path) {
     add_diag(p, "AXM-IO-001", str_concat("Source file not found: ", file_path), file_path, 1, 1, 1)
@@ -874,6 +900,10 @@ pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir:
   }
   map_str_i64_set(p.seen_files, file_path, 1)
   let source: str = fs_read_file(file_path)
+  parse_source_into_pool(p, file_path, source, is_root, entry_dir, 1)
+}
+
+pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: i64, entry_dir: str, follow_imports: i64) -> void uses fs.read {
   let t: LexerTokens = tokenize_axm(source)
   let cur_dir: str = sys_path_dir(file_path)
 
@@ -923,8 +953,10 @@ pub fn parse_file_recursive(p: AstPool, file_path: str, is_root: i64, entry_dir:
       let target: str = peek_text(t, 0)
       advance(t)
       eat_semi(t)
-      let imp_path: str = resolve_import_path(cur_dir, entry_dir, target)
-      parse_file_recursive(p, imp_path, 0, entry_dir)
+      if follow_imports != 0 {
+        let imp_path: str = resolve_import_path(cur_dir, entry_dir, target)
+        parse_file_recursive(p, imp_path, 0, entry_dir)
+      }
       continue
     }
 
@@ -1126,7 +1158,7 @@ fn trim_ws(s: str) -> str {
   return str_substr(s, a, b)
 }
 
-pub fn load_manifest_toml(p: AstPool, source_path: str, explicit_toml: str) -> void {
+pub fn load_manifest_toml(p: AstPool, source_path: str, explicit_toml: str) -> void uses fs.read {
   let mut toml_path: str = explicit_toml
   if str_eq(toml_path, "") {
     let sib: str = sys_path_join(sys_path_dir(source_path), "axm.toml")

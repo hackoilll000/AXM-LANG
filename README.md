@@ -76,7 +76,7 @@ cd AXM-LANG && npm install
 npm run axm -- bench
 ```
 
-> Requires Node.js + `gcc` or `clang` (`rustc` is auto-detected if installed).
+> Requires Node.js `>=20.19.0` (needed for Vite 8 dev/workbench tooling) + `gcc` or `clang` (`rustc` is auto-detected if installed). The self-hosted `axmc_stage2` compiler binary itself has zero Node.js/V8 dependencies.
 
 ---
 
@@ -156,7 +156,7 @@ Every diagnostic also supports machine-readable JSON (`axm check <file> --format
 Every figure below comes from real compiled binaries (`gcc 12.2.0 -O3 -march=native -flto -std=c11 -Wall -Wextra` with **0 warnings**, `rustc 1.101.0 -C opt-level=3`, **20 runs median**, byte-for-byte identical stdout). Zero mocks, zero fabricated numbers.
 
 <p align="center">
-  <img src="./assets/benchmark-speed.svg" alt="AXM-LANG v4.1 speed and binary size benchmark chart compared with Pure C and Rust" width="100%" />
+  <img src="./assets/benchmark-speed.svg" alt="AXM-LANG v10.0.0-alpha speed and binary size benchmark chart compared with Pure C and Rust" width="100%" />
 </p>
 
 > **Honest `02_dot_product` breakdown:** On the isolated 10M-element `f64` dot-product kernel (`noinline`, `gcc -O3 -march=native -flto -std=c11`), AXM's `@fast` `restrict` codegen runs in **`18.24 ms`** vs **`18.43 ms`** for plain C pointers without `restrict`. OS demand-paging and initializing the 160 MB arrays takes `357.95 ms` (~95% of process time); full end-to-end wall times are AXM **`384.03 ms`**, Pure C **`372.82 ms`**, and Rust **`349.15 ms`**. See full methodology in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).

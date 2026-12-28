@@ -1,5 +1,5 @@
 /// AXM Standard Library — json module (Production v10.0)
-/// Fast JSON parsing and record attribute extraction.
+/// JSON parsing and record attribute extraction supporting strings, numbers, and booleans.
 
 pub fn has_key(json: str, key: str) -> bool {
   return json_has_key(json, key)
@@ -9,16 +9,51 @@ pub fn get_str(json: str, key: str) -> str {
   return json_get_str(json, key)
 }
 
+pub fn get_str_or_default(json: str, key: str, fallback: str) -> str {
+  if !json_has_key(json, key) {
+    return fallback
+  }
+  let v: str = json_get_str(json, key)
+  if str_len(v) == 0 {
+    return fallback
+  }
+  return v
+}
+
 pub fn get_i64(json: str, key: str) -> i64 {
   return json_get_i64(json, key)
 }
 
+pub fn get_i64_or_default(json: str, key: str, fallback: i64) -> i64 {
+  if !json_has_key(json, key) {
+    return fallback
+  }
+  return json_get_i64(json, key)
+}
+
+pub fn get_val_as_str(json: str, key: str) -> str {
+  return json_get_val_as_str(json, key)
+}
+
+pub fn get_bool(json: str, key: str) -> bool {
+  if !json_has_key(json, key) {
+    return false
+  }
+  return str_eq(json_get_val_as_str(json, key), "true")
+}
+
 pub fn json_match_record(record: str, field: str, expected: str) -> bool {
-  let val: str = json_get_str(record, field)
+  if !json_has_key(record, field) {
+    return false
+  }
+  let val: str = json_get_val_as_str(record, field)
   return str_eq(val, expected)
 }
 
 pub fn json_match_threshold(record: str, field: str, min_val: i64) -> bool {
+  if !json_has_key(record, field) {
+    return false
+  }
   let v: i64 = json_get_i64(record, field)
   return v >= min_val
 }
