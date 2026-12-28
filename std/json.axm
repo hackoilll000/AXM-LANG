@@ -1,8 +1,16 @@
 /// AXM Standard Library — json module (Production v10.0)
-/// JSON parsing and record attribute extraction supporting strings, numbers, and booleans.
+/// JSON parsing, RFC-8259 subset validation, and nested/array path extraction.
+
+pub fn is_valid(json: str) -> bool {
+  return json_is_valid(json)
+}
 
 pub fn has_key(json: str, key: str) -> bool {
   return json_has_key(json, key)
+}
+
+pub fn has_path(json: str, path: str) -> bool {
+  return json_has_path(json, path)
 }
 
 pub fn get_str(json: str, key: str) -> str {
@@ -35,6 +43,10 @@ pub fn get_val_as_str(json: str, key: str) -> str {
   return json_get_val_as_str(json, key)
 }
 
+pub fn get_path_as_str(json: str, path: str) -> str {
+  return json_get_path_as_str(json, path)
+}
+
 pub fn get_bool(json: str, key: str) -> bool {
   if !json_has_key(json, key) {
     return false
@@ -43,10 +55,10 @@ pub fn get_bool(json: str, key: str) -> bool {
 }
 
 pub fn json_match_record(record: str, field: str, expected: str) -> bool {
-  if !json_has_key(record, field) {
+  if !json_has_path(record, field) {
     return false
   }
-  let val: str = json_get_val_as_str(record, field)
+  let val: str = json_get_path_as_str(record, field)
   return str_eq(val, expected)
 }
 

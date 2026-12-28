@@ -1,5 +1,5 @@
 /// Flagship CLI Tool: axmjq (Pure AXM implementation)
-/// High-performance JSON record filtering and streaming extraction.
+/// Streaming JSONL filtering supporting nested dot-paths (a.b), arrays (items[0]), and malformed JSON errors.
 
 import "std/sys"
 import "std/fs"
@@ -9,8 +9,8 @@ import "std/str"
 pub fn main() -> i32 uses fs.read, sys.proc {
   let n: i64 = argc()
   if n < 4 {
-    sys_eprintln("Usage: axmjq <file_path> <field> <expected_value>")
-    return 1
+    sys_eprintln("Usage: axmjq <file_path> <path> <expected_value>")
+    return 2
   }
 
   let filepath: str = argv(1)
@@ -19,11 +19,13 @@ pub fn main() -> i32 uses fs.read, sys.proc {
 
   if !file_exists(filepath) {
     sys_eprintln(str_concat("Error: file not found: ", filepath))
-    return 1
+    return 2
   }
 
   let content: str = read_text_file(filepath)
   let mut line_start: i64 = 0
+  let mut line_num: i64 = 0
+  let mut saw_error: bool = false
   let content_len: i64 = str_len(content)
 
   if content_len == 0 {
@@ -34,6 +36,7 @@ pub fn main() -> i32 uses fs.read, sys.proc {
   while i < content_len {
     let ch: i64 = str_char_at(content, i)
     if ch == 10 || i == content_len - 1 {
+      line_num = line_num + 1
       let mut end_idx: i64 = i
       if ch != 10 {
         end_idx = i + 1
@@ -42,9 +45,16 @@ pub fn main() -> i32 uses fs.read, sys.proc {
       if str_ends_with(record, "\r") {
         record = str_substr(record, 0, str_len(record) - 1)
       }
-      if str_len(record) > 2 {
-        if json_match_record(record, field, expected) {
-          io.print(record)
+      record = str_trim(record)
+      if str_len(record) > 0 {
+        if !is_valid(record) {
+          let lns: str = i64_to_str(line_num)
+          sys_eprintln(str_concat("Error: malformed JSON on line ", lns))
+          saw_error = true
+        } else {
+          if json_match_record(record, field, expected) {
+            io.print(record)
+          }
         }
       }
       line_start = i + 1
@@ -52,5 +62,8 @@ pub fn main() -> i32 uses fs.read, sys.proc {
     i = i + 1
   }
 
+  if saw_error {
+    return 2
+  }
   return 0
 }
