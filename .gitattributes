@@ -1,0 +1,30 @@
+# Normalize line endings
+* text=auto
+*.axm text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.wasm binary
+*.tar.gz binary
+*.zip binary
+
+# Keep AXM-LANG front and center in GitHub language statistics
+*.axm linguist-detectable=true
+bootstrap/** linguist-vendored
+archive/** linguist-vendored
+public/** linguist-vendored
+node_modules/** linguist-vendored
+release/** linguist-vendored
+benchmarks/results/** linguist-vendored

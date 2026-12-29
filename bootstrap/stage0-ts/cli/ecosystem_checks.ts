@@ -219,7 +219,7 @@ export function runEcosystemChecks(): Omit<TestCaseResult, 'id'>[] {
     runCase('v4.1 CLI', 'axm new scaffolds runnable project and axm fmt --check validates formatting', () => {
       const projDir = path.join(tmpDir, 'demo_proj');
       const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
-      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const cliPath = path.resolve(root, 'bootstrap', 'stage0-ts', 'cli', 'axm.ts');
       const newRes = spawnSync(tsxBin, [cliPath, 'new', projDir], { encoding: 'utf8' });
       assert(newRes.status === 0, `axm new failed: ${newRes.stderr}`);
       assert(fs.existsSync(path.join(projDir, 'main.axm')), 'missing main.axm');
@@ -496,7 +496,7 @@ pub fn main() -> i32 {
 
     runCase('v6.0 CLI', 'axm build --target=llvm emits valid .ll IR and axm check --json emits file/col/why/suggested_patch', () => {
       const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
-      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const cliPath = path.resolve(root, 'bootstrap', 'stage0-ts', 'cli', 'axm.ts');
       const llSrc = path.join(tmpDir, 'llvm_demo.axm');
       const llOut = path.join(tmpDir, 'llvm_demo.ll');
       fs.writeFileSync(llSrc, '@fast\nfn add_vec(a: [f64], b: [f64], n: i32) -> f64 {\n  let mut s: f64 = 0.0\n  for i in 0..n { s = s + a[i] + b[i] }\n  return s\n}\n', 'utf8');
@@ -760,7 +760,7 @@ setTimeout(async () => {
       assert(dbgCompile.success && dbgCompile.c11.includes('#line 2 "v8_dbg.axm"'), 'expected #line directive under debug:true');
 
       const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
-      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const cliPath = path.resolve(root, 'bootstrap', 'stage0-ts', 'cli', 'axm.ts');
       const b1 = spawnSync(tsxBin, [cliPath, 'build', f, '--target=native', '--release', '--debug', `--out=${binOut}`, '--format=json'], { encoding: 'utf8' });
       assert(b1.status === 0, `first build failed: ${b1.stderr || b1.stdout}`);
       const j1 = JSON.parse(b1.stdout);
@@ -775,7 +775,7 @@ setTimeout(async () => {
 
     runCase('v8.0 LSP', 'axm lsp responds to initialize, didOpen, publishDiagnostics, hover, completion, shutdown', () => {
       const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
-      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const cliPath = path.resolve(root, 'bootstrap', 'stage0-ts', 'cli', 'axm.ts');
       const frame = (obj: unknown) => {
         const b = Buffer.from(JSON.stringify(obj), 'utf8');
         return `Content-Length: ${b.length}\r\n\r\n${b.toString('utf8')}`;
@@ -815,7 +815,7 @@ setTimeout(async () => {
       fs.mkdirSync(pkgDir, { recursive: true });
       fs.writeFileSync(depFile, 'pub fn ping() -> i32 uses net {\n  return async_http_serve_n(19900, 1, "ok")\n}\n', 'utf8');
       const tsxBin = path.resolve(root, 'node_modules', '.bin', 'tsx');
-      const cliPath = path.resolve(root, 'src', 'cli', 'axm.ts');
+      const cliPath = path.resolve(root, 'bootstrap', 'stage0-ts', 'cli', 'axm.ts');
       const rInit = spawnSync(tsxBin, [cliPath, 'pkg', 'init', `--dir=${pkgDir}`, '--format=json'], { encoding: 'utf8' });
       assert(rInit.status === 0, `pkg init failed: ${rInit.stderr || rInit.stdout}`);
       const rAdd = spawnSync(tsxBin, [cliPath, 'pkg', 'add', depFile, `--dir=${pkgDir}`, '--format=json'], { encoding: 'utf8' });

@@ -3799,7 +3799,7 @@ pub fn emit_c11_ext(p: AstPool, debug_mode: i64, test_mode: i64) -> str {
     let fnm: str = vec_str_get(p.d_s1, di)
     let raw_head: str = vec_str_get(fn_heads, hi)
     let mut head: str = raw_head
-    if !str_eq(fnm, "main") {
+    if !str_eq(fnm, "main") || test_mode != 0 {
       let sym1: str = str_concat("axm_", str_concat(fnm, "("))
       let sym2: str = str_concat("axm_", str_concat(fnm, ","))
       let sym3: str = str_concat("axm_", str_concat(fnm, ")"))

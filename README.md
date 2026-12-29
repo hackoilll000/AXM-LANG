@@ -10,7 +10,7 @@
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
   <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-10.0.0--alpha-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 10.0.0-alpha" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
-  <a href="./src/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-250%2F250%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="250/250 TS tests passing" /></a>
+  <a href="./bootstrap/stage0-ts/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-250%2F250%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="250/250 TS tests passing" /></a>
   <a href="./.github/workflows/verify-and-bench.yml"><img src="https://github.com/hackoilll000/AXM-LANG/actions/workflows/verify-and-bench.yml/badge.svg" alt="Independent Proof &amp; Fair Benchmarks" /></a>
   <a href="https://www.youtube.com/watch?v=N1R3wW6_v10"><img src="https://img.shields.io/badge/YouTube-Benchmark%20Walkthrough-EF4444?style=flat-square&amp;labelColor=0F172A" alt="YouTube Benchmark Walkthrough" /></a>
 </p>
@@ -27,18 +27,64 @@
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **self-hosting C11- and WebAssembly-backend systems language** created by **Ayush Mondal (TRB FireOps)**. It delivers **C/C++-class native speed and ~14–16 KB stripped binaries**, a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `SHA-256: 875cb0df759073f829b4ec8ba21f63e3a9e5f6d26266b95109cf9ee22ff42d30`, `647,000`-byte standalone native binary with zero Node.js/V8 dependencies), **compile-time `mut`/`move` ownership, linear types (`AXM-LIN-303/304`), refinement types (`AXM-REF-401`), compile-time effects (`AXM-EFF-501`)**, **`Secret<T>` taint tracking** (`AXM-SEC-201`), **`-O3`-verified memory wiping** (`movb $0x0,(%rdx)` verified via `objdump -d`), **real RFC 8439 ChaCha20-Poly1305 AEAD**, **NIST FIPS 180-4 SHA-256**, and **250/250 passing Stage-0 tests**.
+**AXM** (`.axm`) is an open-source, offline-first, **self-hosting C11- and WebAssembly-backend systems language** created by **Ayush Mondal (TRB FireOps)**. It delivers **C/C++-class native speed and ~14–18 KB stripped binaries**, a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `SHA-256: 02f43900d15e3a0359f003087faea229ee9d5cd1876e8934551f7c0d98aad15d`, `684,840`-byte unstripped / `674,152`-byte stripped native binary with byte-identical `axmc_stage2 === axmc_stage3` `SHA-256: 0e4d2214c7e24680885454300ec76df5670676a487be1d3c91ef0ed99302274b` and zero Node.js/V8 dependencies), **compile-time `mut`/`move` ownership, linear types (`AXM-LIN-303/304`), refinement types (`AXM-REF-401`), compile-time effects (`AXM-EFF-501`)**, **`Secret<T>` taint tracking** (`AXM-SEC-201`), **`-O3`-verified memory wiping** (`movb $0x0,(%rdx)` verified via `objdump -d`), **real RFC 8439 ChaCha20-Poly1305 AEAD**, **NIST FIPS 180-4 SHA-256**, and **250/250 passing Stage-0 tests**.
 
-Every claim is backed by runnable verification scripts and a public GitHub Actions workflow ([`.github/workflows/verify-and-bench.yml`](./.github/workflows/verify-and-bench.yml)):
+Every claim is backed by runnable verification scripts and GitHub Actions workflows ([`.github/workflows/verify-and-bench.yml`](./.github/workflows/verify-and-bench.yml), [`.github/workflows/release.yml`](./.github/workflows/release.yml)):
 - `bash scripts/bootstrap.sh` — 3-stage self-host fixed-point SHA-256 + `ldd` check
 - `bash scripts/verify_security.sh` — `AXM-SEC-201` check + `-O3` `objdump -d` wipe proof + RFC 8439 Section 2.8.2 & FIPS 180-4 vectors
-- `npx tsx benchmarks/fair_bench.ts` — strict two-track fair benchmark suite exporting raw JSON/CSV to `benchmarks/results/`
+- `bash scripts/verify_adversarial.sh` — 21/21 adversarial security/safety checks
+- `bash scripts/verify_apps.sh` — pure-AXM `axmgrep` & `axmjq` verification suite
+- `./scripts/run_benchmarks.sh` — 1-command reproducible self-hosted AXM vs GCC `-O3 -march=native -flto` benchmark suite (exports `benchmarks/results/repro_latest.json`)
 
 ---
 
-## Verified Fair Benchmarks (`benchmarks/fair_bench.ts`)
+## Install (1 Line)
 
-Measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, **identical flags `-O3 -march=native -flto -s`**, strict **IEEE-754** math with **zero `-ffast-math`**, **5 warmup + 20 timed runs**, **100% byte-for-byte stdout parity**). `clang`, `rustc`, and `go` are auto-detected when installed (skipped honestly in this container; full matrix runs in GitHub Actions). Raw data: [`benchmarks/results/latest.json`](./benchmarks/results/latest.json) · [`latest.csv`](./benchmarks/results/latest.csv) · Full notes: [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
+**Linux / macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/hackoilll000/AXM-LANG/main/install.sh | sh
+```
+
+**Windows (PowerShell x64):**
+```powershell
+irm https://raw.githubusercontent.com/hackoilll000/AXM-LANG/main/install.ps1 | iex
+```
+
+> Verifies `SHA256SUMS.txt` automatically and installs to `~/.axm/bin/axm` (`%USERPROFILE%\.axm\bin\axm.exe` on Windows). On Linux/macOS, falls back cleanly to building from source via `bash scripts/bootstrap.sh` if a prebuilt release binary is not yet published for your architecture.
+
+### 5-Line Hello World (`hello.axm`)
+
+```rust
+fn main() -> i32 {
+  let name = "AXM-LANG"
+  io.print("Hello, {name}!")
+  return 0
+}
+```
+
+```bash
+axm build hello.axm --release --out=hello && ./hello
+```
+
+---
+
+## Reproducible Benchmarks (`./scripts/run_benchmarks.sh`)
+
+Freshly measured on **`Linux 4.19.0-gvisor x86_64`** (`2` CPUs, `model=unknown`), **`axmc 10.0.0-alpha (self-hosted native)`**, **`gcc (Debian 12.2.0-14+deb12u1) 12.2.0`**, flags **`-O3 -march=native -flto -std=c11`**, **1 warmup + 5 timed runs (median)**, strict stdout parity verified. `clang` and `rustc` are auto-detected when installed (not installed in this container). Raw output: [`benchmarks/results/repro_latest.json`](./benchmarks/results/repro_latest.json).
+
+| Workload | AXM Median (ms) | GCC Median (ms) | AXM Cold / Warm Compile (ms) | GCC Cold / Warm Compile (ms) | Stripped KB (AXM / GCC) | Peak RSS KB* | Parity |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **`int_arith_50m`** | 72.58 | **71.80** | 96.6 / 92.6 | 134.6 / 134.0 | 14.14 / 14.14 | 38,516 | PASS (`24899227161`) |
+| **`mandelbrot_1000`** | **77.75** | 81.79 | 114.9 / 116.2 | 149.6 / 166.9 | 14.14 / 14.14 | 39,684 | PASS (`396940`) |
+| **`fannkuch_10`** | **253.07** | 261.03 | 135.9 / 129.5 | 181.7 / 190.4 | 14.15 / 14.15 | 42,160 | PASS (`73196038`) |
+| **`nbody_5m`** | **418.30** | 442.26 | 190.1 / 197.4 | 227.6 / 227.0 | 14.15 / 18.15 | 44,724 | PASS (`-169083133`) |
+| **`stream_triad_8m`** | **350.38** | 365.23 | 142.2 / 142.8 | 156.0 / 157.0 | 14.17 / 14.16 | 191,180 | PASS (`2227500`) |
+
+<sub>*Measured via Python `resource.getrusage(RUSAGE_CHILDREN).ru_maxrss`, which records the cumulative high-water RSS across child processes spawned by the harness rather than isolated per-binary RSS. Reproduce locally with `./scripts/run_benchmarks.sh`.</sub>
+
+### Earlier Track A / B Suite (`benchmarks/fair_bench.ts`)
+
+Historical snapshot measured on Linux x64 (`2` cores, `gcc 12.2.0`, `g++ 12.2.0`, **identical flags `-O3 -march=native -flto -s`**, strict **IEEE-754** math with **zero `-ffast-math`**, **5 warmup + 20 timed runs**, **100% byte-for-byte stdout parity**). Raw data: [`benchmarks/results/latest.json`](./benchmarks/results/latest.json) · [`latest.csv`](./benchmarks/results/latest.csv) · Full notes: [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
 
 ### Track A — Strict Apples-to-Apples (Identical Algorithm, Layout, Flags & Threads)
 | Workload | AXM Stage-0 (ms) | AXM Self-Host (ms) | C GCC (ms) | C++20 G++ (ms) | T | Bin KB | Parity |
@@ -199,21 +245,24 @@ AXM-LANG ships machine-readable entrypoints so AI coding agents write valid, sec
 
 ## Architecture & Toolchains
 
-1. **Self-Hosted Native AXM Compiler (`compiler_axm/`, `axmc_stage2`)** — Pure `.axm` lexer, Pratt parser, ownership/linear/refinement/effect checker, `Secret<T>` taint analyzer, optimizer, ISO C11 backend (`@derive`, `scope`/`spawn`/`race`/`timeout`), incremental `$HOME/.cache/axm` checker, and freestanding `--target=wasm` binary emitter compiled via 3-stage bit-exact bootstrap (`bash scripts/bootstrap.sh`, `stage2.c === stage3.c` `SHA-256: 875cb0df759073f829b4ec8ba21f63e3a9e5f6d26266b95109cf9ee22ff42d30`, `647,000` bytes with zero Node.js/V8 dependencies).
-2. **TypeScript Compiler Workbench & CLI (`src/`)** — **250/250 tests passing**, **E-Graph equality saturation + loop fusion + 32x32 GEMM tiling**, strict **C11 codegen** + **direct LLVM IR (`--target=llvm`)**, VM, reactive Web HTML, GPU WGSL shaders (`@compute`), IEEE 1800-2017 SystemVerilog RTL, and browser IDE.
-3. **Native Zero-Unsafe Rust Toolchain (`axm-lang/`)** — 9-crate Cargo workspace (`unsafe_code = "forbid"`, zero external crates), **42/42 tests passing**, 0 clippy warnings, basic-block SSA IR with E-Graph superoptimizer, pure-Rust FIPS 180-4 SHA-256 / HMAC / HKDF / ChaCha20-Poly1305 AEAD, and native `axm` binary.
+1. **Canonical Self-Hosted Native AXM Compiler (`compiler_axm/`, `axmc_stage2`)** — Pure `.axm` lexer, Pratt parser, ownership/linear/refinement/effect checker, literal type-mismatch checking (`AXM-TYPE-101`), `Secret<T>` taint analyzer (`AXM-SEC-201/202/203`), optimizer, ISO C11 backend (`@derive`, `scope`/`spawn`/`race`/`timeout`), incremental `$HOME/.cache/axm` checker, and freestanding `--target=wasm` binary emitter compiled via 3-stage bit-exact bootstrap (`bash scripts/bootstrap.sh`, `stage2.c === stage3.c` `SHA-256: 02f43900d15e3a0359f003087faea229ee9d5cd1876e8934551f7c0d98aad15d`, `684,840` bytes unstripped / `674,152` bytes stripped, byte-identical `axmc_stage2 === axmc_stage3` `SHA-256: 0e4d2214c7e24680885454300ec76df5670676a487be1d3c91ef0ed99302274b`, zero Node.js/V8 dependencies).
+2. **Stage-0 TypeScript Bootstrap Seed & Workbench (`bootstrap/stage0-ts/`)** — **250/250 tests passing**, E-Graph equality saturation + loop fusion + 32x32 GEMM tiling, strict C11 codegen + direct LLVM IR (`--target=llvm`), VM, reactive Web HTML, GPU WGSL shaders (`@compute`), and IEEE 1800-2017 SystemVerilog RTL.
+3. **Archived Legacy Rust Toolchain (`archive/rust-legacy/`)** — Non-canonical reference workspace kept for history (`unsafe_code = "forbid"`).
 
 ### Self-Hosted v10.0A / v10.0B Verification & Early Pre-Alpha / Known Gaps
-- **Compile-Time Safety (`tests/v10a/`):** Call-site `mut`/`move` ownership (`AXM-MEM-301/302`), linear `struct`/`Fd`/`Task` (`AXM-LIN-303/304`), `type ... where ...` refinements (`AXM-REF-401`), `needs`/`provide` effects (`AXM-EFF-501`), and bounded BFS `verify.explore` — **11/11 passing** on `build/axmc_stage2`.
+- **Compile-Time Safety (`tests/v10a/`):** Call-site `mut`/`move` ownership (`AXM-MEM-301/302`), linear `struct`/`Fd`/`Task` (`AXM-LIN-303/304`), `type ... where ...` refinements (`AXM-REF-401`), `needs`/`provide` effects (`AXM-EFF-501`), and bounded BFS `verify.explore` — passing on `build/axmc_stage2`.
+- **Adversarial & Cookbook Coverage:** **`21/21`** adversarial security/safety checks (`scripts/verify_adversarial.sh`), **`20/20`** cookbook examples (`examples/cookbook/*.axm` on `axmc_stage2`, with `08_secret_leak_rejected.axm` properly blocked by `AXM-SEC-201`), **`6/6`** `tests/std/test_std.axm`, and `scripts/verify_apps.sh` (`axmgrep` `14.2 KB`, `axmjq` `18.3 KB`, system `libc` only).
+- **ASan / UBSan Stress Check (`-fsanitize=address,undefined`):** Zero buffer overflows, zero use-after-free, zero undefined behavior, and zero leaks on `VecI64` / `alloc_uninit_f64` / `free_buf` and `tests/v10a/pass_ownership.axm`.
 - **Ergonomics, Concurrency & Portable Targets (`tests/v10b/`):**
-  - `@derive(SoA, Json, Cli, Eq, Debug)` with automatic `Secret<*>` `[REDACTED]` formatting and constant-time `axm_ct_eq` equality (`pass_derive.axm`).
+  - `@derive(SoA, Json, Cli, Eq, Debug)` with automatic `Secret<*>` `[REDACTED]` formatting and constant-time `axm_ct_eq` equality (`pass_derive.axm`, 0 GCC warnings).
   - Structured concurrency (`scope |s|`, `s.spawn`, `.join()`, `.await()`, `race`, `timeout`, `is_cancelled()`) compiled with `-pthread` and verified **race-free under GCC `-fsanitize=thread` (TSAN)**; unjoined `Task` handles rejected at compile time with `AXM-LIN-303` (`fail_lin_303_task.axm`).
   - Freestanding `--target=wasm` emitted directly from pure AXM (`tests/v10b/wasm_kernel.axm` -> **167 bytes raw / 167 bytes gzip -9**, verified in Node.js `WebAssembly.instantiate`).
-  - Incremental AST hashing (`--incremental`, `--changed`) stored exclusively outside the repo in `$HOME/.cache/axm` (e.g., 196-function compiler rechecks only 1 modified function; unchanged `--changed` test suites finish in **7 ms**).
+  - Incremental AST hashing (`--incremental`, `--changed`) stored exclusively outside the repo in `$HOME/.cache/axm`.
 - **Early Pre-Alpha / Known Gaps:**
-  - The self-hosted compiler's `v10.0A/B` language features (`linear`, `where`, `needs`/`provide`, `scope`/`spawn`, `@derive(...)`, `--target=wasm`, `--incremental`) are implemented natively in `axmc_stage2`, while the legacy TypeScript workbench (`src/axm/`) targets baseline v4–v9.1 stability.
+  - **LeakSanitizer (`detect_leaks=1`):** C11 runtime helpers returning `malloc`-allocated `const char *` strings (`axm_sha256_hex`, `axm_str_substr`) currently leak until process exit (e.g. `130 B` in 2 allocs on `07_secret_hash_and_wipe.axm`, `137 B` in 4 allocs on a stress harness) because automatic string arena/RC reclamation is not yet implemented in `v10.0.0-alpha`.
+  - The self-hosted compiler's `v10.0A/B` language features (`linear`, `where`, `needs`/`provide`, `scope`/`spawn`, `@derive(...)`, `--target=wasm`, `--incremental`) are implemented natively in `axmc_stage2`, while the Stage-0 TypeScript seed (`bootstrap/stage0-ts/axm/`) targets baseline v4–v9.1 stability.
   - `--target=wasm` currently targets **freestanding pure numeric/control-flow kernels** (`i32`, `i64`, `f32`, `f64`, `bool`, loops, branches, sibling/recursive calls); WASI host I/O, linear heap memory strings/structs, and SIMD v128 are not yet emitted.
-  - Incremental `check --incremental` / `test --changed` invalidates across file-local + imported `AstPool` functions in-memory (AST lexing/parsing still runs each invocation — **~739–760 ms** on the full self-hosted compiler codebase and **~11–12 ms** on typical modules).
+  - Incremental `check --incremental` / `test --changed` invalidates across file-local + imported `AstPool` functions in-memory (AST lexing/parsing still runs each invocation).
   - `@derive(Json)` uses a lightweight single-object C11 scanner (suitable for flat config/DTO structs, not nested arrays/objects), and `verify.explore` checks discrete state invariants up to a configurable BFS state bound (`65536` default).
 
 ### Everyday CLI Commands
@@ -236,8 +285,8 @@ npm run axm -- build examples/06_axm_riscv_cpu.axm --target=sv --out=dist/riscv.
 # Full test suite (compiler + proofs + security + self-host bootstrap + all 20 cookbook examples)
 npm run axm -- test
 
-# Native Rust workspace
-cargo test --manifest-path axm-lang/Cargo.toml --workspace
+# Archived legacy Rust workspace
+cargo test --manifest-path archive/rust-legacy/Cargo.toml --workspace
 ```
 
 ### Interactive Browser Workbench

@@ -989,8 +989,8 @@ export function emitC11WithDiagnostics(
       if (name === 'map_i64_new') return 'AxmMapI64 *';
       if (name === 'map_i64_get' || name === 'map_i64_len') return 'int64_t';
       if (name === 'map_i64_has') return 'axm_bool';
-      if (name === 'fs_read_file' || name === 'net_http_get' || name === 'net_recv' || name === 'json_get_str') return 'const char *';
-      if (name === 'fs_write_file' || name === 'fs_write_u8_vec' || name === 'fs_exists' || name === 'json_has_key') return 'axm_bool';
+      if (name === 'fs_read_file' || name === 'net_http_get' || name === 'net_recv' || name === 'json_get_str' || name === 'json_get_val_as_str' || name === 'json_get_path_as_str') return 'const char *';
+      if (name === 'fs_write_file' || name === 'fs_write_u8_vec' || name === 'fs_exists' || name === 'json_has_key' || name === 'json_has_path' || name === 'json_is_valid') return 'axm_bool';
       if (name === 'fs_file_size' || name === 'json_get_i64') return 'int64_t';
       if (name === 'net_tcp_listen' || name === 'net_tcp_accept' || name === 'net_tcp_connect' || name === 'net_send' || name === 'net_tcp_close') return 'int32_t';
       if (name === 'result_ok_i64' || name === 'result_err_i64') return 'AxmResultI64';
@@ -1417,6 +1417,10 @@ export function emitC11WithDiagnostics(
           if (fn === 'json_get_str') return `axm_json_get_str(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'json_get_i64') return `axm_json_get_i64(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'json_has_key') return `axm_json_has_key(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'json_is_valid') return `axm_json_is_valid(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'json_has_path') return `axm_json_has_path(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'json_get_val_as_str') return `axm_json_get_val_as_str(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'json_get_path_as_str') return `axm_json_get_path_as_str(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'result_ok_i64') return `axm_result_ok_i64((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'result_err_i64') return `axm_result_err_i64(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'result_is_ok_i64') return `axm_result_is_ok_i64(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
@@ -2258,7 +2262,7 @@ export function emitC11WithDiagnostics(
     'axm_net_tcp_listen', 'axm_net_tcp_accept', 'axm_net_tcp_connect',
     'axm_net_send', 'axm_net_recv', 'axm_net_tcp_close', 'axm_net_http_get',
   ]);
-  const needJson = usesAny(['axm_json_get_str', 'axm_json_get_i64', 'axm_json_has_key']);
+  const needJson = usesAny(['axm_json_get_str', 'axm_json_get_i64', 'axm_json_has_key', 'axm_json_is_valid', 'axm_json_has_path', 'axm_json_get_val_as_str', 'axm_json_get_path_as_str']);
   const needResultI64 = usesAny(['AxmResultI64', 'axm_result_ok_i64', 'axm_result_err_i64', 'axm_result_is_ok_i64', 'axm_result_unwrap_i64']);
   const needResultF64 = usesAny(['AxmResultF64', 'axm_result_ok_f64', 'axm_result_err_f64', 'axm_result_is_ok_f64', 'axm_result_unwrap_f64']);
   const needResultStr = usesAny(['AxmResultStr', 'axm_result_ok_str', 'axm_result_err_str', 'axm_result_is_ok_str', 'axm_result_unwrap_str']);
@@ -3645,6 +3649,129 @@ export function emitC11WithDiagnostics(
       '    const char *e = p; while (*e && *e != \'"\') { if (*e == \'\\\\\' && e[1]) e += 2; else e++; }',
       '    size_t len = (size_t)(e - p); char *out = (char *)malloc(len + 1); if (!out) return "";',
       '    memcpy(out, p, len); out[len] = \'\\0\'; return out;',
+      '}',
+      'static inline const char *axm_json_skip_ws_s0(const char *p) { while (p && (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\')) p++; return p; }',
+      'static inline const char *axm_json_get_val_as_str(const char *js, const char *key) {',
+      '    const char *vp = axm_json_find_val(js, key);',
+      '    if (!vp) return "";',
+      '    vp = axm_json_skip_ws_s0(vp);',
+      '    if (*vp == \'"\') return axm_json_get_str(js, key);',
+      '    if ((*vp >= \'0\' && *vp <= \'9\') || *vp == \'-\') {',
+      '        int64_t n = (int64_t)strtoll(vp, NULL, 10); char buf[64]; snprintf(buf, sizeof(buf), "%lld", (long long)n);',
+      '        size_t slen = strlen(buf); char *out = (char *)malloc(slen + 1); if (out) memcpy(out, buf, slen + 1); return out ? out : "";',
+      '    }',
+      '    if (strncmp(vp, "true", 4) == 0) return "true";',
+      '    if (strncmp(vp, "false", 5) == 0) return "false";',
+      '    if (strncmp(vp, "null", 4) == 0) return "null";',
+      '    return "";',
+      '}',
+      'static inline const char *axm_json_find_path(const char *js, const char *path) {',
+      '    if (!js || !path || !*path) return NULL;',
+      '    const char *cur = axm_json_skip_ws_s0(js);',
+      '    const char *p = path;',
+      '    char seg[128];',
+      '    while (*p && cur) {',
+      '        if (*p == \'.\') { p++; continue; }',
+      '        if (*p == \'[\') {',
+      '            p++; long idx = strtol(p, (char **)&p, 10);',
+      '            if (*p != \']\' || idx < 0) return NULL;',
+      '            p++; cur = axm_json_skip_ws_s0(cur); if (*cur != \'[\') return NULL; cur++;',
+      '            long ci = 0; int depth = 1; const char *es = axm_json_skip_ws_s0(cur); if (*es == \']\') return NULL;',
+      '            while (*cur && depth > 0) {',
+      '                if (ci == idx && depth == 1) { cur = axm_json_skip_ws_s0(cur); break; }',
+      '                if (*cur == \'"\') { cur++; while (*cur && *cur != \'"\') { if (*cur == \'\\\\\' && cur[1]) cur++; cur++; } if (*cur == \'"\') cur++; continue; }',
+      '                if (*cur == \'{\' || *cur == \'[\') { depth++; cur++; continue; }',
+      '                if (*cur == \'}\' || *cur == \']\') { depth--; cur++; continue; }',
+      '                if (*cur == \',\' && depth == 1) { ci++; cur++; continue; }',
+      '                cur++;',
+      '            }',
+      '            if (ci != idx || !*cur) return NULL;',
+      '            continue;',
+      '        }',
+      '        size_t sl = 0; while (*p && *p != \'.\' && *p != \'[\' && sl < sizeof(seg) - 1) seg[sl++] = *p++;',
+      '        seg[sl] = \'\\0\'; if (sl == 0) return NULL;',
+      '        cur = axm_json_find_val(cur, seg);',
+      '    }',
+      '    return cur;',
+      '}',
+      'static inline int axm_json_has_path(const char *js, const char *path) { return axm_json_find_path(js, path) != NULL ? 1 : 0; }',
+      'static inline const char *axm_json_get_path_as_str(const char *js, const char *path) {',
+      '    const char *vp = axm_json_find_path(js, path);',
+      '    if (!vp) return "";',
+      '    vp = axm_json_skip_ws_s0(vp);',
+      '    if (*vp == \'"\') {',
+      '        vp++; const char *e = vp; while (*e && *e != \'"\') { if (*e == \'\\\\\' && e[1]) e += 2; else e++; }',
+      '        size_t len = (size_t)(e - vp); char *out = (char *)malloc(len + 1); if (!out) return "";',
+      '        memcpy(out, vp, len); out[len] = \'\\0\'; return out;',
+      '    }',
+      '    if ((*vp >= \'0\' && *vp <= \'9\') || *vp == \'-\') {',
+      '        int64_t n = (int64_t)strtoll(vp, NULL, 10); char buf[64]; snprintf(buf, sizeof(buf), "%lld", (long long)n);',
+      '        size_t slen = strlen(buf); char *out = (char *)malloc(slen + 1); if (out) memcpy(out, buf, slen + 1); return out ? out : "";',
+      '    }',
+      '    if (strncmp(vp, "true", 4) == 0) return "true";',
+      '    if (strncmp(vp, "false", 5) == 0) return "false";',
+      '    if (strncmp(vp, "null", 4) == 0) return "null";',
+      '    return "";',
+      '}',
+      'static inline int axm_json_valid_val_s0(const char **pp, int depth) {',
+      '    if (depth > 64) return 0;',
+      '    const char *p = axm_json_skip_ws_s0(*pp);',
+      '    if (!*p) return 0;',
+      '    if (*p == \'"\') {',
+      '        p++;',
+      '        while (*p && *p != \'"\') { if (*p == \'\\\\\') { p++; if (!*p) return 0; } p++; }',
+      '        if (*p != \'"\') return 0;',
+      '        *pp = p + 1;',
+      '        return 1;',
+      '    }',
+      '    if (*p == \'{\') {',
+      '        p = axm_json_skip_ws_s0(p + 1);',
+      '        if (*p == \'}\') { *pp = p + 1; return 1; }',
+      '        for (;;) {',
+      '            p = axm_json_skip_ws_s0(p);',
+      '            if (*p != \'"\') return 0;',
+      '            p++;',
+      '            while (*p && *p != \'"\') { if (*p == \'\\\\\') { p++; if (!*p) return 0; } p++; }',
+      '            if (*p != \'"\') return 0;',
+      '            p = axm_json_skip_ws_s0(p + 1);',
+      '            if (*p != \':\') return 0;',
+      '            p++;',
+      '            if (!axm_json_valid_val_s0(&p, depth + 1)) return 0;',
+      '            p = axm_json_skip_ws_s0(p);',
+      '            if (*p == \'}\') { *pp = p + 1; return 1; }',
+      '            if (*p != \',\') return 0;',
+      '            p++;',
+      '        }',
+      '    }',
+      '    if (*p == \'[\') {',
+      '        p = axm_json_skip_ws_s0(p + 1);',
+      '        if (*p == \']\') { *pp = p + 1; return 1; }',
+      '        for (;;) {',
+      '            if (!axm_json_valid_val_s0(&p, depth + 1)) return 0;',
+      '            p = axm_json_skip_ws_s0(p);',
+      '            if (*p == \']\') { *pp = p + 1; return 1; }',
+      '            if (*p != \',\') return 0;',
+      '            p++;',
+      '        }',
+      '    }',
+      '    if (strncmp(p, "true", 4) == 0) { *pp = p + 4; return 1; }',
+      '    if (strncmp(p, "false", 5) == 0) { *pp = p + 5; return 1; }',
+      '    if (strncmp(p, "null", 4) == 0) { *pp = p + 4; return 1; }',
+      '    if (*p == \'-\' || (*p >= \'0\' && *p <= \'9\')) {',
+      '        char *end = NULL;',
+      '        (void)strtod(p, &end);',
+      '        if (end == p) return 0;',
+      '        *pp = end;',
+      '        return 1;',
+      '    }',
+      '    return 0;',
+      '}',
+      'static inline int axm_json_is_valid(const char *js) {',
+      '    if (!js) return 0;',
+      '    const char *p = js;',
+      '    if (!axm_json_valid_val_s0(&p, 0)) return 0;',
+      '    p = axm_json_skip_ws_s0(p);',
+      '    return *p == \'\\0\' ? 1 : 0;',
       '}',
       ''
     );

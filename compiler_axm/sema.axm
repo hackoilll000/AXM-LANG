@@ -907,6 +907,20 @@ fn check_stmts_sema(
         map_str_i64_set(tainted, nm, 1)
       }
       check_expr_sema(ctx, init_e, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      if init_e >= 0 && !str_eq(ty, "") && str_index_of(ty, "Secret<", 0) < 0 {
+        let ik: i64 = vec_i64_get(p.e_kind, init_e)
+        let is_int_ty: bool = str_eq(ty, "i8") || str_eq(ty, "i16") || str_eq(ty, "i32") || str_eq(ty, "i64") || str_eq(ty, "u8") || str_eq(ty, "u16") || str_eq(ty, "u32") || str_eq(ty, "u64") || str_eq(ty, "usize")
+        let is_flt_ty: bool = str_eq(ty, "f32") || str_eq(ty, "f64")
+        if ik == ek_str() && (is_int_ty || is_flt_ty || str_eq(ty, "bool")) {
+          add_diag(p, "AXM-TYPE-101", str_concat("Type mismatch: cannot assign str literal to '", str_concat(ty, "'")), file, sln, scl, 1)
+        } else if str_eq(ty, "str") && (ik == ek_int() || ik == ek_float() || ik == ek_bool()) {
+          add_diag(p, "AXM-TYPE-101", "Type mismatch: cannot assign numeric/bool literal to 'str'", file, sln, scl, 1)
+        } else if str_eq(ty, "bool") && (ik == ek_int() || ik == ek_float() || ik == ek_str()) {
+          add_diag(p, "AXM-TYPE-101", "Type mismatch: cannot assign non-bool literal to 'bool'", file, sln, scl, 1)
+        } else if is_int_ty && ik == ek_bool() {
+          add_diag(p, "AXM-TYPE-101", str_concat("Type mismatch: cannot assign bool literal to '", str_concat(ty, "'")), file, sln, scl, 1)
+        }
+      }
       check_refinement_value(ctx, ty, init_e, file, sln, scl, const_ok, const_val)
 
       vec_str_push(all_keys, nm)

@@ -22,7 +22,7 @@ echo "[1/4] Verifying compile-time Secret<T> leak rejection (AXM-SEC-201)..."
 set +e
 OUT_SH="$("$AXMC" check examples/cookbook/08_secret_leak_rejected.axm 2>&1)"
 EC_SH=$?
-OUT_S0="$(npx tsx src/cli/axm.ts check examples/cookbook/08_secret_leak_rejected.axm 2>&1)"
+OUT_S0="$(npx tsx bootstrap/stage0-ts/cli/axm.ts check examples/cookbook/08_secret_leak_rejected.axm 2>&1)"
 EC_S0=$?
 set -e
 

@@ -900,7 +900,7 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'map_i64_new', 'map_i64_set', 'map_i64_get', 'map_i64_has', 'map_i64_len', 'map_i64_free',
   'fs_read_file', 'fs_write_file', 'fs_write_u8_vec', 'fs_exists', 'fs_file_size',
   'net_tcp_listen', 'net_tcp_accept', 'net_tcp_connect', 'net_send', 'net_recv', 'net_tcp_close', 'net_http_get',
-  'json_get_str', 'json_get_i64', 'json_has_key',
+  'json_get_str', 'json_get_i64', 'json_has_key', 'json_is_valid', 'json_has_path', 'json_get_val_as_str', 'json_get_path_as_str',
   'result_ok_i64', 'result_err_i64', 'result_is_ok_i64', 'result_unwrap_i64',
   'result_ok_f64', 'result_err_f64', 'result_is_ok_f64', 'result_unwrap_f64',
   'result_ok_str', 'result_err_str', 'result_is_ok_str', 'result_unwrap_str',

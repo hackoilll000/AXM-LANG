@@ -1,0 +1,201 @@
+{
+  "meta": {
+    "os": "Linux 4.19.0-gvisor x86_64",
+    "cpus": 2,
+    "cpu_model": "unknown",
+    "axmc": "axmc 10.0.0-alpha (self-hosted native)",
+    "gcc": "gcc (Debian 12.2.0-14+deb12u1) 12.2.0",
+    "clang": "not installed",
+    "rustc": "not installed",
+    "flags": "-O3 -march=native -flto -std=c11",
+    "warmup": 1,
+    "runs": 5
+  },
+  "results": [
+    {
+      "workload": "int_arith_50m",
+      "parity": true,
+      "stdout": "res=24899227161",
+      "axm": {
+        "median_ms": 72.58,
+        "min_ms": 69.82,
+        "runs_ms": [
+          72.49,
+          73.12,
+          72.58,
+          69.82,
+          80.93
+        ],
+        "rss_kb": 38516,
+        "stdout": "res=24899227161",
+        "cold_compile_ms": 96.6,
+        "warm_compile_ms": 92.6,
+        "stripped_kb": 14.14
+      },
+      "gcc": {
+        "median_ms": 71.8,
+        "min_ms": 71.3,
+        "runs_ms": [
+          71.3,
+          72.12,
+          73.37,
+          71.8,
+          71.61
+        ],
+        "rss_kb": 38516,
+        "stdout": "res=24899227161",
+        "cold_compile_ms": 134.6,
+        "warm_compile_ms": 134.0,
+        "stripped_kb": 14.14
+      }
+    },
+    {
+      "workload": "mandelbrot_1000",
+      "parity": true,
+      "stdout": "res=396940",
+      "axm": {
+        "median_ms": 77.75,
+        "min_ms": 76.09,
+        "runs_ms": [
+          77.75,
+          78.33,
+          76.12,
+          85.13,
+          76.09
+        ],
+        "rss_kb": 39684,
+        "stdout": "res=396940",
+        "cold_compile_ms": 114.9,
+        "warm_compile_ms": 116.2,
+        "stripped_kb": 14.14
+      },
+      "gcc": {
+        "median_ms": 81.79,
+        "min_ms": 77.62,
+        "runs_ms": [
+          84.77,
+          84.61,
+          81.79,
+          77.62,
+          80.28
+        ],
+        "rss_kb": 39684,
+        "stdout": "res=396940",
+        "cold_compile_ms": 149.6,
+        "warm_compile_ms": 166.9,
+        "stripped_kb": 14.14
+      }
+    },
+    {
+      "workload": "fannkuch_10",
+      "parity": true,
+      "stdout": "res=73196038",
+      "axm": {
+        "median_ms": 253.07,
+        "min_ms": 250.79,
+        "runs_ms": [
+          250.79,
+          253.07,
+          261.59,
+          282.66,
+          252.03
+        ],
+        "rss_kb": 42160,
+        "stdout": "res=73196038",
+        "cold_compile_ms": 135.9,
+        "warm_compile_ms": 129.5,
+        "stripped_kb": 14.15
+      },
+      "gcc": {
+        "median_ms": 261.03,
+        "min_ms": 256.9,
+        "runs_ms": [
+          269.89,
+          263.44,
+          256.9,
+          261.03,
+          257.14
+        ],
+        "rss_kb": 42160,
+        "stdout": "res=73196038",
+        "cold_compile_ms": 181.7,
+        "warm_compile_ms": 190.4,
+        "stripped_kb": 14.15
+      }
+    },
+    {
+      "workload": "nbody_5m",
+      "parity": true,
+      "stdout": "res=-169083133",
+      "axm": {
+        "median_ms": 418.3,
+        "min_ms": 409.55,
+        "runs_ms": [
+          439.86,
+          418.3,
+          425.81,
+          409.55,
+          410.53
+        ],
+        "rss_kb": 44724,
+        "stdout": "res=-169083133",
+        "cold_compile_ms": 190.1,
+        "warm_compile_ms": 197.4,
+        "stripped_kb": 14.15
+      },
+      "gcc": {
+        "median_ms": 442.26,
+        "min_ms": 435.01,
+        "runs_ms": [
+          442.23,
+          451.19,
+          435.01,
+          449.34,
+          442.26
+        ],
+        "rss_kb": 44724,
+        "stdout": "res=-169083133",
+        "cold_compile_ms": 227.6,
+        "warm_compile_ms": 227.0,
+        "stripped_kb": 18.15
+      }
+    },
+    {
+      "workload": "stream_triad_8m",
+      "parity": true,
+      "stdout": "res=2227500",
+      "axm": {
+        "median_ms": 350.38,
+        "min_ms": 334.71,
+        "runs_ms": [
+          362.0,
+          374.75,
+          350.38,
+          347.67,
+          334.71
+        ],
+        "rss_kb": 191180,
+        "stdout": "res=2227500",
+        "cold_compile_ms": 142.2,
+        "warm_compile_ms": 142.8,
+        "stripped_kb": 14.17
+      },
+      "gcc": {
+        "median_ms": 365.23,
+        "min_ms": 339.97,
+        "runs_ms": [
+          339.97,
+          364.26,
+          365.32,
+          365.23,
+          380.1
+        ],
+        "rss_kb": 191180,
+        "stdout": "res=2227500",
+        "cold_compile_ms": 156.0,
+        "warm_compile_ms": 157.0,
+        "stripped_kb": 14.16
+      }
+    }
+  ]
+}

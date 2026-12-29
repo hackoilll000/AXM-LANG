@@ -52,9 +52,11 @@ pub fn str_substr_len(s: str, start: i64, length: i64) -> str {
   let mut a: i64 = start
   if a < 0 { a = 0 }
   if a >= n { return "" }
-  let mut b: i64 = a + length
-  if b > n { b = n }
-  return str_substr(s, a, b)
+  let rem: i64 = n -% a
+  if length >= rem {
+    return str_substr(s, a, n)
+  }
+  return str_substr(s, a, a +% length)
 }
 
 /// Strip a single trailing carriage return (\r) for CRLF lines.
