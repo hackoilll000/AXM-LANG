@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="./assets/brand/axm-logo-mark.svg" alt="AXM-LANG Official Logo" width="140" />
+</p>
+
+<p align="center">
   <img src="./assets/axm-banner.svg" alt="AXM-LANG v10.0.0-alpha — Self-Hosted, Zero-Trust Systems Programming Language" width="100%" />
 </p>
 
@@ -256,6 +260,24 @@ Open on port `3000` to edit `.axm` examples and `axm.toml`, inspect diagnostics,
 | [`docs/SECURITY_MODEL.md`](./docs/SECURITY_MODEL.md) | `axm.toml` capabilities, `Secret<T>` taint rules, `AXM-SEC-201/202/203` |
 | [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md) | Full methodology, timings, binary sizes, and honest Rattle comparison |
 | [`docs/GITHUB_LAUNCH_CHECKLIST.md`](./docs/GITHUB_LAUNCH_CHECKLIST.md) | GitHub Topics, About metadata, and Social Preview upload guide |
+
+---
+
+## Brand & Press Kit (For Creators & Videos)
+
+YouTubers, technical reviewers, bloggers, and speakers are explicitly permitted to use the official **AXM-LANG** logos and wordmarks freely in videos, thumbnails, articles, and comparison charts (see [`assets/brand/BRAND.md`](./assets/brand/BRAND.md)).
+
+| Asset | Format | Best For | One-Click Link |
+|---|---|---|---|
+| **Primary Logo Mark** | SVG (`512×512`) | Dark themes, web embeds, crisp vector scaling | [`assets/brand/axm-logo-mark.svg`](./assets/brand/axm-logo-mark.svg) |
+| **Primary Logo Mark (HD)** | Transparent PNG (`1024×1024`) | YouTube thumbnails, Premiere/DaVinci/Canva | [`assets/brand/axm-logo-mark-1024.png`](./assets/brand/axm-logo-mark-1024.png) |
+| **Monochrome White Mark** | SVG (`512×512`) | Pitch-black (`#000000`) video overlays & slides | [`assets/brand/axm-logo-mono-white.svg`](./assets/brand/axm-logo-mono-white.svg) |
+| **Monochrome White (HD)** | Transparent PNG (`1024×1024`) | High-contrast thumbnail overlays | [`assets/brand/axm-logo-mono-white-1024.png`](./assets/brand/axm-logo-mono-white-1024.png) |
+| **Monochrome Dark Mark** | SVG (`512×512`) | Light backgrounds (`#FFFFFF`), white papers | [`assets/brand/axm-logo-mono-dark.svg`](./assets/brand/axm-logo-mono-dark.svg) |
+| **Horizontal Wordmark** | SVG (`1140×260`) | Dark banners, headers, end-cards (`AXM-LANG`) | [`assets/brand/axm-wordmark-dark.svg`](./assets/brand/axm-wordmark-dark.svg) |
+
+- **Official Hex Palette:** Electric Cyan `#00E5FF` · Pure White `#FFFFFF` · Deep Obsidian `#0B0E11`
+- **Full Press Guide & Raw URLs:** [`assets/brand/BRAND.md`](./assets/brand/BRAND.md)
 
 ---
 

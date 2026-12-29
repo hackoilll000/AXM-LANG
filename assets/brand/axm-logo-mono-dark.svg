@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="AXM-LANG Monochrome Dark Logo Mark">
+  <title>AXM-LANG Monochrome Dark Logo Mark</title>
+  <g id="axm-apex-frame" fill="#0B0E11">
+    <path d="M 256.00 56.00 L 328.08 192.00 L 272.08 192.00 L 256.00 161.66 L 239.92 192.00 L 183.92 192.00 Z" />
+    <path d="M 161.36 234.56 L 203.00 298.62 L 100.70 456.00 L 44.00 456.00 Z" />
+    <path d="M 350.64 234.56 L 468.00 456.00 L 411.30 456.00 L 309.00 298.62 Z" />
+  </g>
+  <g id="axm-interlock-core" fill="#0B0E11">
+    <path d="M 172.00 214.00 L 230.00 214.00 L 387.30 456.00 L 329.30 456.00 Z" />
+    <path d="M 282.00 214.00 L 340.00 214.00 L 296.00 281.69 L 267.00 237.08 Z" />
+    <path d="M 216.00 315.54 L 245.00 360.15 L 182.70 456.00 L 124.70 456.00 Z" />
+  </g>
+</svg>
