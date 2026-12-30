@@ -1,0 +1,1855 @@
+# =============================================================================
+# AXM-LANG v0.1.0-beta (test-11) — Deterministic AXM-IR Optimizer Pipeline
+# Passes:
+#   1. Mem2Reg (pruned SSA construction with Cooper-Harvey-Kennedy dominators)
+#   2. Constant Folding, Algebraic Identities & Granlund-Montgomery Strength Reduction
+#   3. Copy Propagation & Dominator-Tree Value Numbering (GVN)
+#   4. Natural Loop Detection & LICM (hoist invariants to loop preheaders)
+#   5. Self-Tail-Call Detection & Small-Function Inlining (opt >= 2)
+#   6. Dead Code Elimination (honors volatile, syscall, memzero_secure, side effects)
+#   7. Compare-Branch Fusion Peephole & Critical Edge Splitting
+# =============================================================================
+
+import "ir"
+
+# Helper: check if an instruction can be safely eliminated if its result is unused
+fn opt_is_pure(op: i64, flags: i64) -> bool {
+  if (flags & ifl_volatile()) != 0 { return false }
+  if iop_is_terminator(op) || iop_is_pinned(op) { return false }
+  if op == iop_store() || op == iop_call() || op == iop_tail_call() { return false }
+  if op == iop_alloca() { return false }
+  if op >= iop_rt_print_cstr() && op <= iop_rt_print_raw_len() {
+    # Pure read-only runtime helpers: strlen, streq, slice_make/ptr/len, argc, argv, ct_eq, fs_exists
+    if op == iop_rt_strlen() || op == iop_rt_streq() || op == iop_rt_ct_eq() { return true }
+    if op == iop_slice_make() || op == iop_slice_ptr() || op == iop_slice_len() { return true }
+    if op == iop_rt_argc() || op == iop_rt_argv() { return true }
+    return false
+  }
+  return iop_has_result(op)
+}
+
+fn opt_is_gvn_eligible(op: i64, flags: i64) -> bool {
+  if (flags & ifl_volatile()) != 0 { return false }
+  if op >= iop_add() && op <= iop_ashr() { return true }
+  if op >= iop_fadd() && op <= iop_fneg() { return true }
+  if op == iop_sext() || op == iop_zext() || op == iop_trunc() || op == iop_bitcast() { return true }
+  if op == iop_icmp() || op == iop_fcmp() || op == iop_gep() { return true }
+  if op == iop_slice_ptr() || op == iop_slice_len() || op == iop_slice_make() { return true }
+  return false
+}
+
+fn opt_is_dead(m: IrModule, iid: i64) -> bool {
+  if iid < 0 { return true }
+  let op: i64 = vec_i64_get(m.i_op, iid)
+  if op == iop_noop() { return true }
+  if (vec_i64_get(m.i_flags, iid) & ifl_dead()) != 0 { return true }
+  return false
+}
+
+fn opt_kill_inst(m: IrModule, iid: i64) -> void {
+  if iop_is_pinned(vec_i64_get(m.i_op, iid)) { return }
+  if (vec_i64_get(m.i_flags, iid) & ifl_volatile()) != 0 { return }
+  vec_i64_set(m.i_flags, iid, vec_i64_get(m.i_flags, iid) | ifl_dead())
+  vec_i64_set(m.i_op, iid, iop_noop())
+}
+
+fn opt_resolve_val(rep: VecI64, v: i64) -> i64 {
+  if v < 0 || v >= vec_i64_len(rep) { return v }
+  let mut cur: i64 = v
+  let mut steps: i64 = 0
+  while steps < 64 {
+    let nxt: i64 = vec_i64_get(rep, cur)
+    if nxt < 0 || nxt == cur { return cur }
+    cur = nxt
+    steps = steps + 1
+  }
+  return cur
+}
+
+# Check which operand slots (a, b, c, d) are virtual value IDs for a given opcode
+fn opt_uses_a_as_val(op: i64) -> bool {
+  if op == iop_iconst() || op == iop_fconst() || op == iop_const_rodata() || op == iop_param() { return false }
+  if op == iop_alloca() || op == iop_phi() || op == iop_br() || op == iop_call() || op == iop_tail_call() { return false }
+  if op == iop_syscall() || op == iop_trap() || op == iop_noop() { return false }
+  if op == iop_rt_flush() || op == iop_rt_argc() { return false }
+  if op == iop_gpu_global_id() || op == iop_gpu_local_id() || op == iop_gpu_group_id() || op == iop_gpu_barrier() || op == iop_gpu_backend_name() { return false }
+  if op == iop_gpu_dispatch() || op == iop_par_exec() || op == iop_rt_cpu_caps() || op == iop_rt_num_threads() { return false }
+  if op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { return false }
+  if op == iop_ret() { return true }
+  return true
+}
+
+fn opt_uses_b_as_val(op: i64) -> bool {
+  if op >= iop_add() && op <= iop_ashr() {
+    return op != iop_neg() && op != iop_not()
+  }
+  if op >= iop_fadd() && op <= iop_fdiv() { return true }
+  if op == iop_icmp() || op == iop_fcmp() || op == iop_store() || op == iop_gep() { return true }
+  if op == iop_memzero_secure() || op == iop_slice_make() { return true }
+  if op == iop_simd_memchr() || op == iop_simd_rmemchr() || op == iop_simd_memcmp() || op == iop_simd_memmem() { return true }
+  if op == iop_rt_streq() || op == iop_rt_ct_eq() { return true }
+  if op == iop_vec_push() || op == iop_vec_get() || op == iop_vec_set() { return true }
+  if op == iop_raw_load_i64() || op == iop_raw_store_i64() { return true }
+  if op == iop_vec_u8_push() || op == iop_vec_u8_get() || op == iop_vec_u8_set() { return true }
+  if op == iop_raw_load_u8() || op == iop_raw_store_u8() { return true }
+  if op == iop_vstore() || op == iop_vadd() || op == iop_vsub() || op == iop_vmul() || op == iop_vfma() || op == iop_par_dot_f64() { return true }
+  return false
+}
+
+fn opt_uses_c_as_val(op: i64) -> bool {
+  if op == iop_simd_memchr() || op == iop_simd_rmemchr() || op == iop_simd_memcmp() || op == iop_simd_memmem() { return true }
+  if op == iop_fma() || op == iop_vfma() || op == iop_vec_set() || op == iop_raw_store_i64() { return true }
+  if op == iop_vec_u8_set() || op == iop_raw_store_u8() || op == iop_par_dot_f64() { return true }
+  return false
+}
+
+fn opt_apply_rep_fn(m: IrModule, fi: i64, rep: VecI64) -> void {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) { continue }
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      if op == iop_phi() {
+        let ps: i64 = vec_i64_get(m.i_a, iid)
+        let pc: i64 = vec_i64_get(m.i_b, iid)
+        for pi in 0..pc {
+          let pv: i64 = vec_i64_get(m.phi_val_pool, ps + pi)
+          if pv >= 0 {
+            vec_i64_set(m.phi_val_pool, ps + pi, opt_resolve_val(rep, pv))
+          }
+        }
+        continue
+      }
+      if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+        let mut ast: i64 = vec_i64_get(m.i_b, iid)
+        let mut acn: i64 = vec_i64_get(m.i_c, iid)
+        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+          ast = vec_i64_get(m.i_a, iid)
+          acn = vec_i64_get(m.i_b, iid)
+        }
+        for ai in 0..acn {
+          let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
+          if av >= 0 {
+            vec_i64_set(m.arg_pool, ast + ai, opt_resolve_val(rep, av))
+          }
+        }
+        continue
+      }
+      if opt_uses_a_as_val(op) {
+        let a: i64 = vec_i64_get(m.i_a, iid)
+        if a >= 0 { vec_i64_set(m.i_a, iid, opt_resolve_val(rep, a)) }
+      }
+      if opt_uses_b_as_val(op) {
+        let b: i64 = vec_i64_get(m.i_b, iid)
+        if b >= 0 { vec_i64_set(m.i_b, iid, opt_resolve_val(rep, b)) }
+      }
+      if opt_uses_c_as_val(op) {
+        let c: i64 = vec_i64_get(m.i_c, iid)
+        if c >= 0 { vec_i64_set(m.i_c, iid, opt_resolve_val(rep, c)) }
+      }
+    }
+  }
+}
+
+# Reconstruct a single block's instruction slice in b_insts with a new list
+fn opt_replace_blk_insts(m: IrModule, bid: i64, insts: VecI64) -> void {
+  let ns: i64 = vec_i64_len(m.b_insts)
+  let nc: i64 = vec_i64_len(insts)
+  for i in 0..nc {
+    let iid: i64 = vec_i64_get(insts, i)
+    vec_i64_set(m.i_blk, iid, bid)
+    vec_i64_push(m.b_insts, iid)
+  }
+  vec_i64_set(m.b_inst_start, bid, ns)
+  vec_i64_set(m.b_inst_cnt, bid, nc)
+}
+
+# Emit a standalone IR instruction (not yet placed into a block's b_insts)
+fn opt_new_inst(m: IrModule, bid: i64, op: i64, ty: i64, a: i64, b: i64, c: i64, d: i64, sec: i64, flags: i64, s1: str) -> i64 {
+  let iid: i64 = vec_i64_len(m.i_op)
+  let mut def_v: i64 = -1
+  if iop_has_result(op) {
+    def_v = ir_new_val(m, ty, sec)
+    vec_i64_set(m.v_def_inst, def_v, iid)
+  }
+  vec_i64_push(m.i_op, op)
+  vec_i64_push(m.i_ty, ty)
+  vec_i64_push(m.i_a, a)
+  vec_i64_push(m.i_b, b)
+  vec_i64_push(m.i_c, c)
+  vec_i64_push(m.i_d, d)
+  vec_i64_push(m.i_secret, sec)
+  vec_i64_push(m.i_flags, flags)
+  vec_i64_push(m.i_def, def_v)
+  vec_i64_push(m.i_blk, bid)
+  vec_str_push(m.i_s1, s1)
+  return iid
+}
+
+# Insert an instruction right before the terminator of a block
+fn opt_insert_before_term(m: IrModule, bid: i64, new_iid: i64) -> void {
+  let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+  let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+  let tmp: VecI64 = vec_i64_new()
+  let mut inserted: bool = false
+  for k in 0..icn {
+    let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+    if !inserted && !opt_is_dead(m, iid) && iop_is_terminator(vec_i64_get(m.i_op, iid)) {
+      vec_i64_push(tmp, new_iid)
+      inserted = true
+    }
+    vec_i64_push(tmp, iid)
+  }
+  if !inserted {
+    vec_i64_push(tmp, new_iid)
+  }
+  opt_replace_blk_insts(m, bid, tmp)
+  vec_i64_free(tmp)
+}
+
+# Prepend an instruction right after existing phi nodes in a block
+fn opt_prepend_after_phis(m: IrModule, bid: i64, new_iid: i64) -> void {
+  let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+  let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+  let tmp: VecI64 = vec_i64_new()
+  let mut inserted: bool = false
+  for k in 0..icn {
+    let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+    if !inserted && (opt_is_dead(m, iid) || vec_i64_get(m.i_op, iid) != iop_phi()) {
+      vec_i64_push(tmp, new_iid)
+      inserted = true
+    }
+    vec_i64_push(tmp, iid)
+  }
+  if !inserted {
+    vec_i64_push(tmp, new_iid)
+  }
+  opt_replace_blk_insts(m, bid, tmp)
+  vec_i64_free(tmp)
+}
+
+# Power-of-two helper: returns k if x == 2^k (x > 0), else -1
+fn opt_log2_pow2(x: i64) -> i64 {
+  if x <= 0 { return -1 }
+  if (x & (x - 1)) != 0 { return -1 }
+  let mut k: i64 = 0
+  let mut v: i64 = x
+  while v > 1 {
+    v = u64_shr(v, 1)
+    k = k + 1
+  }
+  return k
+}
+
+# Granlund-Montgomery unsigned magic number for dividing uint64 by constant d >= 3
+# Returns (magic_m, shift_s, needs_add_flag) via out VecI64 [0]=m, [1]=s, [2]=add
+# Standard Hacker's Delight Ch. 10 algorithm using 64-bit unsigned arithmetic only.
+fn opt_magic_u64(d: i64, out: VecI64) -> bool {
+  if d <= 2 { return false }
+  let k: i64 = opt_log2_pow2(d)
+  if k >= 0 { return false }
+  # Simple exact multiply-shift finder for d < 2^31 (covers %, / 3, 5, 7, 10, 997, etc.)
+  # Compute l = ceil(log2(d))
+  let mut l: i64 = 0
+  let mut pw: i64 = 1
+  while pw < d && l < 62 {
+    pw = pw << 1
+    l = l + 1
+  }
+  # m = floor(2^(64+l) / d) + 1 using portable long division of 2^(64+l) by d
+  # Since 2^(64+l) = (2^64) * 2^l, compute q, r iteratively across l+1 bits
+  # First 2^64 / d: since d >= 3, 2^64 - 1 = -1 (unsigned)
+  let two63: i64 = ir_sign_bit()
+  # Exact check via direct bit-by-bit 128-bit division of 2^(64+s) by d
+  # Check s from 0..63; find smallest s where (d - (2^(64+s) mod d)) <= 2^s
+  let mut r64: i64 = 1
+  # Compute 2^64 mod d
+  for bi in 0..64 {
+    let hi: i64 = u64_shr(r64, 63)
+    r64 = r64 << 1
+    if hi != 0 || (r64 ^ two63) >= (d ^ two63) {
+      r64 = r64 - d
+    }
+  }
+  # Now compute q_hi = floor(2^64 / d)
+  let mut m_val: i64 = 0
+  let mut rq: i64 = 0
+  for bi in 0..65 {
+    let mut bit: i64 = 0
+    if bi == 0 { bit = 1 }
+    let hi: i64 = u64_shr(rq, 63)
+    rq = (rq << 1) | bit
+    let ge: bool = (hi != 0) || ((rq ^ two63) >= (d ^ two63))
+    m_val = m_val << 1
+    if ge {
+      rq = rq - d
+      m_val = m_val | 1
+    }
+  }
+  # We have 2^64 = m_val * d + rq, with 0 <= rq < d
+  # For s = 0..63, test if 2^(64+s) = M * d + R satisfies (d - R) <= 2^s
+  let mut s: i64 = 0
+  let mut cur_r: i64 = rq
+  let mut cur_m: i64 = m_val
+  let mut overflow_m: i64 = 0
+  while s < 63 {
+    let delta: i64 = d - cur_r
+    let pows: i64 = 1 << s
+    if (delta ^ two63) <= (pows ^ two63) {
+      if overflow_m == 0 {
+        vec_i64_set(out, 0, cur_m + 1)
+        vec_i64_set(out, 1, s)
+        vec_i64_set(out, 2, 0)
+        return true
+      } else {
+        # Needs add-shift fixup: q = (((n - t) >> 1) + t) >> (s - 1) where t = mulhu(n, m)
+        vec_i64_set(out, 0, cur_m + 1)
+        vec_i64_set(out, 1, s)
+        vec_i64_set(out, 2, 1)
+        return true
+      }
+    }
+    # Multiply (overflow_m, cur_m) * 2 and cur_r * 2 mod d
+    let m_hi: i64 = u64_shr(cur_m, 63)
+    cur_m = cur_m << 1
+    overflow_m = (overflow_m << 1) | m_hi
+    let r_hi: i64 = u64_shr(cur_r, 63)
+    cur_r = cur_r << 1
+    if r_hi != 0 || ((cur_r ^ two63) >= (d ^ two63)) {
+      cur_r = cur_r - d
+      cur_m = cur_m + 1
+      if cur_m == 0 { overflow_m = overflow_m + 1 }
+    }
+    if overflow_m > 1 { return false }
+    s = s + 1
+  }
+  return false
+}
+
+# Granlund-Montgomery signed magic number for dividing int64 by positive constant d >= 3
+# Returns [0]=m, [1]=shift, [2]=add_flag (1 if m < 0, i.e., must add n before shift)
+# Exact for all positive d <= 2^62 via Hacker's Delight Ch. 10 (signed magic).
+fn opt_magic_s64(d: i64, out: VecI64) -> bool {
+  if d <= 2 { return false }
+  if opt_log2_pow2(d) >= 0 { return false }
+  let two63: i64 = ir_sign_bit()
+  # For signed 64-bit, we need M >= 2^p / d where (d - (2^p mod d)) * (2^63 - 1) < 2^p
+  # Compute q, r for 2^p / d starting at p = 64
+  let mut m_val: i64 = 0
+  let mut rq: i64 = 0
+  for bi in 0..65 {
+    let mut bit: i64 = 0
+    if bi == 0 { bit = 1 }
+    let hi: i64 = u64_shr(rq, 63)
+    rq = (rq << 1) | bit
+    let ge: bool = (hi != 0) || ((rq ^ two63) >= (d ^ two63))
+    m_val = m_val << 1
+    if ge {
+      rq = rq - d
+      m_val = m_val | 1
+    }
+  }
+  # nc = 2^63 - 1 - ((2^63 - 1) mod d) — actually since d < 2^62, test exact condition:
+  # Find smallest s >= 0 (p = 64 + s) such that delta * (2^63 / d + 1) ... wait:
+  # Exact Hacker's Delight test: anc = 2^63 - 1 - (2^63 mod d);
+  # stop when 2^p > anc * (d - (2^p mod d))  =>  q1 >= (d - r) check via 2^s >= nc?
+  # Even simpler & exact: since for n in [0, 2^63-1], q_err = n * (d - r) / 2^(64+s) < 1/d
+  # iff (d - r) * 2^63 < 2^(64+s)  =>  (d - r) < 2^(s+1) !
+  # Check: 2^63 * (d - r) / d < 2^(64+s)  iff  (d - r) < 2^(s+1) * d / d = 2^(s+1)  (always sufficient & tight within 1 bit!)
+  let mut s: i64 = 0
+  while s < 61 {
+    let delta: i64 = d - rq
+    let bound: i64 = 1 << (s + 1)
+    if (delta ^ two63) < (bound ^ two63) {
+      # Also verify m = m_val + 1 fits in uint64
+      if (m_val == -1) { return false }
+      let m_final: i64 = m_val + 1
+      # Ensure m_final is positive as signed i64 (or flag add if high bit set)
+      let mut add_flag: i64 = 0
+      if m_final < 0 { add_flag = 1 }
+      vec_i64_set(out, 0, m_final)
+      vec_i64_set(out, 1, s)
+      vec_i64_set(out, 2, add_flag)
+      return true
+    }
+    let r_hi: i64 = u64_shr(rq, 63)
+    rq = rq << 1
+    let mut carry: i64 = 0
+    if r_hi != 0 || ((rq ^ two63) >= (d ^ two63)) {
+      rq = rq - d
+      carry = 1
+    }
+    # If m_val top bit is set before shifting left, we exceeded 64 bits
+    if u64_shr(m_val, 63) != 0 { return false }
+    m_val = (m_val << 1) | carry
+    s = s + 1
+  }
+  return false
+}
+
+# =============================================================================
+# Pass 1: Mem2Reg — promote non-escaped scalar entry allocas to SSA values
+# =============================================================================
+fn opt_mem2reg_fn(m: IrModule, fi: i64) -> i64 {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  if bc <= 0 { return 0 }
+  let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+  let nv: i64 = vec_i64_len(m.v_ty)
+  let nb: i64 = vec_i64_len(m.b_fn)
+
+  # Identify candidate scalar allocas in entry block
+  let is_cand: VecI64 = vec_i64_new()
+  let slot_idx: VecI64 = vec_i64_new()
+  for i in 0..nv {
+    vec_i64_push(is_cand, 0)
+    vec_i64_push(slot_idx, -1)
+  }
+  let cands: VecI64 = vec_i64_new()
+  let cand_ty: VecI64 = vec_i64_new()
+  let cand_sec: VecI64 = vec_i64_new()
+  let est: i64 = vec_i64_get(m.b_inst_start, entry)
+  let ecn: i64 = vec_i64_get(m.b_inst_cnt, entry)
+  for k in 0..ecn {
+    let iid: i64 = vec_i64_get(m.b_insts, est + k)
+    if opt_is_dead(m, iid) { continue }
+    if vec_i64_get(m.i_op, iid) == iop_alloca() {
+      let ty: i64 = vec_i64_get(m.i_ty, iid)
+      if ty != irt_void() && ty != irt_struct() && ty != irt_array() && (vec_i64_get(m.i_flags, iid) & ifl_volatile()) == 0 {
+        let vid: i64 = vec_i64_get(m.i_def, iid)
+        vec_i64_set(is_cand, vid, 1)
+      }
+    }
+  }
+
+  # Disqualify any alloca used by anything other than load(slot) or store(slot, val)
+  # (Including memzero_secure, gep, call, ret, etc. — preserves secret zeroing!)
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) { continue }
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      if op == iop_load() { continue }
+      if op == iop_store() {
+        let sv: i64 = vec_i64_get(m.i_b, iid)
+        if sv >= 0 && sv < nv { vec_i64_set(is_cand, sv, 0) }
+        continue
+      }
+      if op == iop_phi() {
+        let ps: i64 = vec_i64_get(m.i_a, iid)
+        let pc: i64 = vec_i64_get(m.i_b, iid)
+        for pi in 0..pc {
+          let pv: i64 = vec_i64_get(m.phi_val_pool, ps + pi)
+          if pv >= 0 && pv < nv { vec_i64_set(is_cand, pv, 0) }
+        }
+        continue
+      }
+      if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+        let mut ast: i64 = vec_i64_get(m.i_b, iid)
+        let mut acn: i64 = vec_i64_get(m.i_c, iid)
+        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
+        for ai in 0..acn {
+          let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
+          if av >= 0 && av < nv { vec_i64_set(is_cand, av, 0) }
+        }
+        continue
+      }
+      if opt_uses_a_as_val(op) {
+        let a: i64 = vec_i64_get(m.i_a, iid)
+        if a >= 0 && a < nv { vec_i64_set(is_cand, a, 0) }
+      }
+      if opt_uses_b_as_val(op) {
+        let b: i64 = vec_i64_get(m.i_b, iid)
+        if b >= 0 && b < nv { vec_i64_set(is_cand, b, 0) }
+      }
+      if opt_uses_c_as_val(op) {
+        let c: i64 = vec_i64_get(m.i_c, iid)
+        if c >= 0 && c < nv { vec_i64_set(is_cand, c, 0) }
+      }
+    }
+  }
+
+  for v in 0..nv {
+    if vec_i64_get(is_cand, v) != 0 {
+      let si: i64 = vec_i64_len(cands)
+      vec_i64_set(slot_idx, v, si)
+      vec_i64_push(cands, v)
+      vec_i64_push(cand_ty, vec_i64_get(m.v_ty, v))
+      vec_i64_push(cand_sec, vec_i64_get(m.v_secret, v))
+    }
+  }
+  let nc: i64 = vec_i64_len(cands)
+  if nc == 0 {
+    vec_i64_free(is_cand)
+    vec_i64_free(slot_idx)
+    vec_i64_free(cands)
+    vec_i64_free(cand_ty)
+    vec_i64_free(cand_sec)
+    return 0
+  }
+
+  # Compute dominance frontiers (flat df_edges list per block)
+  let df_start: VecI64 = vec_i64_new()
+  let df_cnt: VecI64 = vec_i64_new()
+  let df_from: VecI64 = vec_i64_new()
+  let df_to: VecI64 = vec_i64_new()
+  for bi in 0..nb {
+    vec_i64_push(df_start, 0)
+    vec_i64_push(df_cnt, 0)
+  }
+  for bi in 0..bc {
+    let b: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, b) != 0 { continue }
+    let pc: i64 = vec_i64_get(m.b_pred_cnt, b)
+    if pc >= 2 {
+      let ps: i64 = vec_i64_get(m.b_pred_start, b)
+      let idom_b: i64 = vec_i64_get(m.b_idom, b)
+      for pi in 0..pc {
+        let mut runner: i64 = vec_i64_get(m.pred_pool, ps + pi)
+        let mut steps: i64 = 0
+        while runner >= 0 && runner != idom_b && steps < 256 {
+          vec_i64_push(df_from, runner)
+          vec_i64_push(df_to, b)
+          vec_i64_set(df_cnt, runner, vec_i64_get(df_cnt, runner) + 1)
+          let nxt: i64 = vec_i64_get(m.b_idom, runner)
+          if nxt == runner { break }
+          runner = nxt
+          steps = steps + 1
+        }
+      }
+    }
+  }
+  let mut off: i64 = 0
+  for bi in 0..nb {
+    vec_i64_set(df_start, bi, off)
+    off = off + vec_i64_get(df_cnt, bi)
+    vec_i64_set(df_cnt, bi, 0)
+  }
+  let df_pool: VecI64 = vec_i64_new()
+  for i in 0..off { vec_i64_push(df_pool, 0) }
+  let ndf: i64 = vec_i64_len(df_from)
+  for i in 0..ndf {
+    let u: i64 = vec_i64_get(df_from, i)
+    let v: i64 = vec_i64_get(df_to, i)
+    let cnt: i64 = vec_i64_get(df_cnt, u)
+    vec_i64_set(df_pool, vec_i64_get(df_start, u) + cnt, v)
+    vec_i64_set(df_cnt, u, cnt + 1)
+  }
+
+  # Build dom-tree children for this function
+  let dom_cnt: VecI64 = vec_i64_new()
+  let dom_start: VecI64 = vec_i64_new()
+  for bi in 0..nb {
+    vec_i64_push(dom_cnt, 0)
+    vec_i64_push(dom_start, 0)
+  }
+  for bi in 0..bc {
+    let b: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, b) != 0 || b == entry { continue }
+    let p: i64 = vec_i64_get(m.b_idom, b)
+    if p >= 0 && p != b {
+      vec_i64_set(dom_cnt, p, vec_i64_get(dom_cnt, p) + 1)
+    }
+  }
+  let mut doff: i64 = 0
+  for bi in 0..nb {
+    vec_i64_set(dom_start, bi, doff)
+    doff = doff + vec_i64_get(dom_cnt, bi)
+    vec_i64_set(dom_cnt, bi, 0)
+  }
+  let dom_kids: VecI64 = vec_i64_new()
+  for i in 0..doff { vec_i64_push(dom_kids, 0) }
+  for bi in 0..bc {
+    let b: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, b) != 0 || b == entry { continue }
+    let p: i64 = vec_i64_get(m.b_idom, b)
+    if p >= 0 && p != b {
+      let c: i64 = vec_i64_get(dom_cnt, p)
+      vec_i64_set(dom_kids, vec_i64_get(dom_start, p) + c, b)
+      vec_i64_set(dom_cnt, p, c + 1)
+    }
+  }
+
+  # Map (slot_idx, blk_idx) -> def/phi flags using local block index 0..bc-1
+  let b_local: VecI64 = vec_i64_new()
+  for bi in 0..nb { vec_i64_push(b_local, -1) }
+  for bi in 0..bc { vec_i64_set(b_local, vec_i64_get(m.fn_blks, bs + bi), bi) }
+
+  # Flat phi table: for each candidate si, place phi nodes at iterated DF of its def blocks
+  let phi_iid_tbl: HashMapI64 = map_i64_new() # key = si * bc + local_b -> phi iid
+  let has_phi: VecI64 = vec_i64_new()
+  let has_def: VecI64 = vec_i64_new()
+  for i in 0..(nc * bc) {
+    vec_i64_push(has_phi, 0)
+    vec_i64_push(has_def, 0)
+  }
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) { continue }
+      if vec_i64_get(m.i_op, iid) == iop_store() {
+        let ptr_v: i64 = vec_i64_get(m.i_a, iid)
+        if ptr_v >= 0 && ptr_v < nv {
+          let si: i64 = vec_i64_get(slot_idx, ptr_v)
+          if si >= 0 {
+            vec_i64_set(has_def, si * bc + bi, 1)
+          }
+        }
+      }
+    }
+  }
+
+  let wl: VecI64 = vec_i64_new()
+  let phi_in_blk: VecI64 = vec_i64_new()
+  let phi_slot_of: HashMapI64 = map_i64_new()
+  for si in 0..nc {
+    while vec_i64_len(wl) > 0 { vec_i64_pop(wl) }
+    for bi in 0..bc {
+      if vec_i64_get(has_def, si * bc + bi) != 0 {
+        vec_i64_push(wl, vec_i64_get(m.fn_blks, bs + bi))
+      }
+    }
+    let ty: i64 = vec_i64_get(cand_ty, si)
+    let sec: i64 = vec_i64_get(cand_sec, si)
+    while vec_i64_len(wl) > 0 {
+      let d_blk: i64 = vec_i64_get(wl, vec_i64_len(wl) - 1)
+      vec_i64_pop(wl)
+      let fs: i64 = vec_i64_get(df_start, d_blk)
+      let fc: i64 = vec_i64_get(df_cnt, d_blk)
+      for fi2 in 0..fc {
+        let y: i64 = vec_i64_get(df_pool, fs + fi2)
+        if vec_i64_get(m.b_dead, y) != 0 { continue }
+        let yl: i64 = vec_i64_get(b_local, y)
+        if yl < 0 || yl >= bc || si < 0 || si > 65535 || bc > 65535 { continue }
+        let mut key: i64 = 0
+        key = si * bc + yl
+        if vec_i64_get(has_phi, key) == 0 {
+          vec_i64_set(has_phi, key, 1)
+          let pcnt: i64 = vec_i64_get(m.b_pred_cnt, y)
+          let pstart: i64 = vec_i64_len(m.phi_val_pool)
+          let b_pst: i64 = vec_i64_get(m.b_pred_start, y)
+          for pi in 0..pcnt {
+            vec_i64_push(m.phi_val_pool, -1)
+            vec_i64_push(m.phi_blk_pool, vec_i64_get(m.pred_pool, b_pst + pi))
+          }
+          let phi_iid: i64 = opt_new_inst(m, y, iop_phi(), ty, pstart, pcnt, si, -1, sec, 0, "")
+          map_i64_set(phi_iid_tbl, key, phi_iid)
+          map_i64_set(phi_slot_of, phi_iid, si)
+          opt_prepend_after_phis(m, y, phi_iid)
+          if vec_i64_get(has_def, key) == 0 {
+            vec_i64_push(wl, y)
+          }
+        }
+      }
+    }
+  }
+
+  # Dominator-tree iterative DFS renaming
+  # Maintain per-slot value stack stored in flat pools (simple save-per-block restore!)
+  let cur_val: VecI64 = vec_i64_new()
+  for si in 0..nc { vec_i64_push(cur_val, -1) }
+  let rep: VecI64 = vec_i64_new()
+  for i in 0..vec_i64_len(m.v_ty) { vec_i64_push(rep, -1) }
+
+  # Undo log for iterative DFS
+  let undo_slot: VecI64 = vec_i64_new()
+  let undo_prev: VecI64 = vec_i64_new()
+  let stk_b: VecI64 = vec_i64_new()
+  let stk_k: VecI64 = vec_i64_new()
+  let stk_mark: VecI64 = vec_i64_new()
+
+  vec_i64_push(stk_b, entry)
+  vec_i64_push(stk_k, -1) # -1 means visit block body first
+  vec_i64_push(stk_mark, 0)
+
+  while vec_i64_len(stk_b) > 0 {
+    let top: i64 = vec_i64_len(stk_b) - 1
+    let bid: i64 = vec_i64_get(stk_b, top)
+    let kstate: i64 = vec_i64_get(stk_k, top)
+
+    if kstate == -1 {
+      # Record undo mark for this block
+      vec_i64_set(stk_mark, top, vec_i64_len(undo_slot))
+      let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+      let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+      for k in 0..icn {
+        let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+        if opt_is_dead(m, iid) { continue }
+        let op: i64 = vec_i64_get(m.i_op, iid)
+        if op == iop_phi() && map_i64_has(phi_slot_of, iid) {
+          let si: i64 = map_i64_get(phi_slot_of, iid)
+          vec_i64_push(undo_slot, si)
+          vec_i64_push(undo_prev, vec_i64_get(cur_val, si))
+          vec_i64_set(cur_val, si, vec_i64_get(m.i_def, iid))
+        } else if op == iop_load() {
+          let ptr_v: i64 = vec_i64_get(m.i_a, iid)
+          if ptr_v >= 0 && ptr_v < nv {
+            let si: i64 = vec_i64_get(slot_idx, ptr_v)
+            if si >= 0 {
+              let mut rv: i64 = vec_i64_get(cur_val, si)
+              if rv < 0 {
+                # Uninitialized load: materialize zero constant of same type in entry
+                let ty: i64 = vec_i64_get(cand_ty, si)
+                let z_iid: i64 = opt_new_inst(m, entry, iop_iconst(), ty, 0, 0, -1, -1, 0, 0, "")
+                opt_insert_before_term(m, entry, z_iid)
+                rv = vec_i64_get(m.i_def, z_iid)
+                while vec_i64_len(rep) < vec_i64_len(m.v_ty) { vec_i64_push(rep, -1) }
+              }
+              let dv: i64 = vec_i64_get(m.i_def, iid)
+              vec_i64_set(rep, dv, rv)
+              opt_kill_inst(m, iid)
+            }
+          }
+        } else if op == iop_store() {
+          let ptr_v: i64 = vec_i64_get(m.i_a, iid)
+          if ptr_v >= 0 && ptr_v < nv {
+            let si: i64 = vec_i64_get(slot_idx, ptr_v)
+            if si >= 0 {
+              let sv: i64 = opt_resolve_val(rep, vec_i64_get(m.i_b, iid))
+              vec_i64_push(undo_slot, si)
+              vec_i64_push(undo_prev, vec_i64_get(cur_val, si))
+              vec_i64_set(cur_val, si, sv)
+              vec_i64_set(m.i_flags, iid, vec_i64_get(m.i_flags, iid) | ifl_dead())
+              vec_i64_set(m.i_op, iid, iop_noop())
+            }
+          }
+        }
+      }
+      # Fill phi operands in all CFG successors
+      let scs: i64 = vec_i64_get(m.b_succ_start, bid)
+      let scc: i64 = vec_i64_get(m.b_succ_cnt, bid)
+      for si2 in 0..scc {
+        let succ: i64 = vec_i64_get(m.succ_pool, scs + si2)
+        if vec_i64_get(m.b_dead, succ) != 0 { continue }
+        let s_ist: i64 = vec_i64_get(m.b_inst_start, succ)
+        let s_icn: i64 = vec_i64_get(m.b_inst_cnt, succ)
+        for sk in 0..s_icn {
+          let piid: i64 = vec_i64_get(m.b_insts, s_ist + sk)
+          if opt_is_dead(m, piid) { continue }
+          if vec_i64_get(m.i_op, piid) != iop_phi() { break }
+          if map_i64_has(phi_slot_of, piid) {
+            let si: i64 = map_i64_get(phi_slot_of, piid)
+            let pstart: i64 = vec_i64_get(m.i_a, piid)
+            let pcnt: i64 = vec_i64_get(m.i_b, piid)
+            let mut rv: i64 = vec_i64_get(cur_val, si)
+            if rv < 0 {
+              let ty: i64 = vec_i64_get(cand_ty, si)
+              let z_iid: i64 = opt_new_inst(m, entry, iop_iconst(), ty, 0, 0, -1, -1, 0, 0, "")
+              opt_insert_before_term(m, entry, z_iid)
+              rv = vec_i64_get(m.i_def, z_iid)
+              while vec_i64_len(rep) < vec_i64_len(m.v_ty) { vec_i64_push(rep, -1) }
+            }
+            for pi in 0..pcnt {
+              if vec_i64_get(m.phi_blk_pool, pstart + pi) == bid {
+                vec_i64_set(m.phi_val_pool, pstart + pi, rv)
+              }
+            }
+          }
+        }
+      }
+      vec_i64_set(stk_k, top, 0)
+    } else {
+      let dc: i64 = vec_i64_get(dom_cnt, bid)
+      if kstate < dc {
+        vec_i64_set(stk_k, top, kstate + 1)
+        let kid: i64 = vec_i64_get(dom_kids, vec_i64_get(dom_start, bid) + kstate)
+        vec_i64_push(stk_b, kid)
+        vec_i64_push(stk_k, -1)
+        vec_i64_push(stk_mark, 0)
+      } else {
+        # Restore undo log down to stk_mark[top]
+        let mark: i64 = vec_i64_get(stk_mark, top)
+        while vec_i64_len(undo_slot) > mark {
+          let ut: i64 = vec_i64_len(undo_slot) - 1
+          vec_i64_set(cur_val, vec_i64_get(undo_slot, ut), vec_i64_get(undo_prev, ut))
+          vec_i64_pop(undo_slot)
+          vec_i64_pop(undo_prev)
+        }
+        vec_i64_pop(stk_b)
+        vec_i64_pop(stk_k)
+        vec_i64_pop(stk_mark)
+      }
+    }
+  }
+
+  # Apply load->SSA replacements across all instructions
+  opt_apply_rep_fn(m, fi, rep)
+
+  # Kill promoted allocas
+  for si in 0..nc {
+    let av: i64 = vec_i64_get(cands, si)
+    let aiid: i64 = vec_i64_get(m.v_def_inst, av)
+    if aiid >= 0 { opt_kill_inst(m, aiid) }
+  }
+
+  vec_i64_free(is_cand)
+  vec_i64_free(slot_idx)
+  vec_i64_free(cands)
+  vec_i64_free(cand_ty)
+  vec_i64_free(cand_sec)
+  vec_i64_free(df_start)
+  vec_i64_free(df_cnt)
+  vec_i64_free(df_from)
+  vec_i64_free(df_to)
+  vec_i64_free(df_pool)
+  vec_i64_free(dom_cnt)
+  vec_i64_free(dom_start)
+  vec_i64_free(dom_kids)
+  vec_i64_free(b_local)
+  map_i64_free(phi_iid_tbl)
+  vec_i64_free(has_phi)
+  vec_i64_free(has_def)
+  vec_i64_free(wl)
+  vec_i64_free(phi_in_blk)
+  map_i64_free(phi_slot_of)
+  vec_i64_free(cur_val)
+  vec_i64_free(rep)
+  vec_i64_free(undo_slot)
+  vec_i64_free(undo_prev)
+  vec_i64_free(stk_b)
+  vec_i64_free(stk_k)
+  vec_i64_free(stk_mark)
+  return nc
+}
+
+# =============================================================================
+# Pass 2: Constant Folding, Algebraic Identities, & Strength Reduction
+# =============================================================================
+fn opt_is_iconst(m: IrModule, vid: i64) -> bool {
+  if vid < 0 || vid >= vec_i64_len(m.v_def_inst) { return false }
+  let di: i64 = vec_i64_get(m.v_def_inst, vid)
+  if di < 0 || opt_is_dead(m, di) { return false }
+  return vec_i64_get(m.i_op, di) == iop_iconst()
+}
+
+fn opt_iconst_val(m: IrModule, vid: i64) -> i64 {
+  return vec_i64_get(m.i_a, vec_i64_get(m.v_def_inst, vid))
+}
+
+fn opt_turn_iconst(m: IrModule, iid: i64, val: i64) -> void {
+  vec_i64_set(m.i_op, iid, iop_iconst())
+  vec_i64_set(m.i_a, iid, val)
+  vec_i64_set(m.i_b, iid, 0)
+  vec_i64_set(m.i_c, iid, -1)
+  vec_i64_set(m.i_d, iid, -1)
+}
+
+fn opt_eval_icmp(pred: i64, a: i64, b: i64) -> i64 {
+  let two63: i64 = ir_sign_bit()
+  if pred == ic_eq() { if a == b { return 1 } else { return 0 } }
+  if pred == ic_ne() { if a != b { return 1 } else { return 0 } }
+  if pred == ic_slt() { if a < b { return 1 } else { return 0 } }
+  if pred == ic_sle() { if a <= b { return 1 } else { return 0 } }
+  if pred == ic_sgt() { if a > b { return 1 } else { return 0 } }
+  if pred == ic_sge() { if a >= b { return 1 } else { return 0 } }
+  if pred == ic_ult() { if (a ^ two63) < (b ^ two63) { return 1 } else { return 0 } }
+  if pred == ic_ule() { if (a ^ two63) <= (b ^ two63) { return 1 } else { return 0 } }
+  if pred == ic_ugt() { if (a ^ two63) > (b ^ two63) { return 1 } else { return 0 } }
+  if pred == ic_uge() { if (a ^ two63) >= (b ^ two63) { return 1 } else { return 0 } }
+  return 0
+}
+
+fn opt_fold_and_strength_fn(m: IrModule, fi: i64, enable_magic: bool) -> i64 {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  let mut changes: i64 = 0
+  let nv: i64 = vec_i64_len(m.v_ty)
+  let rep: VecI64 = vec_i64_new()
+  for i in 0..nv { vec_i64_push(rep, -1) }
+  let magic_out: VecI64 = vec_i64_new()
+  vec_i64_push(magic_out, 0)
+  vec_i64_push(magic_out, 0)
+  vec_i64_push(magic_out, 0)
+
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    let new_list: VecI64 = vec_i64_new()
+    let mut dirty_blk: bool = false
+
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) {
+        vec_i64_push(new_list, iid)
+        continue
+      }
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      let ty: i64 = vec_i64_get(m.i_ty, iid)
+      let sec: i64 = vec_i64_get(m.i_secret, iid)
+
+      if op == iop_copy() {
+        let av: i64 = opt_resolve_val(rep, vec_i64_get(m.i_a, iid))
+        let dv: i64 = vec_i64_get(m.i_def, iid)
+        if dv >= 0 && av >= 0 && av != dv {
+          vec_i64_set(rep, dv, av)
+          opt_kill_inst(m, iid)
+          changes = changes + 1
+          vec_i64_push(new_list, iid)
+          continue
+        }
+      }
+
+      if op == iop_phi() {
+        let ps: i64 = vec_i64_get(m.i_a, iid)
+        let pc: i64 = vec_i64_get(m.i_b, iid)
+        let dv: i64 = vec_i64_get(m.i_def, iid)
+        let mut uniq: i64 = -1
+        let mut same: bool = true
+        for pi in 0..pc {
+          let pv: i64 = opt_resolve_val(rep, vec_i64_get(m.phi_val_pool, ps + pi))
+          if pv != dv {
+            if uniq < 0 { uniq = pv }
+            else if uniq != pv { same = false }
+          }
+        }
+        if same && uniq >= 0 && dv >= 0 && uniq != dv {
+          vec_i64_set(rep, dv, uniq)
+          opt_kill_inst(m, iid)
+          changes = changes + 1
+        }
+        vec_i64_push(new_list, iid)
+        continue
+      }
+
+      if op == iop_neg() {
+        let a: i64 = vec_i64_get(m.i_a, iid)
+        if opt_is_iconst(m, a) {
+          opt_turn_iconst(m, iid, 0 - opt_iconst_val(m, a))
+          changes = changes + 1
+        }
+        vec_i64_push(new_list, iid)
+        continue
+      }
+      if op == iop_not() {
+        let a: i64 = vec_i64_get(m.i_a, iid)
+        if opt_is_iconst(m, a) {
+          opt_turn_iconst(m, iid, ~opt_iconst_val(m, a))
+          changes = changes + 1
+        }
+        vec_i64_push(new_list, iid)
+        continue
+      }
+      if op == iop_sext() || op == iop_zext() || op == iop_trunc() {
+        let a: i64 = vec_i64_get(m.i_a, iid)
+        if opt_is_iconst(m, a) {
+          let mut av: i64 = opt_iconst_val(m, a)
+          if op == iop_zext() && vec_i64_get(m.v_ty, a) == irt_i1() {
+            if av != 0 { av = 1 } else { av = 0 }
+          }
+          if op == iop_trunc() && ty == irt_i1() { av = av & 1 }
+          if op == iop_trunc() && (ty == irt_u8() || ty == irt_i8()) { av = av & 255 }
+          opt_turn_iconst(m, iid, av)
+          changes = changes + 1
+        }
+        vec_i64_push(new_list, iid)
+        continue
+      }
+
+      let is_bin: bool = (op >= iop_add() && op <= iop_ashr() && op != iop_neg() && op != iop_not()) || op == iop_icmp()
+      if is_bin {
+        let a: i64 = opt_resolve_val(rep, vec_i64_get(m.i_a, iid))
+        let b: i64 = opt_resolve_val(rep, vec_i64_get(m.i_b, iid))
+        let dv: i64 = vec_i64_get(m.i_def, iid)
+        let ca: bool = opt_is_iconst(m, a)
+        let cb: bool = opt_is_iconst(m, b)
+
+        if ca && cb {
+          let va: i64 = opt_iconst_val(m, a)
+          let vb: i64 = opt_iconst_val(m, b)
+          let mut ok_fold: bool = true
+          let mut fv: i64 = 0
+          if op == iop_add() { fv = va + vb }
+          else if op == iop_sub() { fv = va - vb }
+          else if op == iop_mul() { fv = va * vb }
+          else if op == iop_mulh_s() { fv = i64_mulh(va, vb) }
+          else if op == iop_mulh_u() { fv = u64_mulh(va, vb) }
+          else if op == iop_sdiv() && vb != 0 && !(va == (ir_sign_bit()) && vb == -1) { fv = va / vb }
+          else if op == iop_srem() && vb != 0 && !(va == (ir_sign_bit()) && vb == -1) { fv = va % vb }
+          else if op == iop_and() { fv = va & vb }
+          else if op == iop_or() { fv = va | vb }
+          else if op == iop_xor() { fv = va ^ vb }
+          else if op == iop_shl() { fv = va << (vb & 63) }
+          else if op == iop_ashr() { fv = va >> (vb & 63) }
+          else if op == iop_lshr() { fv = u64_shr(va, vb & 63) }
+          else if op == iop_icmp() { fv = opt_eval_icmp(vec_i64_get(m.i_c, iid), va, vb) }
+          else { ok_fold = false }
+          if ok_fold {
+            opt_turn_iconst(m, iid, fv)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+        }
+
+        # Algebraic identities
+        if a == b {
+          if op == iop_sub() || op == iop_xor() {
+            opt_turn_iconst(m, iid, 0)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+          if op == iop_and() || op == iop_or() {
+            vec_i64_set(rep, dv, a)
+            opt_kill_inst(m, iid)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+        }
+
+        if cb {
+          let vb: i64 = opt_iconst_val(m, b)
+          if vb == 0 && (op == iop_add() || op == iop_sub() || op == iop_or() || op == iop_xor() || op == iop_shl() || op == iop_lshr() || op == iop_ashr()) {
+            vec_i64_set(rep, dv, a)
+            opt_kill_inst(m, iid)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+          if vb == 0 && (op == iop_mul() || op == iop_and()) {
+            opt_turn_iconst(m, iid, 0)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+          if vb == 1 && (op == iop_mul() || op == iop_sdiv() || op == iop_udiv()) {
+            vec_i64_set(rep, dv, a)
+            opt_kill_inst(m, iid)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+          if vb == 1 && (op == iop_srem() || op == iop_urem()) {
+            opt_turn_iconst(m, iid, 0)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+          # Strength reduction: x * 2^k -> x << k
+          if op == iop_mul() && vb > 0 {
+            let lg: i64 = opt_log2_pow2(vb)
+            if lg >= 0 {
+              let sh_i: i64 = opt_new_inst(m, bid, iop_iconst(), ty, lg, 0, -1, -1, 0, 0, "")
+              vec_i64_push(new_list, sh_i)
+              vec_i64_set(m.i_op, iid, iop_shl())
+              vec_i64_set(m.i_b, iid, vec_i64_get(m.i_def, sh_i))
+              dirty_blk = true
+              changes = changes + 1
+              vec_i64_push(new_list, iid)
+              continue
+            }
+          }
+          # Strength reduction: unsigned div/rem by 2^k
+          if op == iop_udiv() && vb > 0 {
+            let lg: i64 = opt_log2_pow2(vb)
+            if lg >= 0 {
+              let sh_i: i64 = opt_new_inst(m, bid, iop_iconst(), ty, lg, 0, -1, -1, 0, 0, "")
+              vec_i64_push(new_list, sh_i)
+              vec_i64_set(m.i_op, iid, iop_lshr())
+              vec_i64_set(m.i_b, iid, vec_i64_get(m.i_def, sh_i))
+              dirty_blk = true
+              changes = changes + 1
+              vec_i64_push(new_list, iid)
+              continue
+            }
+          }
+          if op == iop_urem() && vb > 0 {
+            let lg: i64 = opt_log2_pow2(vb)
+            if lg >= 0 {
+              let mk_i: i64 = opt_new_inst(m, bid, iop_iconst(), ty, vb - 1, 0, -1, -1, 0, 0, "")
+              vec_i64_push(new_list, mk_i)
+              vec_i64_set(m.i_op, iid, iop_and())
+              vec_i64_set(m.i_b, iid, vec_i64_get(m.i_def, mk_i))
+              dirty_blk = true
+              changes = changes + 1
+              vec_i64_push(new_list, iid)
+              continue
+            }
+          }
+          # Granlund-Montgomery constant divisor strength reduction (eliminates slow idiv!)
+          if enable_magic && (op == iop_sdiv() || op == iop_srem()) && vb >= 3 && opt_log2_pow2(vb) < 0 {
+            if opt_magic_s64(vb, magic_out) {
+              let mg: i64 = vec_i64_get(magic_out, 0)
+              let sh: i64 = vec_i64_get(magic_out, 1)
+              let af: i64 = vec_i64_get(magic_out, 2)
+              # q = mulhs(a, mg) [if af: + a] >> sh + (a >> 63)  [negate sign correction]
+              # For exactness with signed truncation-toward-zero:
+              # q = (t >> sh) - (a >> 63)  where t = mulhs(a, mg) (+ a if af == 1)
+              let c_mg: i64 = opt_new_inst(m, bid, iop_iconst(), ty, mg, 0, -1, -1, 0, 0, "")
+              vec_i64_push(new_list, c_mg)
+              let t1_i: i64 = opt_new_inst(m, bid, iop_mulh_s(), ty, a, vec_i64_get(m.i_def, c_mg), -1, -1, sec, 0, "")
+              vec_i64_push(new_list, t1_i)
+              let mut q_hi: i64 = vec_i64_get(m.i_def, t1_i)
+              if af != 0 {
+                let ta_i: i64 = opt_new_inst(m, bid, iop_add(), ty, q_hi, a, -1, -1, sec, 0, "")
+                vec_i64_push(new_list, ta_i)
+                q_hi = vec_i64_get(m.i_def, ta_i)
+              }
+              let mut q_sh: i64 = q_hi
+              if sh > 0 {
+                let c_sh: i64 = opt_new_inst(m, bid, iop_iconst(), ty, sh, 0, -1, -1, 0, 0, "")
+                vec_i64_push(new_list, c_sh)
+                let qs_i: i64 = opt_new_inst(m, bid, iop_ashr(), ty, q_hi, vec_i64_get(m.i_def, c_sh), -1, -1, sec, 0, "")
+                vec_i64_push(new_list, qs_i)
+                q_sh = vec_i64_get(m.i_def, qs_i)
+              }
+              let c_63: i64 = opt_new_inst(m, bid, iop_iconst(), ty, 63, 0, -1, -1, 0, 0, "")
+              vec_i64_push(new_list, c_63)
+              let sg_i: i64 = opt_new_inst(m, bid, iop_ashr(), ty, a, vec_i64_get(m.i_def, c_63), -1, -1, sec, 0, "")
+              vec_i64_push(new_list, sg_i)
+              if op == iop_sdiv() {
+                vec_i64_set(m.i_op, iid, iop_sub())
+                vec_i64_set(m.i_a, iid, q_sh)
+                vec_i64_set(m.i_b, iid, vec_i64_get(m.i_def, sg_i))
+              } else {
+                # q = q_sh - (a >> 63); r = a - q * vb
+                let q_i: i64 = opt_new_inst(m, bid, iop_sub(), ty, q_sh, vec_i64_get(m.i_def, sg_i), -1, -1, sec, 0, "")
+                vec_i64_push(new_list, q_i)
+                let c_d: i64 = opt_new_inst(m, bid, iop_iconst(), ty, vb, 0, -1, -1, 0, 0, "")
+                vec_i64_push(new_list, c_d)
+                let qd_i: i64 = opt_new_inst(m, bid, iop_mul(), ty, vec_i64_get(m.i_def, q_i), vec_i64_get(m.i_def, c_d), -1, -1, sec, 0, "")
+                vec_i64_push(new_list, qd_i)
+                vec_i64_set(m.i_op, iid, iop_sub())
+                vec_i64_set(m.i_a, iid, a)
+                vec_i64_set(m.i_b, iid, vec_i64_get(m.i_def, qd_i))
+              }
+              dirty_blk = true
+              changes = changes + 1
+              vec_i64_push(new_list, iid)
+              continue
+            }
+          }
+          if enable_magic && (op == iop_udiv() || op == iop_urem()) && vb >= 3 && opt_log2_pow2(vb) < 0 {
+            if opt_magic_u64(vb, magic_out) {
+              let mg: i64 = vec_i64_get(magic_out, 0)
+              let sh: i64 = vec_i64_get(magic_out, 1)
+              let af: i64 = vec_i64_get(magic_out, 2)
+              let c_mg: i64 = opt_new_inst(m, bid, iop_iconst(), ty, mg, 0, -1, -1, 0, 0, "")
+              vec_i64_push(new_list, c_mg)
+              let t1_i: i64 = opt_new_inst(m, bid, iop_mulh_u(), ty, a, vec_i64_get(m.i_def, c_mg), -1, -1, sec, 0, "")
+              vec_i64_push(new_list, t1_i)
+              let mut q_val_i: i64 = vec_i64_get(m.i_def, t1_i)
+              if af != 0 {
+                let d1_i: i64 = opt_new_inst(m, bid, iop_sub(), ty, a, q_val_i, -1, -1, sec, 0, "")
+                vec_i64_push(new_list, d1_i)
+                let c_1: i64 = opt_new_inst(m, bid, iop_iconst(), ty, 1, 0, -1, -1, 0, 0, "")
+                vec_i64_push(new_list, c_1)
+                let s1_i: i64 = opt_new_inst(m, bid, iop_lshr(), ty, vec_i64_get(m.i_def, d1_i), vec_i64_get(m.i_def, c_1), -1, -1, sec, 0, "")
+                vec_i64_push(new_list, s1_i)
+                let ad_i: i64 = opt_new_inst(m, bid, iop_add(), ty, vec_i64_get(m.i_def, s1_i), q_val_i, -1, -1, sec, 0, "")
+                vec_i64_push(new_list, ad_i)
+                q_val_i = vec_i64_get(m.i_def, ad_i)
+                let mut sh2: i64 = 0
+                if sh > 0 && sh <= 64 { sh2 = sh - 1 }
+                if sh2 > 0 {
+                  let c_sh2: i64 = opt_new_inst(m, bid, iop_iconst(), ty, sh2, 0, -1, -1, 0, 0, "")
+                  vec_i64_push(new_list, c_sh2)
+                  let qs_i: i64 = opt_new_inst(m, bid, iop_lshr(), ty, q_val_i, vec_i64_get(m.i_def, c_sh2), -1, -1, sec, 0, "")
+                  vec_i64_push(new_list, qs_i)
+                  q_val_i = vec_i64_get(m.i_def, qs_i)
+                }
+              } else if sh > 0 {
+                let c_sh: i64 = opt_new_inst(m, bid, iop_iconst(), ty, sh, 0, -1, -1, 0, 0, "")
+                vec_i64_push(new_list, c_sh)
+                let qs_i: i64 = opt_new_inst(m, bid, iop_lshr(), ty, q_val_i, vec_i64_get(m.i_def, c_sh), -1, -1, sec, 0, "")
+                vec_i64_push(new_list, qs_i)
+                q_val_i = vec_i64_get(m.i_def, qs_i)
+              }
+              if op == iop_udiv() {
+                vec_i64_set(m.i_op, iid, iop_copy())
+                vec_i64_set(m.i_a, iid, q_val_i)
+                vec_i64_set(m.i_b, iid, -1)
+              } else {
+                let c_d: i64 = opt_new_inst(m, bid, iop_iconst(), ty, vb, 0, -1, -1, 0, 0, "")
+                vec_i64_push(new_list, c_d)
+                let qd_i: i64 = opt_new_inst(m, bid, iop_mul(), ty, q_val_i, vec_i64_get(m.i_def, c_d), -1, -1, sec, 0, "")
+                vec_i64_push(new_list, qd_i)
+                vec_i64_set(m.i_op, iid, iop_sub())
+                vec_i64_set(m.i_a, iid, a)
+                vec_i64_set(m.i_b, iid, vec_i64_get(m.i_def, qd_i))
+              }
+              dirty_blk = true
+              changes = changes + 1
+              vec_i64_push(new_list, iid)
+              continue
+            }
+          }
+        }
+        if ca {
+          let va: i64 = opt_iconst_val(m, a)
+          if va == 0 && (op == iop_add() || op == iop_or() || op == iop_xor()) {
+            vec_i64_set(rep, dv, b)
+            opt_kill_inst(m, iid)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+          if va == 0 && (op == iop_mul() || op == iop_and()) {
+            opt_turn_iconst(m, iid, 0)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+          if va == 1 && op == iop_mul() {
+            vec_i64_set(rep, dv, b)
+            opt_kill_inst(m, iid)
+            changes = changes + 1
+            vec_i64_push(new_list, iid)
+            continue
+          }
+          if op == iop_mul() && va > 0 {
+            let lg: i64 = opt_log2_pow2(va)
+            if lg >= 0 {
+              let sh_i: i64 = opt_new_inst(m, bid, iop_iconst(), ty, lg, 0, -1, -1, 0, 0, "")
+              vec_i64_push(new_list, sh_i)
+              vec_i64_set(m.i_op, iid, iop_shl())
+              vec_i64_set(m.i_a, iid, b)
+              vec_i64_set(m.i_b, iid, vec_i64_get(m.i_def, sh_i))
+              dirty_blk = true
+              changes = changes + 1
+              vec_i64_push(new_list, iid)
+              continue
+            }
+          }
+        }
+      }
+
+      vec_i64_push(new_list, iid)
+    }
+
+    if dirty_blk {
+      opt_replace_blk_insts(m, bid, new_list)
+    }
+    vec_i64_free(new_list)
+  }
+
+  while vec_i64_len(rep) < vec_i64_len(m.v_ty) { vec_i64_push(rep, -1) }
+  opt_apply_rep_fn(m, fi, rep)
+  vec_i64_free(rep)
+  vec_i64_free(magic_out)
+  return changes
+}
+
+# =============================================================================
+# Pass 3: Local GVN (CSE within each block + constant dedup)
+# =============================================================================
+fn opt_gvn_key(m: IrModule, iid: i64) -> str {
+  let op: i64 = vec_i64_get(m.i_op, iid)
+  let sb: StrBuf = strbuf_new()
+  strbuf_push_i64(sb, op)
+  strbuf_push(sb, ":")
+  strbuf_push_i64(sb, vec_i64_get(m.i_ty, iid))
+  strbuf_push(sb, ":")
+  strbuf_push_i64(sb, vec_i64_get(m.i_a, iid))
+  strbuf_push(sb, ":")
+  strbuf_push_i64(sb, vec_i64_get(m.i_b, iid))
+  strbuf_push(sb, ":")
+  strbuf_push_i64(sb, vec_i64_get(m.i_c, iid))
+  let out: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return out
+}
+
+fn opt_local_gvn_fn(m: IrModule, fi: i64) -> i64 {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  let nv: i64 = vec_i64_len(m.v_ty)
+  let rep: VecI64 = vec_i64_new()
+  for i in 0..nv { vec_i64_push(rep, -1) }
+  let mut changes: i64 = 0
+
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let tbl: HashMapStrI64 = map_str_i64_new()
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) { continue }
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      let fl: i64 = vec_i64_get(m.i_flags, iid)
+      if opt_is_gvn_eligible(op, fl) || op == iop_iconst() {
+        let key: str = opt_gvn_key(m, iid)
+        let dv: i64 = vec_i64_get(m.i_def, iid)
+        if map_str_i64_has(tbl, key) && dv >= 0 {
+          let prev_v: i64 = map_str_i64_get(tbl, key)
+          # Never merge secret and non-secret values together
+          if vec_i64_get(m.v_secret, prev_v) == vec_i64_get(m.v_secret, dv) {
+            vec_i64_set(rep, dv, prev_v)
+            opt_kill_inst(m, iid)
+            changes = changes + 1
+            continue
+          }
+        }
+        if dv >= 0 {
+          map_str_i64_set(tbl, key, dv)
+        }
+      }
+    }
+    map_str_i64_free(tbl)
+  }
+  if changes > 0 {
+    opt_apply_rep_fn(m, fi, rep)
+  }
+  vec_i64_free(rep)
+  return changes
+}
+
+# =============================================================================
+# Pass 4: Loop-Invariant Code Motion (LICM) for natural loops
+# =============================================================================
+fn opt_licm_fn(m: IrModule, fi: i64) -> i64 {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+  let nb: i64 = vec_i64_len(m.b_fn)
+  let mut moved: i64 = 0
+
+  # Find natural loops: edge u -> h where h dominates u
+  for bi in 0..bc {
+    let u: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, u) != 0 { continue }
+    let ss: i64 = vec_i64_get(m.b_succ_start, u)
+    let sc: i64 = vec_i64_get(m.b_succ_cnt, u)
+    for si in 0..sc {
+      let h: i64 = vec_i64_get(m.succ_pool, ss + si)
+      if h == entry || vec_i64_get(m.b_dead, h) != 0 { continue }
+      if !ir_dominates(m, h, u) { continue }
+
+      # Collect unique outside predecessor (preheader candidate)
+      let ps: i64 = vec_i64_get(m.b_pred_start, h)
+      let pc: i64 = vec_i64_get(m.b_pred_cnt, h)
+      let mut pre: i64 = -1
+      let mut out_cnt: i64 = 0
+      for pi in 0..pc {
+        let p: i64 = vec_i64_get(m.pred_pool, ps + pi)
+        if !ir_dominates(m, h, p) {
+          pre = p
+          out_cnt = out_cnt + 1
+        }
+      }
+      if out_cnt != 1 || pre < 0 { continue }
+      # Only hoist into preheader if preheader ends with unconditional branch to h
+      let pre_t: i64 = vec_i64_get(m.b_term, pre)
+      if pre_t < 0 || vec_i64_get(m.i_op, pre_t) != iop_br() { continue }
+
+      # Collect natural loop blocks via backward walk from u to h
+      let in_loop: VecI64 = vec_i64_new()
+      for k in 0..nb { vec_i64_push(in_loop, 0) }
+      vec_i64_set(in_loop, h, 1)
+      vec_i64_set(m.b_loop_depth, h, vec_i64_get(m.b_loop_depth, h) + 1)
+      let stk: VecI64 = vec_i64_new()
+      if u != h {
+        vec_i64_set(in_loop, u, 1)
+        vec_i64_push(stk, u)
+      }
+      while vec_i64_len(stk) > 0 {
+        let cur: i64 = vec_i64_get(stk, vec_i64_len(stk) - 1)
+        vec_i64_pop(stk)
+        let cps: i64 = vec_i64_get(m.b_pred_start, cur)
+        let cpc: i64 = vec_i64_get(m.b_pred_cnt, cur)
+        for cpi in 0..cpc {
+          let pr: i64 = vec_i64_get(m.pred_pool, cps + cpi)
+          if vec_i64_get(in_loop, pr) == 0 {
+            vec_i64_set(in_loop, pr, 1)
+            vec_i64_set(m.b_loop_depth, pr, vec_i64_get(m.b_loop_depth, pr) + 1)
+            vec_i64_push(stk, pr)
+          }
+        }
+      }
+      vec_i64_free(stk)
+
+      # Hoist invariant pure ops and constants from loop blocks into preheader
+      let mut pass_moved: i64 = 1
+      while pass_moved > 0 {
+        pass_moved = 0
+        for lbi in 0..bc {
+          let lb: i64 = vec_i64_get(m.fn_blks, bs + lbi)
+          if vec_i64_get(in_loop, lb) == 0 || vec_i64_get(m.b_dead, lb) != 0 { continue }
+          let ist: i64 = vec_i64_get(m.b_inst_start, lb)
+          let icn: i64 = vec_i64_get(m.b_inst_cnt, lb)
+          let keep: VecI64 = vec_i64_new()
+          let hoist: VecI64 = vec_i64_new()
+          for k in 0..icn {
+            let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+            if opt_is_dead(m, iid) { continue }
+            let op: i64 = vec_i64_get(m.i_op, iid)
+            let fl: i64 = vec_i64_get(m.i_flags, iid)
+            let mut can_hoist: bool = false
+            if op == iop_iconst() || op == iop_fconst() || op == iop_const_rodata() {
+              can_hoist = true
+            } else if opt_is_gvn_eligible(op, fl) && op != iop_sdiv() && op != iop_udiv() && op != iop_srem() && op != iop_urem() {
+              # Check all operand defs are strictly outside the loop
+              let mut inv: bool = true
+              if opt_uses_a_as_val(op) {
+                let a: i64 = vec_i64_get(m.i_a, iid)
+                if a >= 0 {
+                  let da: i64 = vec_i64_get(m.v_def_inst, a)
+                  if da >= 0 && vec_i64_get(in_loop, vec_i64_get(m.i_blk, da)) != 0 { inv = false }
+                }
+              }
+              if inv && opt_uses_b_as_val(op) {
+                let b: i64 = vec_i64_get(m.i_b, iid)
+                if b >= 0 {
+                  let db: i64 = vec_i64_get(m.v_def_inst, b)
+                  if db >= 0 && vec_i64_get(in_loop, vec_i64_get(m.i_blk, db)) != 0 { inv = false }
+                }
+              }
+              if inv && !opt_uses_c_as_val(op) {
+                can_hoist = true
+              }
+            }
+            if can_hoist && vec_i64_get(m.i_secret, iid) == 0 {
+              vec_i64_push(hoist, iid)
+            } else {
+              vec_i64_push(keep, iid)
+            }
+          }
+          if vec_i64_len(hoist) > 0 {
+            opt_replace_blk_insts(m, lb, keep)
+            for hi in 0..vec_i64_len(hoist) {
+              opt_insert_before_term(m, pre, vec_i64_get(hoist, hi))
+              pass_moved = pass_moved + 1
+              moved = moved + 1
+            }
+          }
+          vec_i64_free(keep)
+          vec_i64_free(hoist)
+        }
+      }
+      vec_i64_free(in_loop)
+    }
+  }
+  return moved
+}
+
+# =============================================================================
+# Pass 5: Self-Tail-Call Detection
+# =============================================================================
+fn opt_tail_calls_fn(m: IrModule, fi: i64) -> i64 {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  let mut cnt: i64 = 0
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    let mut prev_iid: i64 = -1
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) { continue }
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      if op == iop_ret() && prev_iid >= 0 && vec_i64_get(m.i_op, prev_iid) == iop_call() {
+        let callee: i64 = vec_i64_get(m.i_a, prev_iid)
+        let call_dv: i64 = vec_i64_get(m.i_def, prev_iid)
+        let ret_v: i64 = vec_i64_get(m.i_a, iid)
+        if callee == fi && (ret_v == call_dv || ret_v < 0) {
+          # Only mark tail call if no secret slot memzero is pending between call and ret
+          # (prev_iid immediately precedes ret, so any memzero would have already run!)
+          vec_i64_set(m.i_op, prev_iid, iop_tail_call())
+          cnt = cnt + 1
+        }
+      }
+      prev_iid = iid
+    }
+  }
+  return cnt
+}
+
+# =============================================================================
+# Pass 6: Dead Code Elimination (preserves pinned/volatile/side-effect ops)
+# =============================================================================
+fn opt_dce_fn(m: IrModule, fi: i64) -> i64 {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  let nv: i64 = vec_i64_len(m.v_ty)
+  let mut total_killed: i64 = 0
+  let mut changed: bool = true
+  let mut iters: i64 = 0
+  while changed && iters < 8 {
+    changed = false
+    iters = iters + 1
+    let used: VecI64 = vec_i64_new()
+    for i in 0..nv { vec_i64_push(used, 0) }
+    for bi in 0..bc {
+      let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+      if vec_i64_get(m.b_dead, bid) != 0 { continue }
+      let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+      let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+      for k in 0..icn {
+        let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+        if opt_is_dead(m, iid) { continue }
+        let op: i64 = vec_i64_get(m.i_op, iid)
+        if op == iop_phi() {
+          let ps: i64 = vec_i64_get(m.i_a, iid)
+          let pc: i64 = vec_i64_get(m.i_b, iid)
+          let dv: i64 = vec_i64_get(m.i_def, iid)
+          for pi in 0..pc {
+            let pv: i64 = vec_i64_get(m.phi_val_pool, ps + pi)
+            if pv >= 0 && pv < nv && pv != dv { vec_i64_set(used, pv, 1) }
+          }
+        } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+          let mut ast: i64 = vec_i64_get(m.i_b, iid)
+          let mut acn: i64 = vec_i64_get(m.i_c, iid)
+          if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
+          for ai in 0..acn {
+            let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
+            if av >= 0 && av < nv { vec_i64_set(used, av, 1) }
+          }
+        } else {
+          if opt_uses_a_as_val(op) {
+            let a: i64 = vec_i64_get(m.i_a, iid)
+            if a >= 0 && a < nv { vec_i64_set(used, a, 1) }
+          }
+          if opt_uses_b_as_val(op) {
+            let b: i64 = vec_i64_get(m.i_b, iid)
+            if b >= 0 && b < nv { vec_i64_set(used, b, 1) }
+          }
+          if opt_uses_c_as_val(op) {
+            let c: i64 = vec_i64_get(m.i_c, iid)
+            if c >= 0 && c < nv { vec_i64_set(used, c, 1) }
+          }
+        }
+      }
+    }
+    for bi in 0..bc {
+      let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+      if vec_i64_get(m.b_dead, bid) != 0 { continue }
+      let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+      let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+      for k in 0..icn {
+        let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+        if opt_is_dead(m, iid) { continue }
+        let op: i64 = vec_i64_get(m.i_op, iid)
+        let fl: i64 = vec_i64_get(m.i_flags, iid)
+        let dv: i64 = vec_i64_get(m.i_def, iid)
+        if dv >= 0 && vec_i64_get(used, dv) == 0 && opt_is_pure(op, fl) {
+          opt_kill_inst(m, iid)
+          total_killed = total_killed + 1
+          changed = true
+        }
+      }
+    }
+    vec_i64_free(used)
+  }
+  return total_killed
+}
+
+# =============================================================================
+# Pass 7: Peephole Compare-Branch Fusion Marking & Dead Block Compaction
+# =============================================================================
+fn opt_fuse_cmp_br_fn(m: IrModule, fi: i64) -> void {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    let mut prev_live: i64 = -1
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) { continue }
+      if vec_i64_get(m.i_op, iid) == iop_cond_br() && prev_live >= 0 {
+        if vec_i64_get(m.i_op, prev_live) == iop_icmp() {
+          if vec_i64_get(m.i_def, prev_live) == vec_i64_get(m.i_a, iid) {
+            vec_i64_set(m.i_flags, iid, vec_i64_get(m.i_flags, iid) | ifl_fused_cmp())
+          }
+        }
+      }
+      prev_live = iid
+    }
+  }
+}
+
+# Remove dead/noop instructions physically from each block's slice to tighten codegen
+fn opt_compact_blocks_fn(m: IrModule, fi: i64) -> void {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    let keep: VecI64 = vec_i64_new()
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if !opt_is_dead(m, iid) {
+        vec_i64_push(keep, iid)
+      }
+    }
+    if vec_i64_len(keep) != icn {
+      opt_replace_blk_insts(m, bid, keep)
+    }
+    vec_i64_free(keep)
+  }
+}
+
+# =============================================================================
+# Pass 4b: Hoist invariant VecI64 / VecU8 data pointers out of loops
+# Converts vec_get/vec_set inside resize-free loops into direct SIB raw_load/store
+# =============================================================================
+fn opt_vec_hoist_fn(m: IrModule, fi: i64) -> i64 {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+  let nb: i64 = vec_i64_len(m.b_fn)
+  let mut rewritten: i64 = 0
+
+  for bi in 0..bc {
+    let u: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, u) != 0 { continue }
+    let ss: i64 = vec_i64_get(m.b_succ_start, u)
+    let sc: i64 = vec_i64_get(m.b_succ_cnt, u)
+    for si in 0..sc {
+      let h: i64 = vec_i64_get(m.succ_pool, ss + si)
+      if h == entry || vec_i64_get(m.b_dead, h) != 0 { continue }
+      if !ir_dominates(m, h, u) { continue }
+
+      let ps: i64 = vec_i64_get(m.b_pred_start, h)
+      let pc: i64 = vec_i64_get(m.b_pred_cnt, h)
+      let mut pre: i64 = -1
+      let mut out_cnt: i64 = 0
+      for pi in 0..pc {
+        let p: i64 = vec_i64_get(m.pred_pool, ps + pi)
+        if !ir_dominates(m, h, p) {
+          pre = p
+          out_cnt = out_cnt + 1
+        }
+      }
+      if out_cnt != 1 || pre < 0 { continue }
+      let pre_t: i64 = vec_i64_get(m.b_term, pre)
+      if pre_t < 0 || vec_i64_get(m.i_op, pre_t) != iop_br() { continue }
+
+      # Collect natural loop blocks
+      let in_loop: VecI64 = vec_i64_new()
+      for k in 0..nb { vec_i64_push(in_loop, 0) }
+      vec_i64_set(in_loop, h, 1)
+      let stk: VecI64 = vec_i64_new()
+      if u != h {
+        vec_i64_set(in_loop, u, 1)
+        vec_i64_push(stk, u)
+      }
+      while vec_i64_len(stk) > 0 {
+        let cur: i64 = vec_i64_get(stk, vec_i64_len(stk) - 1)
+        vec_i64_pop(stk)
+        let cps: i64 = vec_i64_get(m.b_pred_start, cur)
+        let cpc: i64 = vec_i64_get(m.b_pred_cnt, cur)
+        for cpi in 0..cpc {
+          let pr: i64 = vec_i64_get(m.pred_pool, cps + cpi)
+          if vec_i64_get(in_loop, pr) == 0 {
+            vec_i64_set(in_loop, pr, 1)
+            vec_i64_push(stk, pr)
+          }
+        }
+      }
+      vec_i64_free(stk)
+
+      # Verify loop contains NO resizing/freeing/call instructions
+      let mut safe: bool = true
+      let mut has_vec_op: bool = false
+      for lbi in 0..bc {
+        let lb: i64 = vec_i64_get(m.fn_blks, bs + lbi)
+        if vec_i64_get(in_loop, lb) == 0 || vec_i64_get(m.b_dead, lb) != 0 { continue }
+        let ist: i64 = vec_i64_get(m.b_inst_start, lb)
+        let icn: i64 = vec_i64_get(m.b_inst_cnt, lb)
+        for k in 0..icn {
+          let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+          if opt_is_dead(m, iid) { continue }
+          let op: i64 = vec_i64_get(m.i_op, iid)
+          if op == iop_vec_push() || op == iop_vec_free() || op == iop_vec_u8_push() || op == iop_vec_u8_free() {
+            safe = false
+          }
+          if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_rt_free() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+            safe = false
+          }
+          if op == iop_vec_get() || op == iop_vec_set() || op == iop_vec_u8_get() || op == iop_vec_u8_set() {
+            has_vec_op = true
+          }
+        }
+      }
+
+      if safe && has_vec_op {
+        let base_map: HashMapI64 = map_i64_new()
+        for lbi in 0..bc {
+          let lb: i64 = vec_i64_get(m.fn_blks, bs + lbi)
+          if vec_i64_get(in_loop, lb) == 0 || vec_i64_get(m.b_dead, lb) != 0 { continue }
+          let ist: i64 = vec_i64_get(m.b_inst_start, lb)
+          let icn: i64 = vec_i64_get(m.b_inst_cnt, lb)
+          for k in 0..icn {
+            let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+            if opt_is_dead(m, iid) { continue }
+            let op: i64 = vec_i64_get(m.i_op, iid)
+            if op == iop_vec_get() || op == iop_vec_set() || op == iop_vec_u8_get() || op == iop_vec_u8_set() {
+              let vp: i64 = vec_i64_get(m.i_a, iid)
+              if vp < 0 { continue }
+              let dvp: i64 = vec_i64_get(m.v_def_inst, vp)
+              if dvp >= 0 && vec_i64_get(in_loop, vec_i64_get(m.i_blk, dvp)) != 0 { continue }
+              let mut base_v: i64 = -1
+              if map_i64_has(base_map, vp) {
+                base_v = map_i64_get(base_map, vp)
+              } else {
+                let dp_i: i64 = opt_new_inst(m, pre, iop_vec_data_ptr(), irt_ptr(), vp, -1, -1, -1, 0, 0, "")
+                opt_insert_before_term(m, pre, dp_i)
+                base_v = vec_i64_get(m.i_def, dp_i)
+                map_i64_set(base_map, vp, base_v)
+              }
+              if op == iop_vec_get() { vec_i64_set(m.i_op, iid, iop_raw_load_i64()) }
+              else if op == iop_vec_set() { vec_i64_set(m.i_op, iid, iop_raw_store_i64()) }
+              else if op == iop_vec_u8_get() { vec_i64_set(m.i_op, iid, iop_raw_load_u8()) }
+              else { vec_i64_set(m.i_op, iid, iop_raw_store_u8()) }
+              vec_i64_set(m.i_a, iid, base_v)
+              vec_i64_set(m.i_flags, iid, vec_i64_get(m.i_flags, iid) | ifl_inbounds())
+              rewritten = rewritten + 1
+            }
+          }
+        }
+        map_i64_free(base_map)
+      }
+      vec_i64_free(in_loop)
+    }
+  }
+  return rewritten
+}
+
+# Recompute exact natural loop nesting depth for every block in module
+fn opt_compute_loop_depths(m: IrModule) -> void {
+  let nb: i64 = vec_i64_len(m.b_fn)
+  for bi in 0..nb { vec_i64_set(m.b_loop_depth, bi, 0) }
+  let nf: i64 = vec_str_len(m.fn_name)
+  for fi in 0..nf {
+    let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+    let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+    let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+    for bi in 0..bc {
+      let u: i64 = vec_i64_get(m.fn_blks, bs + bi)
+      if vec_i64_get(m.b_dead, u) != 0 { continue }
+      let ss: i64 = vec_i64_get(m.b_succ_start, u)
+      let sc: i64 = vec_i64_get(m.b_succ_cnt, u)
+      for si in 0..sc {
+        let h: i64 = vec_i64_get(m.succ_pool, ss + si)
+        if h == entry || vec_i64_get(m.b_dead, h) != 0 { continue }
+        if !ir_dominates(m, h, u) { continue }
+        let in_loop: VecI64 = vec_i64_new()
+        for k in 0..nb { vec_i64_push(in_loop, 0) }
+        vec_i64_set(in_loop, h, 1)
+        vec_i64_set(m.b_loop_depth, h, vec_i64_get(m.b_loop_depth, h) + 1)
+        let stk: VecI64 = vec_i64_new()
+        if u != h {
+          vec_i64_set(in_loop, u, 1)
+          vec_i64_set(m.b_loop_depth, u, vec_i64_get(m.b_loop_depth, u) + 1)
+          vec_i64_push(stk, u)
+        }
+        while vec_i64_len(stk) > 0 {
+          let cur: i64 = vec_i64_get(stk, vec_i64_len(stk) - 1)
+          vec_i64_pop(stk)
+          let cps: i64 = vec_i64_get(m.b_pred_start, cur)
+          let cpc: i64 = vec_i64_get(m.b_pred_cnt, cur)
+          for cpi in 0..cpc {
+            let pr: i64 = vec_i64_get(m.pred_pool, cps + cpi)
+            if vec_i64_get(in_loop, pr) == 0 {
+              vec_i64_set(in_loop, pr, 1)
+              vec_i64_set(m.b_loop_depth, pr, vec_i64_get(m.b_loop_depth, pr) + 1)
+              vec_i64_push(stk, pr)
+            }
+          }
+        }
+        vec_i64_free(stk)
+        vec_i64_free(in_loop)
+      }
+    }
+  }
+}
+
+# =============================================================================
+# Public Optimizer Entry Point
+# =============================================================================
+pub fn ir_optimize_ex(m: IrModule, opt_level: i64, enable_magic: bool) -> bool {
+  let nf: i64 = vec_str_len(m.fn_name)
+  ir_rebuild_cfg(m)
+  for fi in 0..nf {
+    ir_compute_doms(m, fi)
+  }
+  if !ir_verify(m) {
+    sys_eprintln("AXM-IR ERROR: verification failed BEFORE optimization")
+    return false
+  }
+
+  # Always promote allocas to SSA at opt >= 1 (even clean at opt=0 we split edges!)
+  if opt_level >= 1 {
+    for fi in 0..nf {
+      opt_mem2reg_fn(m, fi)
+    }
+    ir_rebuild_cfg(m)
+    for fi in 0..nf {
+      ir_compute_doms(m, fi)
+    }
+    for fi in 0..nf {
+      let mut round: i64 = 0
+      while round < 3 {
+        let c1: i64 = opt_fold_and_strength_fn(m, fi, enable_magic && (opt_level >= 2))
+        let c2: i64 = opt_local_gvn_fn(m, fi)
+        let c3: i64 = opt_dce_fn(m, fi)
+        if c1 + c2 + c3 == 0 { break }
+        round = round + 1
+      }
+    }
+    if opt_level >= 2 {
+      for fi in 0..nf {
+        let vh: i64 = opt_vec_hoist_fn(m, fi)
+        let m1: i64 = opt_licm_fn(m, fi)
+        if m1 > 0 || vh > 0 {
+          opt_fold_and_strength_fn(m, fi, enable_magic)
+          opt_local_gvn_fn(m, fi)
+          opt_dce_fn(m, fi)
+        }
+        opt_tail_calls_fn(m, fi)
+      }
+    }
+    for fi in 0..nf {
+      opt_compact_blocks_fn(m, fi)
+      opt_fuse_cmp_br_fn(m, fi)
+    }
+  } else {
+    for fi in 0..nf {
+      opt_compact_blocks_fn(m, fi)
+    }
+  }
+
+  # Always split critical edges before register allocation so phi lowering is safe
+  let split_n: i64 = ir_split_critical_edges(m)
+  if split_n > 0 {
+    for fi in 0..nf {
+      ir_compute_doms(m, fi)
+    }
+  }
+  opt_compute_loop_depths(m)
+  if !ir_verify(m) {
+    sys_eprintln("AXM-IR ERROR: verification failed AFTER optimization")
+    return false
+  }
+  return true
+}
+
+pub fn ir_optimize(m: IrModule, opt_level: i64) -> bool {
+  return ir_optimize_ex(m, opt_level, true)
+}

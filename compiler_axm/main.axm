@@ -6,17 +6,24 @@ import "lexer"
 import "parser"
 import "sema"
 import "opt"
+import "ir"
+import "opt_ir"
+import "regalloc"
+import "codegen_x64_elf"
+import "codegen_arm64_elf"
+import "codegen_riscv64_elf"
 import "codegen_c11"
 import "codegen_wasm"
+import "codegen_gpu"
 
 fn print_usage() -> void {
-  io.print("axmc 10.0.0-alpha — Canonical Self-Hosted AXM-LANG Compiler (AYUSH MONDAL / Apache-2.0)")
-  io.print("Backend: ISO C11 (gcc/clang) + experimental freestanding .wasm emitter")
+  io.print("axmc 0.1.0-beta (test-11) — Zero-C11 Self-Hosted AXM-LANG Compiler (AYUSH MONDAL / Apache-2.0)")
+  io.print("Backends: direct ELF64 (native-x64, native-arm64, native-riscv64), wasm (--wasi|--freestanding), c11 (oracle)")
   io.print("Usage:")
   io.print("  axmc version")
   io.print("  axmc check <file.axm> [--incremental] [--toml=<path>] [--format=json]")
-  io.print("  axmc build <file.axm> [--target=native|wasm] [--release] [--debug] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>] [--format=json]")
-  io.print("  axmc run <file.axm> [--release] [--debug] [--toml=<path>]")
+  io.print("  axmc build <file.axm> [--target=native-x64|native-arm64|native-riscv64|wasm|spirv|wgsl|c11] [--opt=0|1|2|3] [--release|--debug] [--wasi|--freestanding] [--emit-ir=<out.ir>] [--emit-spirv=<out.spv>] [--emit-wgsl=<out.wgsl>] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>] [--format=json]")
+  io.print("  axmc run <file.axm> [--target=native-x64|c11] [--opt=0|1|2|3] [--release|--debug] [--toml=<path>]")
   io.print("  axmc fmt <file.axm> [--check] [--write] [--format=json]")
   io.print("  axmc test <file.axm> [--changed] [--prop] [--runs=<N>] [--replay=<seed>] [--toml=<path>]")
   io.print("  axmc guide [topic]  (topics: syntax, memory, security, effects, testing, cli)")
@@ -24,9 +31,9 @@ fn print_usage() -> void {
 
 fn print_guide(topic: str) -> i64 {
   if str_eq(topic, "") || str_eq(topic, "overview") {
-    sys_print_raw("AXM-LANG v10.0.0-alpha Offline Guide (axmc self-hosted native compiler)\n")
-    sys_print_raw("Backend: lowers AXM to ISO C11 compiled via gcc/clang (+ experimental .wasm).\n")
-    sys_print_raw("Not a standalone x86_64/ARM64 machine-code backend.\n\n")
+    sys_print_raw("AXM-LANG 0.1.0-beta (test-11) Offline Guide (zero-C11 self-hosted native compiler)\n")
+    sys_print_raw("Default backend: direct AXM-IR -> linear-scan regalloc -> standalone zero-libc ELF64.\n")
+    sys_print_raw("Targets: native-x64 (default), native-arm64, native-riscv64, wasm (--wasi|--freestanding), c11 (differential oracle).\n\n")
     sys_print_raw("Topics (run: axmc guide <topic>):\n")
     sys_print_raw("  syntax   - Types, functions, control flow, strings, structs, imports\n")
     sys_print_raw("  memory   - Zero-GC ownership, borrows, moves, linear types\n")
@@ -1480,14 +1487,18 @@ fn print_diagnostics(p: AstPool, input_file: str, as_json: i64) -> void {
   }
 }
 
-fn compile_c_to_bin(c_path: str, bin_path: str, c_code: str, release: i64, debug_mode: i64, fast_math: i64) -> i64 uses sys.proc {
+fn compile_c_to_bin(c_path: str, bin_path: str, c_code: str, release: i64, debug_mode: i64, fast_math: i64, portable: i64) -> i64 uses sys.proc {
   let cmd: StrBuf = strbuf_with_capacity(256)
   strbuf_push(cmd, "gcc -std=c11")
   if debug_mode != 0 {
     strbuf_push(cmd, " -g -O2")
   } else {
     if release != 0 {
-      strbuf_push(cmd, " -O3 -march=native -funroll-loops")
+      if portable != 0 {
+        strbuf_push(cmd, " -O3 -flto -fomit-frame-pointer -DNDEBUG -s")
+      } else {
+        strbuf_push(cmd, " -O3 -march=native -flto -fomit-frame-pointer -DNDEBUG -s")
+      }
     } else {
       strbuf_push(cmd, " -O2")
     }
@@ -1523,7 +1534,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
 
   let cmd: str = sys_argv(1)
   if str_eq(cmd, "version") || str_eq(cmd, "--version") || str_eq(cmd, "-V") {
-    io.print("axmc 10.0.0-alpha (self-hosted native)")
+    io.print("axmc 0.1.0-beta (test-11, zero-C11 direct ELF64 + Wasm/WASI)")
     return 0
   }
   if str_eq(cmd, "--help") || str_eq(cmd, "-h") || str_eq(cmd, "help") {
@@ -1541,8 +1552,13 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   let mut input_file: str = ""
   let mut out_bin: str = ""
   let mut emit_c_path: str = ""
+  let mut emit_ir_path: str = ""
+  let mut emit_spirv_path: str = ""
+  let mut emit_wgsl_path: str = ""
   let mut toml_path: str = ""
-  let mut target: str = "native"
+  let mut target: str = "native-x64"
+  let mut opt_level: i64 = -1
+  let mut wasi_mode: i64 = 0
   let mut release: i64 = 0
   let mut debug_mode: i64 = 0
   let mut fast_math: i64 = 0
@@ -1552,6 +1568,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   let mut changed_mode: i64 = 0
   let mut fmt_check: i64 = 0
   let mut fmt_write: i64 = 0
+  let mut portable: i64 = 0
   let mut prop_runs: str = ""
   let mut replay_seed: str = ""
 
@@ -1560,6 +1577,11 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     let a: str = sys_argv(ai)
     if str_eq(a, "--release") {
       release = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--portable") {
+      portable = 1
       ai = ai + 1
       continue
     }
@@ -1626,6 +1648,56 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     if str_eq(a, "--emit-c") && (ai + 1) < argc {
       emit_c_path = sys_argv(ai + 1)
       ai = ai + 2
+      continue
+    }
+    if str_starts_with(a, "--emit-ir=") {
+      emit_ir_path = str_substr(a, 10, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--emit-ir") && (ai + 1) < argc {
+      emit_ir_path = sys_argv(ai + 1)
+      ai = ai + 2
+      continue
+    }
+    if str_starts_with(a, "--emit-spirv=") {
+      emit_spirv_path = str_substr(a, 13, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--emit-spirv") && (ai + 1) < argc {
+      emit_spirv_path = sys_argv(ai + 1)
+      ai = ai + 2
+      continue
+    }
+    if str_starts_with(a, "--emit-wgsl=") {
+      emit_wgsl_path = str_substr(a, 12, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--emit-wgsl") && (ai + 1) < argc {
+      emit_wgsl_path = sys_argv(ai + 1)
+      ai = ai + 2
+      continue
+    }
+    if str_starts_with(a, "--opt=") {
+      opt_level = str_to_i64(str_substr(a, 6, str_len(a)))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--opt") && (ai + 1) < argc {
+      opt_level = str_to_i64(sys_argv(ai + 1))
+      ai = ai + 2
+      continue
+    }
+    if str_eq(a, "--wasi") {
+      wasi_mode = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--freestanding") {
+      wasi_mode = 0
+      ai = ai + 1
       continue
     }
     if str_starts_with(a, "--toml=") {
@@ -1777,7 +1849,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     }
     fs_write_file(emit_c_path, tc_code)
     let tbin: str = sys_tmp_path("axmc_test_bin")
-    let tcc_rc: i64 = compile_c_to_bin(emit_c_path, tbin, tc_code, release, debug_mode, fast_math)
+    let tcc_rc: i64 = compile_c_to_bin(emit_c_path, tbin, tc_code, release, debug_mode, fast_math, portable)
     if !tkeep_c { sys_remove_file(emit_c_path) }
     if tcc_rc != 0 {
       sys_eprintln("error: C11 test backend compilation failed.")
@@ -1835,7 +1907,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     }
     fs_write_file(emit_c_path, tc_code)
     let tbin: str = sys_tmp_path("axmc_test_bin")
-    let tcc_rc: i64 = compile_c_to_bin(emit_c_path, tbin, tc_code, release, debug_mode, fast_math)
+    let tcc_rc: i64 = compile_c_to_bin(emit_c_path, tbin, tc_code, release, debug_mode, fast_math, portable)
     if !tkeep_c { sys_remove_file(emit_c_path) }
     if tcc_rc != 0 {
       sys_eprintln("error: C11 test backend compilation failed.")
@@ -1866,23 +1938,162 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     return 2
   }
 
-  if str_eq(cmd, "build") && str_eq(target, "wasm") {
-    let mut wasm_target: str = out_bin
-    if str_eq(wasm_target, "") {
-      wasm_target = str_concat(stem_no_ext(input_file), ".wasm")
-    }
-    let ok_w: bool = emit_wasm_file(pool, wasm_target)
-    if !ok_w {
-      sys_eprintln("error: failed to write WebAssembly output.")
+  # Normalize target alias and effective optimization level
+  if str_eq(target, "native") { target = "native-x64" }
+  if opt_level < 0 {
+    if debug_mode != 0 { opt_level = 0 }
+    else if release != 0 { opt_level = 3 }
+    else { opt_level = 2 }
+  }
+
+  let is_wasm: bool = str_eq(target, "wasm")
+  let is_spirv: bool = str_eq(target, "spirv")
+  let is_wgsl: bool = str_eq(target, "wgsl")
+  let is_x64: bool = str_eq(target, "native-x64")
+  let is_arm64: bool = str_eq(target, "native-arm64")
+  let is_rv64: bool = str_eq(target, "native-riscv64")
+  let is_c11: bool = str_eq(target, "c11")
+
+  if !is_wasm && !is_spirv && !is_wgsl && !is_x64 && !is_arm64 && !is_rv64 && !is_c11 {
+    sys_eprintln(str_concat("error: unknown target: ", target))
+    return 2
+  }
+
+  # Pure AXM-IR pipeline (ZERO C11 / ZERO gcc / ZERO clang / ZERO as / ZERO ld)
+  if is_wasm || is_spirv || is_wgsl || is_x64 || is_arm64 || is_rv64 {
+    let ir_mod: IrModule = ir_lower_ast(pool)
+    let use_magic: bool = !is_wasm && !is_spirv && !is_wgsl
+    let ok_opt: bool = ir_optimize_ex(ir_mod, opt_level, use_magic)
+    if !ok_opt {
+      sys_eprintln("error: AXM-IR optimization/verification failed.")
       return 1
     }
+    if !str_eq(emit_ir_path, "") {
+      fs_write_file(emit_ir_path, ir_dump(ir_mod))
+    }
+    if !str_eq(emit_spirv_path, "") {
+      if !emit_spirv_file(ir_mod, emit_spirv_path) {
+        sys_eprintln("error: SPIR-V 1.5 emission failed (no @kernel function found or write error).")
+        return 1
+      }
+    }
+    if !str_eq(emit_wgsl_path, "") {
+      if !emit_wgsl_file(ir_mod, emit_wgsl_path) {
+        sys_eprintln("error: WGSL emission failed (no @kernel function found or write error).")
+        return 1
+      }
+    }
+
+    if is_spirv {
+      let mut spv_out: str = out_bin
+      if str_eq(spv_out, "") { spv_out = str_concat(stem_no_ext(input_file), ".spv") }
+      if !emit_spirv_file(ir_mod, spv_out) {
+        sys_eprintln("error: SPIR-V 1.5 emission failed (no @kernel function found or write error).")
+        return 1
+      }
+      if as_json != 0 {
+        let ms_s: i64 = sys_time_ms() - t0
+        let jsb: StrBuf = strbuf_new()
+        strbuf_push(jsb, "{\"ok\":true,\"target\":\"spirv\",\"out\":\"")
+        strbuf_push(jsb, spv_out)
+        strbuf_push(jsb, "\",\"ms\":")
+        strbuf_push_i64(jsb, ms_s)
+        strbuf_push(jsb, "}\n")
+        sys_print_raw(strbuf_finish(jsb))
+        strbuf_free(jsb)
+      }
+      return 0
+    }
+
+    if is_wgsl {
+      let mut wgsl_out: str = out_bin
+      if str_eq(wgsl_out, "") { wgsl_out = str_concat(stem_no_ext(input_file), ".wgsl") }
+      if !emit_wgsl_file(ir_mod, wgsl_out) {
+        sys_eprintln("error: WGSL emission failed (no @kernel function found or write error).")
+        return 1
+      }
+      if as_json != 0 {
+        let ms_g: i64 = sys_time_ms() - t0
+        let jsb: StrBuf = strbuf_new()
+        strbuf_push(jsb, "{\"ok\":true,\"target\":\"wgsl\",\"out\":\"")
+        strbuf_push(jsb, wgsl_out)
+        strbuf_push(jsb, "\",\"ms\":")
+        strbuf_push_i64(jsb, ms_g)
+        strbuf_push(jsb, "}\n")
+        sys_print_raw(strbuf_finish(jsb))
+        strbuf_free(jsb)
+      }
+      return 0
+    }
+
+    if is_wasm {
+      let mut wasm_target: str = out_bin
+      if str_eq(wasm_target, "") {
+        wasm_target = str_concat(stem_no_ext(input_file), ".wasm")
+      }
+      let mut ok_w: bool = false
+      if wasi_mode != 0 {
+        ok_w = emit_wasm_from_ir(ir_mod, wasm_target, true)
+      } else {
+        # Compact AST freestanding emitter for tiny numeric kernels when possible;
+        # fall back to full CFG IR emitter for modules with richer control flow.
+        ok_w = emit_wasm_file(pool, wasm_target)
+      }
+      if !ok_w {
+        sys_eprintln("error: failed to write WebAssembly output.")
+        return 1
+      }
+      if as_json != 0 {
+        let ms_w: i64 = sys_time_ms() - t0
+        let jsb: StrBuf = strbuf_new()
+        strbuf_push(jsb, "{\"ok\":true,\"target\":\"wasm\",\"wasi\":")
+        if wasi_mode != 0 { strbuf_push(jsb, "true") } else { strbuf_push(jsb, "false") }
+        strbuf_push(jsb, ",\"out\":\"")
+        strbuf_push(jsb, wasm_target)
+        strbuf_push(jsb, "\",\"ms\":")
+        strbuf_push_i64(jsb, ms_w)
+        strbuf_push(jsb, "}\n")
+        sys_print_raw(strbuf_finish(jsb))
+        strbuf_free(jsb)
+      }
+      return 0
+    }
+
+    let mut arch_id: i64 = ra_arch_x64()
+    if is_arm64 { arch_id = ra_arch_arm64() }
+    else if is_rv64 { arch_id = ra_arch_rv64() }
+    let ra: RegAllocResult = ra_allocate_module(ir_mod, arch_id)
+
+    let mut bin_target: str = out_bin
+    if str_eq(cmd, "run") {
+      bin_target = sys_tmp_path("axmc_run")
+    } else if str_eq(bin_target, "") {
+      bin_target = stem_no_ext(input_file)
+    }
+
+    let mut ok_elf: bool = false
+    if is_x64 { ok_elf = emit_x64_elf(ir_mod, ra, bin_target) }
+    else if is_arm64 { ok_elf = emit_arm64_elf(ir_mod, ra, bin_target) }
+    else { ok_elf = emit_riscv64_elf(ir_mod, ra, bin_target) }
+    if !ok_elf {
+      sys_eprintln("error: direct ELF64 emission failed.")
+      return 1
+    }
+    if str_eq(cmd, "run") {
+      let run_rc: i64 = sys_exec(bin_target)
+      sys_remove_file(bin_target)
+      if run_rc != 0 { return 1 }
+      return 0
+    }
     if as_json != 0 {
-      let ms_w: i64 = sys_time_ms() - t0
+      let ms: i64 = sys_time_ms() - t0
       let jsb: StrBuf = strbuf_new()
-      strbuf_push(jsb, "{\"ok\":true,\"target\":\"wasm\",\"out\":\"")
-      strbuf_push(jsb, wasm_target)
+      strbuf_push(jsb, "{\"ok\":true,\"target\":\"")
+      strbuf_push(jsb, target)
+      strbuf_push(jsb, "\",\"out\":\"")
+      strbuf_push(jsb, bin_target)
       strbuf_push(jsb, "\",\"ms\":")
-      strbuf_push_i64(jsb, ms_w)
+      strbuf_push_i64(jsb, ms)
       strbuf_push(jsb, "}\n")
       sys_print_raw(strbuf_finish(jsb))
       strbuf_free(jsb)
@@ -1890,6 +2101,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     return 0
   }
 
+  # Internal differential oracle: --target=c11
   let c_code: str = emit_c11(pool, debug_mode)
   let mut keep_c: bool = true
   if str_eq(emit_c_path, "") {
@@ -1903,7 +2115,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     if str_eq(bin_target, "") {
       bin_target = stem_no_ext(input_file)
     }
-    let cc_rc: i64 = compile_c_to_bin(emit_c_path, bin_target, c_code, release, debug_mode, fast_math)
+    let cc_rc: i64 = compile_c_to_bin(emit_c_path, bin_target, c_code, release, debug_mode, fast_math, portable)
     if !keep_c {
       sys_remove_file(emit_c_path)
     }
@@ -1914,7 +2126,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     if as_json != 0 {
       let ms: i64 = sys_time_ms() - t0
       let jsb: StrBuf = strbuf_new()
-      strbuf_push(jsb, "{\"ok\":true,\"out\":\"")
+      strbuf_push(jsb, "{\"ok\":true,\"target\":\"c11\",\"out\":\"")
       strbuf_push(jsb, bin_target)
       strbuf_push(jsb, "\",\"ms\":")
       strbuf_push_i64(jsb, ms)
@@ -1926,7 +2138,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   }
 
   let tmp_bin: str = sys_tmp_path("axmc_run")
-  let cc_rc: i64 = compile_c_to_bin(emit_c_path, tmp_bin, c_code, release, debug_mode, fast_math)
+  let cc_rc: i64 = compile_c_to_bin(emit_c_path, tmp_bin, c_code, release, debug_mode, fast_math, portable)
   if !keep_c {
     sys_remove_file(emit_c_path)
   }

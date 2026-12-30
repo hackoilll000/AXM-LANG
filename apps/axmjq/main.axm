@@ -1,66 +1,280 @@
-/// Flagship CLI Tool: axmjq (Pure AXM implementation)
-/// Streaming JSONL filtering supporting nested dot-paths (a.b), arrays (items[0]), and malformed JSON errors.
+/// Flagship CLI Tool: axmjq (Pure AXM v10.1 Zero-Overhead implementation)
+/// Zero-copy mmap + single-pass RFC-8259 subset structural validator/matcher + 64 KB buffered output.
+/// Supports both JSONL and standard JSON arrays ([{...}, {...}]), nested dot-paths (a.b),
+/// array indices (items[0]), count mode (-c), and line-numbered malformed JSON errors (exit 2).
 
 import "std/sys"
 import "std/fs"
 import "std/json"
 import "std/str"
 
+fn is_ascii_ws(ch: i64) -> bool {
+  return ch == 32 || ch == 9 || ch == 13 || ch == 10
+}
+
+fn count_newlines_in_range(buf: StrSlice, start: i64, end_pos: i64) -> i64 {
+  let mut cnt: i64 = 0
+  let mut p: i64 = start
+  while p < end_pos {
+    let nl: i64 = str_slice_find_byte_from(buf, 10, p)
+    if nl < 0 || nl >= end_pos {
+      break
+    }
+    cnt = cnt + 1
+    p = nl + 1
+  }
+  return cnt
+}
+
 pub fn main() -> i32 uses fs.read, sys.proc {
   let n: i64 = argc()
   if n < 4 {
-    sys_eprintln("Usage: axmjq <file_path> <path> <expected_value>")
+    sys_eprintln("Usage: axmjq [-c] [--] <file_path> <path> <expected_value>")
     return 2
   }
 
-  let filepath: str = argv(1)
-  let field: str = argv(2)
-  let expected: str = argv(3)
+  let mut mode_count: bool = false
+  let mut arg_idx: i64 = 1
+  while arg_idx < n {
+    let a: str = argv(arg_idx)
+    if str_eq(a, "-c") {
+      mode_count = true
+      arg_idx = arg_idx + 1
+      continue
+    }
+    if str_eq(a, "--") {
+      arg_idx = arg_idx + 1
+      break
+    }
+    if str_starts_with(a, "-") && str_len(a) > 1 {
+      sys_eprintln(str_concat("Error: unknown flag: ", a))
+      return 2
+    }
+    break
+  }
+
+  if (arg_idx + 2) >= n {
+    sys_eprintln("Usage: axmjq [-c] [--] <file_path> <path> <expected_value>")
+    return 2
+  }
+
+  let filepath: str = argv(arg_idx)
+  let field: str = argv(arg_idx + 1)
+  let expected: str = argv(arg_idx + 2)
 
   if !file_exists(filepath) {
     sys_eprintln(str_concat("Error: file not found: ", filepath))
     return 2
   }
 
-  let content: str = read_text_file(filepath)
-  let mut line_start: i64 = 0
-  let mut line_num: i64 = 0
-  let mut saw_error: bool = false
-  let content_len: i64 = str_len(content)
+  let buf: StrSlice = read_file_slice(filepath)
+  let total_len: i64 = str_slice_len(buf)
 
-  if content_len == 0 {
+  if total_len == 0 {
+    if mode_count {
+      io_write_byte(48)
+      io_write_byte(10)
+      io_flush()
+    }
     return 0
   }
 
-  let mut i: i64 = 0
-  while i < content_len {
-    let ch: i64 = str_char_at(content, i)
-    if ch == 10 || i == content_len - 1 {
-      line_num = line_num + 1
-      let mut end_idx: i64 = i
-      if ch != 10 {
-        end_idx = i + 1
+  let path_s: StrSlice = str_slice(field)
+  let exp_s: StrSlice = str_slice(expected)
+  let mut match_count: i64 = 0
+  let mut saw_error: bool = false
+
+  // Detect standard JSON array mode ([...]) by peeking past leading whitespace
+  let mut probe: i64 = 0
+  let mut arr_line: i64 = 1
+  while probe < total_len {
+    let ch: i64 = str_slice_byte_at(buf, probe)
+    if ch == 10 {
+      arr_line = arr_line + 1
+      probe = probe + 1
+    } else if ch == 32 || ch == 9 || ch == 13 {
+      probe = probe + 1
+    } else {
+      break
+    }
+  }
+
+  if probe < total_len && str_slice_byte_at(buf, probe) == 91 {
+    // Standard JSON array mode: [{...}, {...}, ...]
+    let mut pos: i64 = probe + 1
+    let mut line_num: i64 = arr_line
+
+    while pos < total_len {
+      let ch: i64 = str_slice_byte_at(buf, pos)
+      if ch == 10 {
+        line_num = line_num + 1
+        pos = pos + 1
+      } else if ch == 32 || ch == 9 || ch == 13 {
+        pos = pos + 1
+      } else {
+        break
       }
-      let mut record: str = str_substr(content, line_start, end_idx)
-      if str_ends_with(record, "\r") {
-        record = str_substr(record, 0, str_len(record) - 1)
+    }
+
+    if pos >= total_len {
+      io_flush()
+      sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
+      saw_error = true
+    } else if str_slice_byte_at(buf, pos) == 93 {
+      pos = pos + 1
+      while pos < total_len && is_ascii_ws(str_slice_byte_at(buf, pos)) {
+        if str_slice_byte_at(buf, pos) == 10 {
+          line_num = line_num + 1
+        }
+        pos = pos + 1
       }
-      record = str_trim(record)
-      if str_len(record) > 0 {
-        if !is_valid(record) {
-          let lns: str = i64_to_str(line_num)
-          sys_eprintln(str_concat("Error: malformed JSON on line ", lns))
+      if pos != total_len {
+        io_flush()
+        sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
+        saw_error = true
+      }
+    } else {
+      while true {
+        while pos < total_len {
+          let ch: i64 = str_slice_byte_at(buf, pos)
+          if ch == 10 {
+            line_num = line_num + 1
+            pos = pos + 1
+          } else if ch == 32 || ch == 9 || ch == 13 {
+            pos = pos + 1
+          } else {
+            break
+          }
+        }
+        if pos >= total_len {
+          io_flush()
+          sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
           saw_error = true
+          break
+        }
+        let end_pos: i64 = slice_find_val_end(buf, pos)
+        if end_pos < 0 {
+          io_flush()
+          sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
+          saw_error = true
+          break
+        }
+        let elem: StrSlice = str_slice_sub(buf, pos, end_pos)
+        let rc: i64 = slice_scan_record(elem, path_s, exp_s)
+        if rc == -1 {
+          io_flush()
+          sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
+          saw_error = true
+        } else if rc == 1 {
+          match_count = match_count + 1
+          if !mode_count {
+            io_write_slice(elem)
+            io_write_byte(10)
+          }
+        }
+        line_num = line_num + count_newlines_in_range(buf, pos, end_pos)
+        pos = end_pos
+        while pos < total_len {
+          let ch: i64 = str_slice_byte_at(buf, pos)
+          if ch == 10 {
+            line_num = line_num + 1
+            pos = pos + 1
+          } else if ch == 32 || ch == 9 || ch == 13 {
+            pos = pos + 1
+          } else {
+            break
+          }
+        }
+        if pos >= total_len {
+          io_flush()
+          sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
+          saw_error = true
+          break
+        }
+        let sep: i64 = str_slice_byte_at(buf, pos)
+        if sep == 44 {
+          pos = pos + 1
+          continue
+        }
+        if sep == 93 {
+          pos = pos + 1
+          while pos < total_len && is_ascii_ws(str_slice_byte_at(buf, pos)) {
+            if str_slice_byte_at(buf, pos) == 10 {
+              line_num = line_num + 1
+            }
+            pos = pos + 1
+          }
+          if pos != total_len {
+            io_flush()
+            sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
+            saw_error = true
+          }
+          break
+        }
+        io_flush()
+        sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
+        saw_error = true
+        break
+      }
+    }
+  } else {
+    // Streaming JSONL mode (zero allocations in hot loop)
+    let mut pos: i64 = 0
+    let mut line_num: i64 = 0
+    while pos < total_len {
+      line_num = line_num + 1
+      let nl: i64 = str_slice_find_byte_from(buf, 10, pos)
+      let mut end_idx: i64 = nl
+      if nl < 0 {
+        end_idx = total_len
+      }
+      let mut s: i64 = pos
+      while s < end_idx {
+        let ch: i64 = str_slice_byte_at(buf, s)
+        if ch == 32 || ch == 9 || ch == 13 {
+          s = s + 1
         } else {
-          if json_match_record(record, field, expected) {
-            io.print(record)
+          break
+        }
+      }
+      let mut e: i64 = end_idx
+      while e > s {
+        let ch: i64 = str_slice_byte_at(buf, e - 1)
+        if ch == 32 || ch == 9 || ch == 13 {
+          e = e - 1
+        } else {
+          break
+        }
+      }
+      if e > s {
+        let rec: StrSlice = str_slice_sub(buf, s, e)
+        let rc: i64 = slice_scan_record(rec, path_s, exp_s)
+        if rc == -1 {
+          io_flush()
+          sys_eprintln(str_concat("Error: malformed JSON on line ", i64_to_str(line_num)))
+          saw_error = true
+        } else if rc == 1 {
+          match_count = match_count + 1
+          if !mode_count {
+            io_write_slice(rec)
+            io_write_byte(10)
           }
         }
       }
-      line_start = i + 1
+      if nl < 0 {
+        break
+      }
+      pos = nl + 1
     }
-    i = i + 1
   }
+
+  if mode_count {
+    io_write_i64(match_count)
+    io_write_byte(10)
+  }
+
+  io_flush()
+  close_file_slice(buf)
 
   if saw_error {
     return 2

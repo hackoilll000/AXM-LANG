@@ -173,10 +173,10 @@ fn cap_for_call(cname: str) -> str {
   if str_eq(cname, "fs.read_file") || str_eq(cname, "fs.exists") || str_eq(cname, "fs.file_size") {
     return "fs.read"
   }
-  if str_eq(cname, "fs_read_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_file_size") {
+  if str_eq(cname, "fs_read_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_file_size") || str_eq(cname, "fs_mmap_read") || str_eq(cname, "fs_mmap_close") || str_eq(cname, "read_file_slice") {
     return "fs.read"
   }
-  if str_eq(cname, "fs.write_file") || str_eq(cname, "fs_write_file") {
+  if str_eq(cname, "fs.write_file") || str_eq(cname, "fs_write_file") || str_eq(cname, "fs_chmod_exec") {
     return "fs.write"
   }
   if str_eq(cname, "sys_exec") || str_eq(cname, "sys_remove_file") {
@@ -189,6 +189,59 @@ fn cap_for_call(cname: str) -> str {
     return "net"
   }
   return ""
+}
+
+fn expr_has_str_char_at(p: AstPool, eid: i64) -> i64 {
+  if eid < 0 { return -1 }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_call() {
+    let ce: i64 = vec_i64_get(p.e_a, eid)
+    if str_eq(call_name_str(p, ce), "str_char_at") { return eid }
+    let s: i64 = vec_i64_get(p.e_b, eid)
+    let c: i64 = vec_i64_get(p.e_c, eid)
+    for i in 0..c {
+      let h: i64 = expr_has_str_char_at(p, vec_i64_get(p.list_idx, s + i))
+      if h >= 0 { return h }
+    }
+    return -1
+  }
+  if k == ek_binary() {
+    let h1: i64 = expr_has_str_char_at(p, vec_i64_get(p.e_a, eid))
+    if h1 >= 0 { return h1 }
+    return expr_has_str_char_at(p, vec_i64_get(p.e_b, eid))
+  }
+  if k == ek_unary() {
+    return expr_has_str_char_at(p, vec_i64_get(p.e_a, eid))
+  }
+  return -1
+}
+
+fn warn_str_char_at_loop(p: AstPool, start: i64, cnt: i64, file: str) -> void {
+  if str_starts_with(file, "compiler_axm/") { return }
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    let mut hit: i64 = -1
+    if k == sk_let() || k == sk_expr() || k == sk_return() {
+      hit = expr_has_str_char_at(p, vec_i64_get(p.s_a, sid))
+    } else {
+      if k == sk_assign() {
+        hit = expr_has_str_char_at(p, vec_i64_get(p.s_b, sid))
+      } else {
+        if k == sk_if() {
+          hit = expr_has_str_char_at(p, vec_i64_get(p.s_a, sid))
+          if hit < 0 {
+            warn_str_char_at_loop(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file)
+            warn_str_char_at_loop(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file)
+          }
+        }
+      }
+    }
+    if hit >= 0 {
+      add_diag(p, "AXM-PERF-001", "Calling str_char_at() inside a loop can be O(N^2) on large strings; convert to StrSlice with str_slice() or fs_mmap_read() and use O(1) str_slice_byte_at().", file, vec_i64_get(p.s_line, sid), vec_i64_get(p.s_col, sid), 0)
+      return
+    }
+  }
 }
 
 fn is_cap_allowed(p: AstPool, cap: str) -> bool {
@@ -824,6 +877,9 @@ fn check_expr_sema(
       if sink && expr_is_tainted(p, arg_e, tainted, ctx.taint_fns) {
         add_diag(p, "AXM-SEC-201", str_concat("Tainted Secret value flows into unsafe sink '", str_concat(cname, "' without sha256/encrypt/redact.")), file, ln, cl, 1)
       }
+      if str_eq(cname, "gpu_dispatch") && expr_is_tainted(p, arg_e, tainted, ctx.taint_fns) {
+        add_diag(p, "AXM-PAR-603", "Secret<T> value cannot cross into @kernel GPU buffer without explicit encrypt/redact.", file, ln, cl, 1)
+      }
       if has_pt && i < pt_cnt {
         let pty: str = vec_str_get(ctx.fn_param_type_pool, pt_start + i)
         check_refinement_value(ctx, pty, arg_e, file, vec_i64_get(p.e_line, arg_e), vec_i64_get(p.e_col, arg_e), const_ok, const_val)
@@ -1155,6 +1211,7 @@ fn check_stmts_sema(
         }
       }
       check_stmts_sema(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
+      warn_str_char_at_loop(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file)
       let ol_n: i64 = vec_str_len(outer_live)
       for oi in 0..ol_n {
         let onm: str = vec_str_get(outer_live, oi)
@@ -1180,6 +1237,7 @@ fn check_stmts_sema(
         }
       }
       check_stmts_sema(ctx, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
+      warn_str_char_at_loop(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file)
       let ol_n: i64 = vec_str_len(outer_live)
       for oi in 0..ol_n {
         let onm: str = vec_str_get(outer_live, oi)
@@ -1189,6 +1247,33 @@ fn check_stmts_sema(
       }
       vec_str_free(outer_live)
       map_str_i64_free(seen_o)
+      continue
+    }
+    if k == sk_par_for() {
+      check_expr_sema(ctx, vec_i64_get(p.s_a, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      check_expr_sema(ctx, vec_i64_get(p.s_b, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      let p_iter: str = vec_str_get(p.s_s1, sid)
+      let p_rspec: str = vec_str_get(p.s_s2, sid)
+      let red_vars: HashMapStrI64 = map_str_i64_new()
+      let rn: i64 = str_len(p_rspec)
+      let mut ri: i64 = 0
+      while ri < rn {
+        let mut rsep: i64 = str_index_of(p_rspec, ";", ri)
+        if rsep < 0 { rsep = rn }
+        let rpart: str = str_substr(p_rspec, ri, rsep)
+        let rcol: i64 = str_index_of(rpart, ":", 0)
+        if rcol >= 0 {
+          let rvn: str = str_substr(rpart, rcol + 1, str_len(rpart))
+          map_str_i64_set(red_vars, rvn, 1)
+        }
+        ri = rsep + 1
+      }
+      let local_par: HashMapStrI64 = map_str_i64_new()
+      map_str_i64_set(local_par, p_iter, 1)
+      check_par_body_safety(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, p_iter, red_vars, local_par, var_types, var_type_pool)
+      map_str_i64_free(red_vars)
+      map_str_i64_free(local_par)
+      check_stmts_sema(ctx, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
       continue
     }
   }
@@ -1205,6 +1290,109 @@ fn check_stmts_sema(
   vec_i64_free(undo_val)
   vec_i64_free(eval_ok)
   return did_return
+}
+
+fn expr_mentions_var(p: AstPool, eid: i64, name: str) -> bool {
+  if eid < 0 || eid >= vec_i64_len(p.e_kind) { return false }
+  let ek: i64 = vec_i64_get(p.e_kind, eid)
+  if ek == ek_ident() {
+    return str_eq(vec_str_get(p.e_s1, eid), name)
+  }
+  if ek == ek_binary() {
+    return expr_mentions_var(p, vec_i64_get(p.e_a, eid), name) || expr_mentions_var(p, vec_i64_get(p.e_b, eid), name)
+  }
+  if ek == ek_unary() || ek == ek_cast() || ek == ek_try() {
+    return expr_mentions_var(p, vec_i64_get(p.e_a, eid), name)
+  }
+  if ek == ek_index() {
+    return expr_mentions_var(p, vec_i64_get(p.e_a, eid), name) || expr_mentions_var(p, vec_i64_get(p.e_b, eid), name)
+  }
+  if ek == ek_call() {
+    let ast: i64 = vec_i64_get(p.e_b, eid)
+    let acn: i64 = vec_i64_get(p.e_c, eid)
+    for ai in 0..acn {
+      if expr_mentions_var(p, vec_i64_get(p.list_idx, ast + ai), name) { return true }
+    }
+  }
+  return false
+}
+
+fn is_atomic_var(var_types: HashMapStrI64, var_type_pool: VecStr, name: str) -> bool {
+  if !map_str_i64_has(var_types, name) { return false }
+  let ti: i64 = map_str_i64_get(var_types, name)
+  if ti < 0 || ti >= vec_str_len(var_type_pool) { return false }
+  let ty: str = vec_str_get(var_type_pool, ti)
+  return str_index_of(ty, "Atomic", 0) >= 0 || str_index_of(ty, "atomic_", 0) >= 0
+}
+
+fn check_par_body_safety(
+  p: AstPool, bs: i64, bc: i64, file: str, iter_nm: str,
+  red_vars: HashMapStrI64, locals: HashMapStrI64,
+  var_types: HashMapStrI64, var_type_pool: VecStr
+) -> void {
+  for i in 0..bc {
+    let sid: i64 = vec_i64_get(p.list_idx, bs + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    let sln: i64 = vec_i64_get(p.s_line, sid)
+    let scl: i64 = vec_i64_get(p.s_col, sid)
+    if k == sk_let() {
+      let nm: str = vec_str_get(p.s_s1, sid)
+      map_str_i64_set(locals, nm, 1)
+    } else if k == sk_assign() {
+      let lhs: i64 = vec_i64_get(p.s_a, sid)
+      let mut lnm: str = ""
+      if lhs >= 0 && vec_i64_get(p.e_kind, lhs) == ek_ident() {
+        lnm = vec_str_get(p.e_s1, lhs)
+      }
+      if lhs >= 0 && vec_i64_get(p.e_kind, lhs) == ek_index() {
+        let idx_e: i64 = vec_i64_get(p.e_b, lhs)
+        if !expr_mentions_var(p, idx_e, iter_nm) {
+          add_diag(p, "AXM-PAR-602", str_concat("Overlapping slice/array write inside 'par for': index must depend on induction variable '", str_concat(iter_nm, "'.")), file, sln, scl, 1)
+        }
+      } else if !str_eq(lnm, "") {
+        let base_nm: str = lnm
+        let br_pos: i64 = str_index_of(base_nm, "[", 0)
+        if br_pos > 0 {
+          # Handled via string target a[idx] if lowered that way
+          let idx_part: str = str_substr(base_nm, br_pos + 1, str_len(base_nm))
+          if str_index_of(idx_part, iter_nm, 0) < 0 {
+            add_diag(p, "AXM-PAR-602", str_concat("Overlapping slice/array write inside 'par for': index must depend on induction variable '", str_concat(iter_nm, "'.")), file, sln, scl, 1)
+          }
+        } else if !map_str_i64_has(locals, base_nm) && !map_str_i64_has(red_vars, base_nm) && !is_atomic_var(var_types, var_type_pool, base_nm) {
+          add_diag(p, "AXM-PAR-601", str_concat("Data race: captured variable '", str_concat(base_nm, "' mutated inside 'par for' without reduce(...) or atomic type.")), file, sln, scl, 1)
+        }
+      }
+    } else if k == sk_expr() {
+      let ex: i64 = vec_i64_get(p.s_a, sid)
+      if ex >= 0 && vec_i64_get(p.e_kind, ex) == ek_call() {
+        let cal: i64 = vec_i64_get(p.e_a, ex)
+        if cal >= 0 && vec_i64_get(p.e_kind, cal) == ek_ident() {
+          let cn: str = vec_str_get(p.e_s1, cal)
+          if str_eq(cn, "vec_i64_set") || str_eq(cn, "vec_u8_set") || str_eq(cn, "buf_set_f64") || str_eq(cn, "buf_set_f32") {
+            let ast: i64 = vec_i64_get(p.e_b, ex)
+            let acn: i64 = vec_i64_get(p.e_c, ex)
+            if acn >= 2 {
+              let idx_e: i64 = vec_i64_get(p.list_idx, ast + 1)
+              if !expr_mentions_var(p, idx_e, iter_nm) {
+                add_diag(p, "AXM-PAR-602", str_concat("Overlapping buffer write in '", str_concat(cn, "' inside 'par for': index must depend on induction variable.")), file, sln, scl, 1)
+              }
+            }
+          }
+        }
+      }
+    } else if k == sk_if() {
+      check_par_body_safety(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, iter_nm, red_vars, locals, var_types, var_type_pool)
+      check_par_body_safety(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, iter_nm, red_vars, locals, var_types, var_type_pool)
+    } else if k == sk_while() {
+      check_par_body_safety(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, iter_nm, red_vars, locals, var_types, var_type_pool)
+    } else if k == sk_for() {
+      let inner_it: str = vec_str_get(p.s_s1, sid)
+      let had: bool = map_str_i64_has(locals, inner_it)
+      map_str_i64_set(locals, inner_it, 1)
+      check_par_body_safety(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), file, iter_nm, red_vars, locals, var_types, var_type_pool)
+      if !had { map_str_i64_set(locals, inner_it, 0) }
+    }
+  }
 }
 
 pub fn analyze_semantics_inc(p: AstPool, skip_fns: HashMapStrI64) -> void {
@@ -1396,6 +1584,9 @@ pub fn analyze_semantics_inc(p: AstPool, skip_fns: HashMapStrI64) -> void {
       map_str_i64_set(var_types, pn, tidx)
       if str_index_of(pt, "Secret<", 0) >= 0 {
         map_str_i64_set(tainted, pn, 1)
+        if dk == dk_fn() && (mask & 8192) != 0 {
+          add_diag(p, "AXM-PAR-603", str_concat("Secret<T> parameter '", str_concat(pn, "' cannot enter @kernel GPU buffer without explicit encrypt/redact.")), file, ln, cl, 1)
+        }
       }
       # Note: non-Secret linear params (linear struct / Fd / Task) MUST be consumed via move
       if is_linear_type(ctx, pt) && str_index_of(pt, "Secret<", 0) < 0 {

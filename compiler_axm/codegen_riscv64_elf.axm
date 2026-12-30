@@ -1,0 +1,626 @@
+# =============================================================================
+# AXM-LANG v0.1.0-beta (test-11) — Direct RV64GC (RISC-V 64) Machine-Code & ELF64
+# ZERO C11, ZERO gcc, ZERO clang, ZERO as, ZERO ld, ZERO libc.so.6!
+# Emits page-congruent standalone Linux RV64GC ET_EXEC ELF64 binaries:
+#   - 32-bit fixed-width LE RV64I + M + D instruction encoder
+#   - LP64D calling convention (a0..a7 args, s0/fp, ra, 16B sp alignment)
+#   - EF_RISCV_FLOAT_ABI_DOUBLE (0x4) in ELF header flags
+#   - Linux asm-generic syscalls (write=64, exit_group=94, mmap=222)
+#   - Explicit Secret<T> register & spill zeroing before ret
+#   - Non-executable PT_GNU_STACK (RW)
+# =============================================================================
+
+import "ir"
+import "opt_ir"
+import "regalloc"
+
+fn rv_u8(b: VecI64, v: i64) -> void { vec_i64_push(b, v & 255) }
+fn rv_u16(b: VecI64, v: i64) -> void { rv_u8(b, v); rv_u8(b, v >> 8) }
+fn rv_u32(b: VecI64, v: i64) -> void {
+  rv_u8(b, v); rv_u8(b, v >> 8); rv_u8(b, v >> 16); rv_u8(b, v >> 24)
+}
+fn rv_u64(b: VecI64, v: i64) -> void { rv_u32(b, v); rv_u32(b, u64_shr(v, 32)) }
+fn rv_patch_u32(b: VecI64, off: i64, v: i64) -> void {
+  vec_i64_set(b, off, v & 255)
+  vec_i64_set(b, off + 1, (v >> 8) & 255)
+  vec_i64_set(b, off + 2, (v >> 16) & 255)
+  vec_i64_set(b, off + 3, (v >> 24) & 255)
+}
+fn rv_align_up(v: i64, a: i64) -> i64 { return (v + a - 1) & (~(a - 1)) }
+fn rv_pad_to(b: VecI64, target_len: i64, fill: i64) -> void {
+  while vec_i64_len(b) < target_len { vec_i64_push(b, fill) }
+}
+
+# Standard RV64GC instruction format encoders
+fn rv_r(b: VecI64, f7: i64, rs2: i64, rs1: i64, f3: i64, rd: i64, op: i64) -> void {
+  rv_u32(b, ((f7 & 127) << 25) | ((rs2 & 31) << 20) | ((rs1 & 31) << 15) | ((f3 & 7) << 12) | ((rd & 31) << 7) | (op & 127))
+}
+fn rv_i(b: VecI64, imm: i64, rs1: i64, f3: i64, rd: i64, op: i64) -> void {
+  rv_u32(b, ((imm & 0xFFF) << 20) | ((rs1 & 31) << 15) | ((f3 & 7) << 12) | ((rd & 31) << 7) | (op & 127))
+}
+fn rv_s(b: VecI64, imm: i64, rs2: i64, rs1: i64, f3: i64, op: i64) -> void {
+  let hi: i64 = (imm >> 5) & 0x7F
+  let lo: i64 = imm & 0x1F
+  rv_u32(b, (hi << 25) | ((rs2 & 31) << 20) | ((rs1 & 31) << 15) | ((f3 & 7) << 12) | (lo << 7) | (op & 127))
+}
+fn rv_u(b: VecI64, imm20: i64, rd: i64, op: i64) -> void {
+  rv_u32(b, ((imm20 & 0xFFFFF) << 12) | ((rd & 31) << 7) | (op & 127))
+}
+fn rv_j_enc(off: i64, rd: i64) -> i64 {
+  let b20: i64 = (off >> 20) & 1
+  let b10_1: i64 = (off >> 1) & 0x3FF
+  let b11: i64 = (off >> 11) & 1
+  let b19_12: i64 = (off >> 12) & 0xFF
+  return (b20 << 31) | (b10_1 << 21) | (b11 << 20) | (b19_12 << 12) | ((rd & 31) << 7) | 0x6F
+}
+fn rv_b_enc(off: i64, rs2: i64, rs1: i64, f3: i64) -> i64 {
+  let b12: i64 = (off >> 12) & 1
+  let b10_5: i64 = (off >> 5) & 0x3F
+  let b4_1: i64 = (off >> 1) & 0xF
+  let b11: i64 = (off >> 11) & 1
+  return (b12 << 31) | (b10_5 << 25) | ((rs2 & 31) << 20) | ((rs1 & 31) << 15) | ((f3 & 7) << 12) | (b4_1 << 8) | (b11 << 7) | 0x63
+}
+
+# Registers: zero=0, ra=1, sp=2, s0/fp=8, a0..a7=10..17, t0..t2=5..7, t3..t6=28..31
+fn rv_ecall(b: VecI64) -> void { rv_u32(b, 0x00000073) }
+fn rv_ebreak(b: VecI64) -> void { rv_u32(b, 0x00100073) }
+fn rv_ret(b: VecI64) -> void { rv_i(b, 0, 1, 0, 0, 0x67) } # jalr x0, 0(ra)
+fn rv_mv(b: VecI64, rd: i64, rs: i64) -> void { if rd != rs { rv_i(b, 0, rs, 0, rd, 0x13) } }
+fn rv_li(b: VecI64, rd: i64, imm: i64) -> void {
+  if imm >= -2048 && imm <= 2047 {
+    rv_i(b, imm, 0, 0, rd, 0x13)
+    return
+  }
+  if imm >= -2147483648 && imm <= 2147483647 {
+    let hi: i64 = (imm + 0x800) >> 12
+    let lo: i64 = imm - (hi << 12)
+    rv_u(b, hi, rd, 0x37) # lui
+    if lo != 0 { rv_i(b, lo, rd, 0, rd, 0x13) }
+    return
+  }
+  # Full 64-bit load via 32-bit upper + shift + lower chunks (uses t5=30 scratch)
+  let top: i64 = u64_shr(imm, 32)
+  let bot: i64 = imm & 0xFFFFFFFF
+  rv_li(b, rd, top)
+  rv_i(b, 32, rd, 1, rd, 0x13) # slli rd, rd, 32
+  let lo_hi: i64 = u64_shr(bot, 16)
+  let lo_lo: i64 = bot & 0xFFFF
+  if lo_hi != 0 {
+    rv_u(b, (lo_hi + 0x8) >> 4, 30, 0x37)
+    rv_i(b, 0, 30, 0, 30, 0x13)
+    rv_r(b, 0, 30, rd, 6, rd, 0x33)
+  }
+  if lo_lo != 0 {
+    rv_i(b, lo_lo & 0x7FF, 0, 0, 30, 0x13)
+    if (lo_lo & 0x800) != 0 { rv_i(b, 0x800, 30, 0, 30, 0x13) }
+    rv_r(b, 0, 30, rd, 6, rd, 0x33)
+  }
+}
+fn rv_ld(b: VecI64, rd: i64, rs1: i64, off: i64) -> void {
+  if off >= -2048 && off <= 2047 { rv_i(b, off, rs1, 3, rd, 0x03) }
+  else { rv_li(b, 30, off); rv_r(b, 0, 30, rs1, 0, 30, 0x33); rv_i(b, 0, 30, 3, rd, 0x03) }
+}
+fn rv_sd(b: VecI64, rs2: i64, rs1: i64, off: i64) -> void {
+  if off >= -2048 && off <= 2047 { rv_s(b, off, rs2, rs1, 3, 0x23) }
+  else { rv_li(b, 30, off); rv_r(b, 0, 30, rs1, 0, 30, 0x33); rv_s(b, 0, rs2, 30, 3, 0x23) }
+}
+fn rv_lbu(b: VecI64, rd: i64, rs1: i64) -> void { rv_i(b, 0, rs1, 4, rd, 0x03) }
+fn rv_sb(b: VecI64, rs2: i64, rs1: i64) -> void { rv_s(b, 0, rs2, rs1, 0, 0x23) }
+fn rv_lw(b: VecI64, rd: i64, rs1: i64) -> void { rv_i(b, 0, rs1, 2, rd, 0x03) }
+fn rv_sw(b: VecI64, rs2: i64, rs1: i64) -> void { rv_s(b, 0, rs2, rs1, 2, 0x23) }
+fn rv_addi(b: VecI64, rd: i64, rs1: i64, imm: i64) -> void {
+  if imm == 0 && rd == rs1 { return }
+  if imm >= -2048 && imm <= 2047 { rv_i(b, imm, rs1, 0, rd, 0x13) }
+  else { rv_li(b, 30, imm); rv_r(b, 0, 30, rs1, 0, rd, 0x33) }
+}
+fn rv_jal(b: VecI64, rd: i64) -> i64 {
+  let off: i64 = vec_i64_len(b); rv_u32(b, rv_j_enc(0, rd)); return off
+}
+fn rv_bnez(b: VecI64, rs1: i64) -> i64 {
+  let off: i64 = vec_i64_len(b); rv_u32(b, rv_b_enc(0, 0, rs1, 1)); return off
+}
+fn rv_beqz(b: VecI64, rs1: i64) -> i64 {
+  let off: i64 = vec_i64_len(b); rv_u32(b, rv_b_enc(0, 0, rs1, 0)); return off
+}
+fn rv_patch_jal(b: VecI64, off: i64, target: i64, rd: i64) -> void {
+  rv_patch_u32(b, off, rv_j_enc(target - off, rd))
+}
+fn rv_patch_br(b: VecI64, off: i64, target: i64, rs1: i64, f3: i64) -> void {
+  rv_patch_u32(b, off, rv_b_enc(target - off, 0, rs1, f3))
+}
+
+struct RvCtx {
+  text: VecI64,
+  rodata: VecI64,
+  ro_str_off: VecI64,
+  ro_patch_off: VecI64,
+  ro_patch_sid: VecI64,
+  fn_off: VecI64,
+  blk_off: VecI64,
+  call_patch_off: VecI64,
+  call_patch_fi: VecI64,
+  jmp_patch_off: VecI64,
+  jmp_patch_bid: VecI64,
+  cb_patch_off: VecI64,
+  cb_patch_bid: VecI64,
+  rt_off: VecI64,
+  rt_patch_off: VecI64,
+  rt_patch_id: VecI64,
+}
+
+fn rv_call_rt(ctx: RvCtx, rid: i64) -> void {
+  let off: i64 = rv_jal(ctx.text, 1)
+  vec_i64_push(ctx.rt_patch_off, off)
+  vec_i64_push(ctx.rt_patch_id, rid)
+}
+
+fn rv_emit_runtime(ctx: RvCtx) -> void {
+  let b: VecI64 = ctx.text
+  # [0] write_bytes(a0=ptr, a1=len)
+  vec_i64_set(ctx.rt_off, 0, vec_i64_len(b))
+  rv_mv(b, 12, 11)   # a2 = len
+  rv_mv(b, 11, 10)   # a1 = ptr
+  rv_li(b, 10, 1)    # a0 = stdout
+  rv_li(b, 17, 64)   # a7 = SYS_write
+  rv_ecall(b)
+  rv_ret(b)
+
+  # [1] write_i64(a0=val)
+  vec_i64_set(ctx.rt_off, 1, vec_i64_len(b))
+  rv_addi(b, 2, 2, -48)
+  rv_sd(b, 1, 2, 40)
+  rv_addi(b, 12, 2, 32) # end ptr
+  rv_li(b, 13, 0)       # neg
+  rv_i(b, 63, 10, 5, 13, 0x13) # srli a3, a0, 63
+  let wi_pos: i64 = rv_beqz(b, 13)
+  rv_r(b, 0x20, 10, 0, 0, 10, 0x33) # sub a0, x0, a0
+  rv_patch_br(b, wi_pos, vec_i64_len(b), 13, 0)
+  rv_li(b, 14, 10) # divisor = 10
+  let wi_nz: i64 = rv_bnez(b, 10)
+  rv_addi(b, 12, 12, -1)
+  rv_li(b, 15, 48)
+  rv_sb(b, 15, 12)
+  let wi_ad: i64 = rv_jal(b, 0)
+  let wi_lp: i64 = vec_i64_len(b)
+  rv_patch_br(b, wi_nz, wi_lp, 10, 1)
+  rv_r(b, 1, 14, 10, 7, 15, 0x33) # remu a5, a0, a4
+  rv_r(b, 1, 14, 10, 5, 10, 0x33) # divu a0, a0, a4
+  rv_addi(b, 15, 15, 48)
+  rv_addi(b, 12, 12, -1)
+  rv_sb(b, 15, 12)
+  let wi_bk: i64 = rv_bnez(b, 10)
+  rv_patch_br(b, wi_bk, wi_lp, 10, 1)
+  rv_patch_jal(b, wi_ad, vec_i64_len(b), 0)
+  let wi_ns: i64 = rv_beqz(b, 13)
+  rv_addi(b, 12, 12, -1)
+  rv_li(b, 15, 45)
+  rv_sb(b, 15, 12)
+  rv_patch_br(b, wi_ns, vec_i64_len(b), 13, 0)
+  rv_mv(b, 11, 12)
+  rv_addi(b, 12, 2, 32)
+  rv_r(b, 0x20, 11, 12, 0, 12, 0x33)
+  rv_li(b, 10, 1)
+  rv_li(b, 17, 64)
+  rv_ecall(b)
+  rv_ld(b, 1, 2, 40)
+  rv_addi(b, 2, 2, 48)
+  rv_ret(b)
+
+  # [2] write_byte(a0=ch)
+  vec_i64_set(ctx.rt_off, 2, vec_i64_len(b))
+  rv_addi(b, 2, 2, -16)
+  rv_sb(b, 10, 2)
+  rv_li(b, 10, 1)
+  rv_mv(b, 11, 2)
+  rv_li(b, 12, 1)
+  rv_li(b, 17, 64)
+  rv_ecall(b)
+  rv_addi(b, 2, 2, 16)
+  rv_ret(b)
+
+  # [3] alloc(a0=bytes) via SYS_mmap=222
+  vec_i64_set(ctx.rt_off, 3, vec_i64_len(b))
+  rv_addi(b, 11, 10, 4096)
+  rv_li(b, 10, 0)
+  rv_li(b, 12, 3)
+  rv_li(b, 13, 0x22)
+  rv_li(b, 14, -1)
+  rv_li(b, 15, 0)
+  rv_li(b, 17, 222)
+  rv_ecall(b)
+  rv_ret(b)
+}
+
+fn rv_ld_val(ctx: RvCtx, m: IrModule, ra: RegAllocResult, vid: i64, rd: i64) -> void {
+  if vid < 0 { rv_li(ctx.text, rd, 0); return }
+  let lk: i64 = vec_i64_get(ra.v_loc_kind, vid)
+  let lv: i64 = vec_i64_get(ra.v_loc_val, vid)
+  if lk == loc_gpr() { rv_mv(ctx.text, rd, lv) }
+  else if lk == loc_spill() {
+    let di: i64 = vec_i64_get(m.v_def_inst, vid)
+    if di >= 0 && vec_i64_get(m.i_op, di) == iop_alloca() { rv_addi(ctx.text, rd, 8, 0 - lv) }
+    else { rv_ld(ctx.text, rd, 8, 0 - lv) }
+  } else { rv_li(ctx.text, rd, 0) }
+}
+fn rv_st_val(ctx: RvCtx, ra: RegAllocResult, vid: i64, rs: i64) -> void {
+  if vid < 0 { return }
+  let lk: i64 = vec_i64_get(ra.v_loc_kind, vid)
+  let lv: i64 = vec_i64_get(ra.v_loc_val, vid)
+  if lk == loc_gpr() { rv_mv(ctx.text, lv, rs) }
+  else if lk == loc_spill() { rv_sd(ctx.text, rs, 8, 0 - lv) }
+}
+
+fn rv_emit_phi_edge(ctx: RvCtx, m: IrModule, ra: RegAllocResult, pred: i64, succ: i64) -> void {
+  let dk: VecI64 = vec_i64_new()
+  let dv: VecI64 = vec_i64_new()
+  let sk: VecI64 = vec_i64_new()
+  let sv: VecI64 = vec_i64_new()
+  ra_resolve_phi_copies(m, ra, pred, succ, dk, dv, sk, sv)
+  let b: VecI64 = ctx.text
+  for i in 0..vec_i64_len(dk) {
+    let dki: i64 = vec_i64_get(dk, i)
+    let dvi: i64 = vec_i64_get(dv, i)
+    let ski: i64 = vec_i64_get(sk, i)
+    let svi: i64 = vec_i64_get(sv, i)
+    if ski == loc_imm() { rv_li(b, 10, svi) }
+    else if ski == loc_gpr() { rv_mv(b, 10, svi) }
+    else if ski == loc_spill() { rv_ld(b, 10, 8, 0 - svi) }
+    if dki == loc_gpr() { rv_mv(b, dvi, 10) }
+    else if dki == loc_spill() { rv_sd(b, 10, 8, 0 - dvi) }
+  }
+  vec_i64_free(dk); vec_i64_free(dv); vec_i64_free(sk); vec_i64_free(sv)
+}
+
+fn rv_emit_epilogue(ctx: RvCtx, ra: RegAllocResult, fi: i64) -> void {
+  let b: VecI64 = ctx.text
+  let rmask: i64 = vec_i64_get(ra.fn_secret_reg_mask, fi)
+  for r in 1..32 {
+    if (rmask & (1 << r)) != 0 { rv_li(b, r, 0) }
+  }
+  let sst: i64 = vec_i64_get(ra.fn_sec_spill_start, fi)
+  let scn: i64 = vec_i64_get(ra.fn_sec_spill_cnt, fi)
+  for si in 0..scn {
+    rv_sd(b, 0, 8, 0 - vec_i64_get(ra.sec_spill_offs, sst + si))
+  }
+  let fb: i64 = vec_i64_get(ra.fn_frame_bytes, fi)
+  let sv_st: i64 = vec_i64_get(ra.fn_saved_start, fi)
+  let sv_cn: i64 = vec_i64_get(ra.fn_saved_cnt, fi)
+  let tot: i64 = rv_align_up(16 + sv_cn * 8 + fb, 16)
+  for i in 0..sv_cn {
+    rv_ld(b, vec_i64_get(ra.saved_regs, sv_st + i), 2, tot - 24 - i * 8)
+  }
+  rv_ld(b, 1, 2, tot - 8)
+  rv_ld(b, 8, 2, tot - 16)
+  rv_addi(b, 2, 2, tot)
+  rv_ret(b)
+}
+
+fn rv_emit_fn(ctx: RvCtx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
+  let b: VecI64 = ctx.text
+  vec_i64_set(ctx.fn_off, fi, vec_i64_len(b))
+  let fb: i64 = vec_i64_get(ra.fn_frame_bytes, fi)
+  let sv_st: i64 = vec_i64_get(ra.fn_saved_start, fi)
+  let sv_cn: i64 = vec_i64_get(ra.fn_saved_cnt, fi)
+  let tot: i64 = rv_align_up(16 + sv_cn * 8 + fb, 16)
+  rv_addi(b, 2, 2, 0 - tot)
+  rv_sd(b, 1, 2, tot - 8)
+  rv_sd(b, 8, 2, tot - 16)
+  for i in 0..sv_cn {
+    rv_sd(b, vec_i64_get(ra.saved_regs, sv_st + i), 2, tot - 24 - i * 8)
+  }
+  rv_addi(b, 8, 2, tot - 16 - sv_cn * 8)
+  let pcnt: i64 = vec_i64_get(m.fn_param_cnt, fi)
+  let mut preg_cnt: i64 = 0
+  if pcnt > 0 && pcnt <= 8 { preg_cnt = pcnt }
+  else if pcnt > 8 { preg_cnt = 8 }
+  if preg_cnt > 0 {
+    let sp_sz: i64 = rv_align_up(preg_cnt * 8, 16)
+    rv_addi(b, 2, 2, 0 - sp_sz)
+    for pi in 0..preg_cnt { rv_sd(b, 10 + pi, 2, pi * 8) }
+    let entry_bid: i64 = vec_i64_get(m.fn_entry_blk, fi)
+    if entry_bid >= 0 {
+      let e_ist: i64 = vec_i64_get(m.b_inst_start, entry_bid)
+      let e_icn: i64 = vec_i64_get(m.b_inst_cnt, entry_bid)
+      for k in 0..e_icn {
+        let iid: i64 = vec_i64_get(m.b_insts, e_ist + k)
+        if vec_i64_get(m.i_op, iid) == iop_param() {
+          let pdv: i64 = vec_i64_get(m.i_def, iid)
+          let pa: i64 = vec_i64_get(m.i_a, iid)
+          if pa < 8 { rv_ld(b, 31, 2, pa * 8) }
+          else { rv_ld(b, 31, 8, 16 + sv_cn * 8 + (pa - 8) * 8) }
+          rv_st_val(ctx, ra, pdv, 31)
+        }
+      }
+    }
+    rv_addi(b, 2, 2, sp_sz)
+  }
+
+  let ord_st: i64 = vec_i64_get(ra.fn_ord_start, fi)
+  let ord_cn: i64 = vec_i64_get(ra.fn_ord_cnt, fi)
+  for oi in 0..ord_cn {
+    let bid: i64 = vec_i64_get(ra.blk_order, ord_st + oi)
+    vec_i64_set(ctx.blk_off, bid, vec_i64_len(b))
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      if op == iop_noop() || op == iop_phi() || op == iop_alloca() { continue }
+      let ty: i64 = vec_i64_get(m.i_ty, iid)
+      let dv: i64 = vec_i64_get(m.i_def, iid)
+      let a: i64 = vec_i64_get(m.i_a, iid)
+      let cb: i64 = vec_i64_get(m.i_b, iid)
+      let cc: i64 = vec_i64_get(m.i_c, iid)
+
+      if op == iop_iconst() { rv_li(b, 10, a); rv_st_val(ctx, ra, dv, 10); continue }
+      if op == iop_const_rodata() {
+        vec_i64_push(ctx.ro_patch_off, vec_i64_len(b))
+        vec_i64_push(ctx.ro_patch_sid, a)
+        rv_u(b, 0, 10, 0x37); rv_i(b, 0, 10, 0, 10, 0x13)
+        rv_st_val(ctx, ra, dv, 10); continue
+      }
+      if op == iop_copy() { rv_ld_val(ctx, m, ra, a, 10); rv_st_val(ctx, ra, dv, 10); continue }
+      if op == iop_param() {
+        continue
+      }
+      if op == iop_add() || op == iop_sub() || op == iop_mul() || op == iop_mulh_s() || op == iop_mulh_u() || op == iop_sdiv() || op == iop_udiv() || op == iop_srem() || op == iop_urem() || op == iop_and() || op == iop_or() || op == iop_xor() || op == iop_shl() || op == iop_lshr() || op == iop_ashr() {
+        rv_ld_val(ctx, m, ra, a, 10)
+        rv_ld_val(ctx, m, ra, cb, 11)
+        if op == iop_add() { rv_r(b, 0, 11, 10, 0, 10, 0x33) }
+        else if op == iop_sub() { rv_r(b, 0x20, 11, 10, 0, 10, 0x33) }
+        else if op == iop_mul() { rv_r(b, 1, 11, 10, 0, 10, 0x33) }
+        else if op == iop_mulh_s() { rv_r(b, 1, 11, 10, 1, 10, 0x33) }
+        else if op == iop_mulh_u() { rv_r(b, 1, 11, 10, 3, 10, 0x33) }
+        else if op == iop_sdiv() { rv_r(b, 1, 11, 10, 4, 10, 0x33) }
+        else if op == iop_udiv() { rv_r(b, 1, 11, 10, 5, 10, 0x33) }
+        else if op == iop_srem() { rv_r(b, 1, 11, 10, 6, 10, 0x33) }
+        else if op == iop_urem() { rv_r(b, 1, 11, 10, 7, 10, 0x33) }
+        else if op == iop_and() { rv_r(b, 0, 11, 10, 7, 10, 0x33) }
+        else if op == iop_or() { rv_r(b, 0, 11, 10, 6, 10, 0x33) }
+        else if op == iop_xor() { rv_r(b, 0, 11, 10, 4, 10, 0x33) }
+        else if op == iop_shl() { rv_r(b, 0, 11, 10, 1, 10, 0x33) }
+        else if op == iop_lshr() { rv_r(b, 0, 11, 10, 5, 10, 0x33) }
+        else { rv_r(b, 0x20, 11, 10, 5, 10, 0x33) }
+        rv_st_val(ctx, ra, dv, 10)
+        continue
+      }
+      if op == iop_neg() { rv_ld_val(ctx, m, ra, a, 10); rv_r(b, 0x20, 10, 0, 0, 10, 0x33); rv_st_val(ctx, ra, dv, 10); continue }
+      if op == iop_not() { rv_ld_val(ctx, m, ra, a, 10); rv_i(b, -1, 10, 4, 10, 0x13); rv_st_val(ctx, ra, dv, 10); continue }
+      if op == iop_icmp() {
+        rv_ld_val(ctx, m, ra, a, 10)
+        rv_ld_val(ctx, m, ra, cb, 11)
+        if cc == ic_eq() { rv_r(b, 0x20, 11, 10, 0, 10, 0x33); rv_i(b, 1, 10, 3, 10, 0x13) }
+        else if cc == ic_ne() { rv_r(b, 0x20, 11, 10, 0, 10, 0x33); rv_r(b, 0, 10, 0, 3, 10, 0x33) }
+        else if cc == ic_slt() { rv_r(b, 0, 11, 10, 2, 10, 0x33) }
+        else if cc == ic_sle() { rv_r(b, 0, 10, 11, 2, 10, 0x33); rv_i(b, 1, 10, 4, 10, 0x13) }
+        else if cc == ic_sgt() { rv_r(b, 0, 10, 11, 2, 10, 0x33) }
+        else if cc == ic_sge() { rv_r(b, 0, 11, 10, 2, 10, 0x33); rv_i(b, 1, 10, 4, 10, 0x13) }
+        else if cc == ic_ult() { rv_r(b, 0, 11, 10, 3, 10, 0x33) }
+        else if cc == ic_ule() { rv_r(b, 0, 10, 11, 3, 10, 0x33); rv_i(b, 1, 10, 4, 10, 0x13) }
+        else if cc == ic_ugt() { rv_r(b, 0, 10, 11, 3, 10, 0x33) }
+        else { rv_r(b, 0, 11, 10, 3, 10, 0x33); rv_i(b, 1, 10, 4, 10, 0x13) }
+        rv_st_val(ctx, ra, dv, 10)
+        continue
+      }
+      if op == iop_gep() {
+        rv_ld_val(ctx, m, ra, a, 10)
+        rv_ld_val(ctx, m, ra, cb, 11)
+        if cc != 1 { rv_li(b, 12, cc); rv_r(b, 1, 12, 11, 0, 11, 0x33) }
+        rv_r(b, 0, 11, 10, 0, 10, 0x33)
+        rv_st_val(ctx, ra, dv, 10)
+        continue
+      }
+      if op == iop_load() {
+        rv_ld_val(ctx, m, ra, a, 11)
+        if ty == irt_u8() || ty == irt_i8() || ty == irt_i1() { rv_lbu(b, 10, 11) }
+        else if ty == irt_i32() || ty == irt_u32() { rv_lw(b, 10, 11) }
+        else { rv_ld(b, 10, 11, 0) }
+        rv_st_val(ctx, ra, dv, 10)
+        continue
+      }
+      if op == iop_store() {
+        rv_ld_val(ctx, m, ra, a, 11)
+        rv_ld_val(ctx, m, ra, cb, 10)
+        if ty == irt_u8() || ty == irt_i8() || ty == irt_i1() { rv_sb(b, 10, 11) }
+        else if ty == irt_i32() || ty == irt_u32() { rv_sw(b, 10, 11) }
+        else { rv_sd(b, 10, 11, 0) }
+        continue
+      }
+      if op == iop_br() {
+        rv_emit_phi_edge(ctx, m, ra, bid, a)
+        let jo: i64 = rv_jal(b, 0)
+        vec_i64_push(ctx.jmp_patch_off, jo)
+        vec_i64_push(ctx.jmp_patch_bid, a)
+        continue
+      }
+      if op == iop_cond_br() {
+        rv_ld_val(ctx, m, ra, a, 10)
+        let jt: i64 = rv_bnez(b, 10)
+        let jf: i64 = rv_jal(b, 0)
+        vec_i64_push(ctx.cb_patch_off, jt)
+        vec_i64_push(ctx.cb_patch_bid, cb)
+        vec_i64_push(ctx.jmp_patch_off, jf)
+        vec_i64_push(ctx.jmp_patch_bid, cc)
+        continue
+      }
+      if op == iop_call() || op == iop_tail_call() {
+        let mut reg_cnt: i64 = cc
+        if reg_cnt > 8 { reg_cnt = 8 }
+        for ai in 0..reg_cnt {
+          rv_ld_val(ctx, m, ra, vec_i64_get(m.arg_pool, cb + ai), 10 + ai)
+        }
+        let co: i64 = rv_jal(b, 1)
+        vec_i64_push(ctx.call_patch_off, co)
+        vec_i64_push(ctx.call_patch_fi, a)
+        if dv >= 0 { rv_st_val(ctx, ra, dv, 10) }
+        if op == iop_tail_call() { rv_emit_epilogue(ctx, ra, fi) }
+        continue
+      }
+      if op == iop_ret() {
+        if a >= 0 { rv_ld_val(ctx, m, ra, a, 10) }
+        rv_emit_epilogue(ctx, ra, fi)
+        continue
+      }
+      if op == iop_trap() { rv_ebreak(b); continue }
+      if op == iop_rt_print_i64() { rv_ld_val(ctx, m, ra, a, 10); rv_call_rt(ctx, 1); continue }
+      if op == iop_rt_print_byte() { rv_ld_val(ctx, m, ra, a, 10); rv_call_rt(ctx, 2); continue }
+      if op == iop_rt_print_cstr() {
+        rv_ld_val(ctx, m, ra, a, 10)
+        if cb >= 0 { rv_li(b, 11, cb); rv_call_rt(ctx, 0) }
+        continue
+      }
+      if op == iop_rt_alloc() { rv_ld_val(ctx, m, ra, a, 10); rv_call_rt(ctx, 3); rv_st_val(ctx, ra, dv, 10); continue }
+      if op == iop_memzero_secure() {
+        rv_ld_val(ctx, m, ra, a, 10)
+        rv_ld_val(ctx, m, ra, cb, 11)
+        let mz_lp: i64 = vec_i64_len(b)
+        let mz_e: i64 = rv_beqz(b, 11)
+        rv_sb(b, 0, 10)
+        rv_addi(b, 10, 10, 1)
+        rv_addi(b, 11, 11, -1)
+        let mz_b: i64 = rv_jal(b, 0)
+        rv_patch_jal(b, mz_b, mz_lp, 0)
+        rv_patch_br(b, mz_e, vec_i64_len(b), 11, 0)
+        continue
+      }
+      if op == iop_syscall() {
+        let acn: i64 = cb
+        if acn >= 1 { rv_ld_val(ctx, m, ra, vec_i64_get(m.arg_pool, a), 17) }
+        for ai in 1..acn {
+          if ai <= 6 { rv_ld_val(ctx, m, ra, vec_i64_get(m.arg_pool, a + ai), 9 + ai) }
+        }
+        rv_ecall(b)
+        if dv >= 0 { rv_st_val(ctx, ra, dv, 10) }
+        continue
+      }
+    }
+  }
+}
+
+pub fn emit_riscv64_elf(m: IrModule, ra: RegAllocResult, out_path: str) -> bool uses fs.write {
+  let nf: i64 = vec_str_len(m.fn_name)
+  let nb: i64 = vec_i64_len(m.b_fn)
+  let ctx: RvCtx = RvCtx {
+    text: vec_i64_new(),
+    rodata: vec_i64_new(),
+    ro_str_off: vec_i64_new(),
+    ro_patch_off: vec_i64_new(),
+    ro_patch_sid: vec_i64_new(),
+    fn_off: vec_i64_new(),
+    blk_off: vec_i64_new(),
+    call_patch_off: vec_i64_new(),
+    call_patch_fi: vec_i64_new(),
+    jmp_patch_off: vec_i64_new(),
+    jmp_patch_bid: vec_i64_new(),
+    cb_patch_off: vec_i64_new(),
+    cb_patch_bid: vec_i64_new(),
+    rt_off: vec_i64_new(),
+    rt_patch_off: vec_i64_new(),
+    rt_patch_id: vec_i64_new(),
+  }
+  for i in 0..nf { vec_i64_push(ctx.fn_off, 0) }
+  for i in 0..nb { vec_i64_push(ctx.blk_off, 0) }
+  for i in 0..8 { vec_i64_push(ctx.rt_off, 0) }
+
+  for si in 0..vec_str_len(m.rodata) {
+    vec_i64_push(ctx.ro_str_off, vec_i64_len(ctx.rodata))
+    let s: str = vec_str_get(m.rodata, si)
+    for ci in 0..str_len(s) { rv_u8(ctx.rodata, str_char_at(s, ci)) }
+    rv_u8(ctx.rodata, 0)
+  }
+  if vec_i64_len(ctx.rodata) == 0 { rv_u8(ctx.rodata, 0) }
+
+  let b: VecI64 = ctx.text
+  rv_li(b, 8, 0) # fp = 0
+  let mut main_fi: i64 = -1
+  if map_str_i64_has(m.fn_idx_map, "main") { main_fi = map_str_i64_get(m.fn_idx_map, "main") }
+  if main_fi >= 0 {
+    let mc: i64 = rv_jal(b, 1)
+    vec_i64_push(ctx.call_patch_off, mc)
+    vec_i64_push(ctx.call_patch_fi, main_fi)
+  }
+  if main_fi >= 0 && vec_i64_get(m.fn_ret_ty, main_fi) == irt_void() { rv_li(b, 10, 0) }
+  rv_li(b, 17, 94) # SYS_exit_group
+  rv_ecall(b)
+
+  rv_emit_runtime(ctx)
+  for fi in 0..nf { rv_emit_fn(ctx, m, ra, fi) }
+
+  let base_vaddr: i64 = 0x10000
+  let text_file_off: i64 = 0x1000
+  let text_vaddr: i64 = base_vaddr + text_file_off
+  let text_len: i64 = vec_i64_len(ctx.text)
+  let ro_file_off_raw: i64 = rv_align_up(text_file_off + text_len, 0x1000)
+  let mut ro_file_off: i64 = 0x2000
+  if ro_file_off_raw >= 0 && ro_file_off_raw < 1073741824 { ro_file_off = ro_file_off_raw }
+  let mut ro_vaddr: i64 = base_vaddr
+  ro_vaddr = base_vaddr + ro_file_off
+  let ro_len: i64 = vec_i64_len(ctx.rodata)
+
+  for i in 0..vec_i64_len(ctx.call_patch_off) {
+    let tfi: i64 = vec_i64_get(ctx.call_patch_fi, i)
+    if tfi >= 0 && tfi < nf { rv_patch_jal(b, vec_i64_get(ctx.call_patch_off, i), vec_i64_get(ctx.fn_off, tfi), 1) }
+  }
+  for i in 0..vec_i64_len(ctx.jmp_patch_off) {
+    rv_patch_jal(b, vec_i64_get(ctx.jmp_patch_off, i), vec_i64_get(ctx.blk_off, vec_i64_get(ctx.jmp_patch_bid, i)), 0)
+  }
+  for i in 0..vec_i64_len(ctx.cb_patch_off) {
+    rv_patch_br(b, vec_i64_get(ctx.cb_patch_off, i), vec_i64_get(ctx.blk_off, vec_i64_get(ctx.cb_patch_bid, i)), 10, 1)
+  }
+  for i in 0..vec_i64_len(ctx.rt_patch_off) {
+    rv_patch_jal(b, vec_i64_get(ctx.rt_patch_off, i), vec_i64_get(ctx.rt_off, vec_i64_get(ctx.rt_patch_id, i)), 1)
+  }
+  for i in 0..vec_i64_len(ctx.ro_patch_off) {
+    let po: i64 = vec_i64_get(ctx.ro_patch_off, i)
+    let addr: i64 = ro_vaddr + vec_i64_get(ctx.ro_str_off, vec_i64_get(ctx.ro_patch_sid, i))
+    let hi: i64 = (addr + 0x800) >> 12
+    let lo: i64 = addr - (hi << 12)
+    rv_patch_u32(b, po, ((hi & 0xFFFFF) << 12) | (10 << 7) | 0x37)
+    rv_patch_u32(b, po + 4, ((lo & 0xFFF) << 20) | (10 << 15) | (10 << 7) | 0x13)
+  }
+
+  let elf: VecI64 = vec_i64_new()
+  rv_u8(elf, 0x7F); rv_u8(elf, 0x45); rv_u8(elf, 0x4C); rv_u8(elf, 0x46)
+  rv_u8(elf, 2); rv_u8(elf, 1); rv_u8(elf, 1); rv_u8(elf, 0)
+  for z in 0..8 { rv_u8(elf, 0) }
+  rv_u16(elf, 2)          # ET_EXEC
+  rv_u16(elf, 243)        # EM_RISCV
+  rv_u32(elf, 1)
+  rv_u64(elf, text_vaddr)
+  rv_u64(elf, 64)
+  rv_u64(elf, 0)
+  rv_u32(elf, 4)          # EF_RISCV_FLOAT_ABI_DOUBLE
+  rv_u16(elf, 64)
+  rv_u16(elf, 56)
+  rv_u16(elf, 3)
+  rv_u16(elf, 64)
+  rv_u16(elf, 0)
+  rv_u16(elf, 0)
+
+  # PT_LOAD R|X
+  rv_u32(elf, 1); rv_u32(elf, 5); rv_u64(elf, 0); rv_u64(elf, base_vaddr); rv_u64(elf, base_vaddr)
+  rv_u64(elf, text_file_off + text_len); rv_u64(elf, text_file_off + text_len); rv_u64(elf, 0x1000)
+  # PT_LOAD R (.rodata)
+  rv_u32(elf, 1); rv_u32(elf, 4); rv_u64(elf, ro_file_off); rv_u64(elf, ro_vaddr); rv_u64(elf, ro_vaddr)
+  rv_u64(elf, ro_len); rv_u64(elf, ro_len); rv_u64(elf, 0x1000)
+  # PT_GNU_STACK R|W
+  rv_u32(elf, 0x6474e551); rv_u32(elf, 6); rv_u64(elf, 0); rv_u64(elf, 0); rv_u64(elf, 0)
+  rv_u64(elf, 0); rv_u64(elf, 0); rv_u64(elf, 16)
+
+  rv_pad_to(elf, text_file_off, 0)
+  for i in 0..text_len { vec_i64_push(elf, vec_i64_get(ctx.text, i)) }
+  rv_pad_to(elf, ro_file_off, 0)
+  for i in 0..ro_len { vec_i64_push(elf, vec_i64_get(ctx.rodata, i)) }
+
+  let ok_w: bool = fs_write_u8_vec(out_path, elf)
+  let ok_x: bool = fs_chmod_exec(out_path)
+  vec_i64_free(elf)
+  vec_i64_free(ctx.text); vec_i64_free(ctx.rodata)
+  vec_i64_free(ctx.ro_str_off); vec_i64_free(ctx.ro_patch_off); vec_i64_free(ctx.ro_patch_sid)
+  vec_i64_free(ctx.fn_off); vec_i64_free(ctx.blk_off)
+  vec_i64_free(ctx.call_patch_off); vec_i64_free(ctx.call_patch_fi)
+  vec_i64_free(ctx.jmp_patch_off); vec_i64_free(ctx.jmp_patch_bid)
+  vec_i64_free(ctx.cb_patch_off); vec_i64_free(ctx.cb_patch_bid)
+  vec_i64_free(ctx.rt_off); vec_i64_free(ctx.rt_patch_off); vec_i64_free(ctx.rt_patch_id)
+  return ok_w && ok_x
+}

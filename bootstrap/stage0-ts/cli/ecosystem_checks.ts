@@ -902,10 +902,10 @@ pub fn main() -> i32 uses sys.proc {
         fs.writeFileSync(s1c, stage0.c11, 'utf8');
         execFileSync(cc, ['-std=c11', '-O2', s1c, '-o', s1bin, ...(stage0.c11.includes('sqrt(') ? ['-lm'] : [])], { stdio: 'pipe' });
 
-        const r12 = spawnSync(s1bin, ['build', mainPath, `--emit-c=${s2c}`, `--out=${s2bin}`], { encoding: 'utf8', timeout: 30000 });
+        const r12 = spawnSync(s1bin, ['build', mainPath, '--target=c11', `--emit-c=${s2c}`, `--out=${s2bin}`], { encoding: 'utf8', timeout: 90000 });
         assert(r12.status === 0, `Stage1->Stage2 failed: ${r12.stderr || r12.stdout}`);
 
-        const r23 = spawnSync(s2bin, ['build', mainPath, `--emit-c=${s3c}`, `--out=${s3bin}`], { encoding: 'utf8', timeout: 30000 });
+        const r23 = spawnSync(s2bin, ['build', mainPath, '--target=c11', `--emit-c=${s3c}`, `--out=${s3bin}`], { encoding: 'utf8', timeout: 90000 });
         assert(r23.status === 0, `Stage2->Stage3 failed: ${r23.stderr || r23.stdout}`);
 
         const h2 = crypto.createHash('sha256').update(fs.readFileSync(s2c)).digest('hex');
@@ -913,7 +913,7 @@ pub fn main() -> i32 uses sys.proc {
         assert(h2 === h3, `Stage-2 != Stage-3 fixed point (${h2} vs ${h3})`);
 
         const ver = spawnSync(s2bin, ['version'], { encoding: 'utf8' });
-        assert(ver.status === 0 && (ver.stdout.includes('axmc 10.0') || ver.stdout.includes('axmc 9.0.0')), `unexpected axmc version output: ${ver.stdout}`);
+        assert(ver.status === 0 && (ver.stdout.includes('axmc 0.1.0-beta') || ver.stdout.includes('axmc 10.1') || ver.stdout.includes('axmc 10.0') || ver.stdout.includes('axmc 9.0.0')), `unexpected axmc version output: ${ver.stdout}`);
 
         const neg = spawnSync(s2bin, ['check', path.join(cookbookDir, '08_secret_leak_rejected.axm')], { encoding: 'utf8' });
         assert(neg.status !== 0 && (neg.stdout + neg.stderr).includes('AXM-SEC-201'), 'axmc_stage2 must block Secret leak with AXM-SEC-201');

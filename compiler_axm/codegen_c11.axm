@@ -163,10 +163,10 @@ fn next_id(ctx: CodegenCtx) -> i64 {
 fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "str_eq") || str_eq(cname, "str_starts_with") || str_eq(cname, "str_ends_with") || str_eq(cname, "ct_eq") { return "axm_bool" }
   if str_eq(cname, "str_slice_eq") || str_eq(cname, "bitset_get") || str_eq(cname, "chan_i64_try_send") || str_eq(cname, "is_cancelled") { return "axm_bool" }
-  if str_eq(cname, "fs.exists") || str_eq(cname, "fs.write_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_write_file") || str_eq(cname, "fs_write_u8_vec") { return "axm_bool" }
+  if str_eq(cname, "fs.exists") || str_eq(cname, "fs.write_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_write_file") || str_eq(cname, "fs_write_u8_vec") || str_eq(cname, "fs_chmod_exec") { return "axm_bool" }
   if str_eq(cname, "map_str_i64_has") || str_eq(cname, "map_i64_has") || str_eq(cname, "json_has_key") { return "axm_bool" }
   if str_eq(cname, "result_is_ok_i64") || str_eq(cname, "result_is_ok_f64") || str_eq(cname, "result_is_ok_str") || str_eq(cname, "sys_remove_file") || str_eq(cname, "verify.explore") || str_eq(cname, "verify_explore") { return "axm_bool" }
-  if str_eq(cname, "tape_gen_i64") || str_eq(cname, "tape.gen_i64") || str_eq(cname, "tape_next_i64") || str_eq(cname, "race") { return "int64_t" }
+  if str_eq(cname, "tape_gen_i64") || str_eq(cname, "tape.gen_i64") || str_eq(cname, "tape_next_i64") || str_eq(cname, "race") || str_eq(cname, "i64_mulh") || str_eq(cname, "u64_mulh") || str_eq(cname, "u64_shr") || str_eq(cname, "f64_str_to_bits") { return "int64_t" }
   if str_eq(cname, "tape_gen_u64") || str_eq(cname, "tape.gen_u64") { return "uint64_t" }
 
   if str_eq(cname, "strbuf_new") || str_eq(cname, "strbuf_with_capacity") { return "AxmStrBuf *" }
@@ -183,7 +183,7 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "strbuf_finish") || str_eq(cname, "vec_str_get") || str_eq(cname, "vec_str_pop") { return "const char *" }
   if str_eq(cname, "str_substr") || str_eq(cname, "str_concat") || str_eq(cname, "i64_to_str") || str_eq(cname, "char_to_str") { return "const char *" }
   if str_eq(cname, "fs.read_file") || str_eq(cname, "fs_read_file") || str_eq(cname, "json_get_str") || str_eq(cname, "json_get_val_as_str") || str_eq(cname, "json_get_path_as_str") { return "const char *" }
-  if str_eq(cname, "json_is_valid") || str_eq(cname, "json_has_path") { return "axm_bool" }
+  if str_eq(cname, "json_is_valid") || str_eq(cname, "json_has_path") || str_eq(cname, "json_slice_is_valid") || str_eq(cname, "json_slice_match_path") { return "axm_bool" }
   if str_eq(cname, "sys_argv") || str_eq(cname, "sys_getenv") || str_eq(cname, "sys_tmp_path") || str_eq(cname, "sys_path_dir") || str_eq(cname, "sys_path_join") { return "const char *" }
   if str_eq(cname, "sha256") || str_eq(cname, "blake3") || str_eq(cname, "sha3") || str_eq(cname, "encrypt") || str_eq(cname, "decrypt") || str_eq(cname, "seal") || str_eq(cname, "redact") || str_eq(cname, "hash") || str_eq(cname, "mask") { return "const char *" }
   if str_eq(cname, "result_unwrap_str") || str_eq(cname, "net.http_get") || str_eq(cname, "net_http_get") || str_eq(cname, "net.recv") || str_eq(cname, "net_recv") { return "const char *" }
@@ -197,7 +197,7 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "sqrt") || str_eq(cname, "floor") || str_eq(cname, "ceil") || str_eq(cname, "fma") || str_eq(cname, "vec_f64_get") || str_eq(cname, "vec_f64_pop") || str_eq(cname, "result_unwrap_f64") || str_eq(cname, "f64x4_hsum") { return "double" }
   if str_eq(cname, "fmaf") || str_eq(cname, "f32x8_hsum") { return "float" }
   if str_eq(cname, "i32x8_hsum") || str_eq(cname, "sys_exec") || str_eq(cname, "async_http_serve") || str_eq(cname, "async_http_serve_n") { return "int32_t" }
-  if str_eq(cname, "str_slice") || str_eq(cname, "str_slice_sub") { return "AxmStrSlice" }
+  if str_eq(cname, "str_slice") || str_eq(cname, "str_slice_sub") || str_eq(cname, "fs_mmap_read") || str_eq(cname, "read_file_slice") { return "AxmStrSlice" }
   if str_eq(cname, "result_ok_i64") || str_eq(cname, "result_err_i64") || str_eq(cname, "timeout") { return "AxmResultI64" }
   if str_eq(cname, "result_ok_f64") || str_eq(cname, "result_err_f64") { return "AxmResultF64" }
   if str_eq(cname, "result_ok_str") || str_eq(cname, "result_err_str") { return "AxmResultStr" }
@@ -208,8 +208,9 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "strbuf_push") || str_eq(cname, "strbuf_push_char") || str_eq(cname, "strbuf_push_i64") || str_eq(cname, "strbuf_clear") || str_eq(cname, "strbuf_free") { return "void" }
   if str_eq(cname, "vec_i64_push") || str_eq(cname, "vec_i64_set") || str_eq(cname, "vec_i64_free") || str_eq(cname, "vec_str_push") || str_eq(cname, "vec_str_set") || str_eq(cname, "vec_str_free") { return "void" }
   if str_eq(cname, "map_str_i64_set") || str_eq(cname, "map_str_i64_free") || str_eq(cname, "sys_eprintln") || str_eq(cname, "sys_eprint") || str_eq(cname, "sys_print_raw") || str_eq(cname, "io.print") || str_eq(cname, "println") || str_eq(cname, "print") { return "void" }
+  if str_eq(cname, "io_write_slice") || str_eq(cname, "io_write_byte") || str_eq(cname, "io_write_i64") || str_eq(cname, "io_flush") || str_eq(cname, "fs_mmap_close") { return "void" }
   if str_eq(cname, "assert_eq") || str_eq(cname, "assert_true") || str_eq(cname, "drop") || str_eq(cname, "fd_close") || str_eq(cname, "sleep_ms") { return "void" }
-  if str_eq(cname, "fd_open") || str_eq(cname, "str_slice_find_byte") || str_eq(cname, "str_slice_hash") || str_eq(cname, "sys_time_us") { return "int64_t" }
+  if str_eq(cname, "fd_open") || str_eq(cname, "str_slice_find_byte") || str_eq(cname, "str_slice_find_byte_from") || str_eq(cname, "str_slice_rfind_byte") || str_eq(cname, "str_slice_rfind_byte_before") || str_eq(cname, "str_slice_byte_at") || str_eq(cname, "str_slice_find_sub") || str_eq(cname, "str_slice_find_sub_from") || str_eq(cname, "str_slice_hash") || str_eq(cname, "json_slice_scan_record") || str_eq(cname, "json_slice_find_val_end") || str_eq(cname, "sys_time_us") { return "int64_t" }
   return ""
 }
 
@@ -1256,10 +1257,17 @@ fn emit_print(
   if k == ek_str() {
     let raw: str = vec_str_get(p.e_s1, arg_e)
     if vec_i64_get(p.e_a, arg_e) == 0 {
+      let rlen: i64 = str_len(raw)
       push_indent(out, depth)
-      strbuf_push(out, "puts(")
-      emit_c_escaped_str(out, raw)
-      strbuf_push(out, ");\n")
+      if rlen > 0 && str_char_at(raw, rlen - 1) == 10 {
+        strbuf_push(out, "fputs(")
+        emit_c_escaped_str(out, raw)
+        strbuf_push(out, ", stdout);\n")
+      } else {
+        strbuf_push(out, "puts(")
+        emit_c_escaped_str(out, raw)
+        strbuf_push(out, ");\n")
+      }
       return
     }
     let fmt_sb: StrBuf = strbuf_new()
@@ -1315,12 +1323,20 @@ fn emit_print(
       }
       i = i + 1
     }
-    strbuf_push_char(fmt_sb, 10)
+    if n == 0 || str_char_at(raw, n - 1) != 10 {
+      strbuf_push_char(fmt_sb, 10)
+    }
     if n_args == 0 {
       push_indent(out, depth)
-      strbuf_push(out, "puts(")
-      emit_c_escaped_str(out, raw)
-      strbuf_push(out, ");\n")
+      if n > 0 && str_char_at(raw, n - 1) == 10 {
+        strbuf_push(out, "fputs(")
+        emit_c_escaped_str(out, raw)
+        strbuf_push(out, ", stdout);\n")
+      } else {
+        strbuf_push(out, "puts(")
+        emit_c_escaped_str(out, raw)
+        strbuf_push(out, ");\n")
+      }
     } else {
       push_indent(out, depth)
       strbuf_push(out, "printf(")
@@ -2153,7 +2169,7 @@ fn emit_stmts(
       continue
     }
 
-    if k == sk_for() {
+    if k == sk_for() || k == sk_par_for() {
       let iv: str = vec_str_get(p.s_s1, sid)
       let fbs: i64 = vec_i64_get(p.s_d, sid)
       let fbc: i64 = vec_i64_get(p.s_e, sid)
@@ -2164,7 +2180,7 @@ fn emit_stmts(
       strbuf_free(pre)
 
       let mut do_par: i64 = 0
-      if in_par == 0 && (vec_i64_get(p.s_f, sid) != 0 || (par_top != 0 && !stmt_has_compute_for(p, fbs, fbc))) {
+      if k == sk_for() && in_par == 0 && (vec_i64_get(p.s_f, sid) != 0 || (par_top != 0 && !stmt_has_compute_for(p, fbs, fbc))) {
         if stmt_can_omp(p, fbs, fbc, 1) {
           do_par = 1
         }
@@ -2336,7 +2352,8 @@ fn emit_stmts(
 }
 
 fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
-  strbuf_push(hdr, "/* Generated by AXM-LANG v10.0 Self-Hosted Compiler (axmc) */\n")
+  strbuf_push(hdr, "/* Generated by AXM-LANG v10.1.0 Self-Hosted Compiler (axmc) */\n")
+  strbuf_push(hdr, "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE\n#endif\n")
   strbuf_push(hdr, "#if defined(__linux__) && !defined(_POSIX_C_SOURCE)\n#define _POSIX_C_SOURCE 200809L\n#endif\n")
   strbuf_push(hdr, "#include <stdint.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n")
   if str_index_of(body, "AxmTape", 0) >= 0 || str_index_of(body, "axm_assert_", 0) >= 0 || ctx.in_test != 0 {
@@ -2348,6 +2365,9 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   if str_index_of(body, "axm_sys_", 0) >= 0 {
     strbuf_push(hdr, "#if defined(__unix__) || defined(__APPLE__)\n#include <unistd.h>\n#include <sys/wait.h>\n#include <time.h>\n#else\n#include <time.h>\n#endif\n")
   }
+  if str_index_of(body, "axm_fs_mmap", 0) >= 0 || str_index_of(body, "axm_read_file_slice", 0) >= 0 || str_index_of(body, "axm_fs_chmod_exec", 0) >= 0 {
+    strbuf_push(hdr, "#if defined(__unix__) || defined(__APPLE__)\n#include <fcntl.h>\n#include <sys/stat.h>\n#include <sys/mman.h>\n#include <unistd.h>\n#elif defined(_WIN32)\n#include <windows.h>\n#endif\n")
+  }
   if str_index_of(body, "AxmTask", 0) >= 0 || str_index_of(body, "AxmScope", 0) >= 0 || str_index_of(body, "axm_sleep_ms", 0) >= 0 || str_index_of(body, "axm_is_cancelled", 0) >= 0 {
     strbuf_push(hdr, "#include <pthread.h>\n#include <stdatomic.h>\n#include <errno.h>\n#include <time.h>\n#include <unistd.h>\n")
   }
@@ -2358,7 +2378,7 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   if str_index_of(body, "AXM_IVDEP", 0) >= 0 {
     strbuf_push(hdr, "#if defined(__clang__)\n#define AXM_IVDEP _Pragma(\"clang loop vectorize(enable) interleave(enable)\")\n#elif defined(__GNUC__)\n#define AXM_IVDEP _Pragma(\"GCC ivdep\")\n#else\n#define AXM_IVDEP\n#endif\n")
   }
-  if str_index_of(body, "AXM_FORCE_INLINE", 0) >= 0 || str_index_of(body, "AxmBitSet", 0) >= 0 || str_index_of(body, "AxmStrSlice", 0) >= 0 {
+  if str_index_of(body, "AXM_FORCE_INLINE", 0) >= 0 || str_index_of(body, "AxmBitSet", 0) >= 0 || str_index_of(body, "AxmStrSlice", 0) >= 0 || str_index_of(body, "axm_fs_mmap", 0) >= 0 || str_index_of(body, "axm_io_write_", 0) >= 0 || str_index_of(body, "axm_json_slice_", 0) >= 0 {
     strbuf_push(hdr, "#if defined(__GNUC__) || defined(__clang__)\n#define AXM_FORCE_INLINE inline __attribute__((always_inline))\n#else\n#define AXM_FORCE_INLINE inline\n#endif\n")
   }
   if str_index_of(body, "AXM_UNUSED", 0) >= 0 {
@@ -2461,6 +2481,19 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   if str_index_of(body, "axm_fs_write_u8_vec", 0) >= 0 {
     strbuf_push(hdr, "static inline int axm_fs_write_u8_vec(const char *p, const AxmVecI64 *v) { if (!p || !v) return 0; FILE *f = fopen(p, \"wb\"); if (!f) return 0; uint8_t *buf = (uint8_t *)malloc(v->len ? v->len : 1); if (!buf) { fclose(f); return 0; } for (size_t i = 0; i < v->len; i++) buf[i] = (uint8_t)(v->data[i] & 0xFF); size_t w = v->len ? fwrite(buf, 1, v->len, f) : 0; free(buf); fclose(f); return w == v->len; }\n")
   }
+  if str_index_of(body, "axm_fs_chmod_exec", 0) >= 0 {
+    strbuf_push(hdr, "static inline int axm_fs_chmod_exec(const char *p) { if (!p) return 0;\n#if defined(__unix__) || defined(__APPLE__)\n    return chmod(p, 0755) == 0 ? 1 : 0;\n#else\n    (void)p; return 1;\n#endif\n}\n")
+  }
+  if str_index_of(body, "axm_u64_mulh", 0) >= 0 || str_index_of(body, "axm_i64_mulh", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_u64_mulh(int64_t ai, int64_t bi) { uint64_t a = (uint64_t)ai, b = (uint64_t)bi; uint64_t a0 = (uint32_t)a, a1 = a >> 32, b0 = (uint32_t)b, b1 = b >> 32; uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1; uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10; return (int64_t)(p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_i64_mulh(int64_t a, int64_t b) { uint64_t hi = (uint64_t)axm_u64_mulh(a, b); if (a < 0) hi -= (uint64_t)b; if (b < 0) hi -= (uint64_t)a; return (int64_t)hi; }\n")
+  }
+  if str_index_of(body, "axm_u64_shr", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_u64_shr(int64_t a, int64_t s) { uint64_t sh = (uint64_t)s & 63ULL; return (int64_t)((uint64_t)a >> sh); }\n")
+  }
+  if str_index_of(body, "axm_f64_str_to_bits", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_f64_str_to_bits(const char *s) { double v = s ? strtod(s, NULL) : 0.0; uint64_t u = 0; memcpy(&u, &v, 8); return (int64_t)u; }\n")
+  }
   if str_index_of(body, "AxmVecStr", 0) >= 0 {
     strbuf_push(hdr, "typedef struct AxmVecStr { const char **data; size_t len; size_t cap; } AxmVecStr;\n")
     strbuf_push(hdr, "static inline AxmVecStr *axm_vec_str_new(void) { return (AxmVecStr *)calloc(1, sizeof(AxmVecStr)); }\n")
@@ -2487,10 +2520,10 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "static inline void axm_strbuf_free(AxmStrBuf *sb) { if (sb) { free(sb->data); free(sb); } }\n")
   }
   if str_index_of(body, "axm_str_char_at", 0) >= 0 {
-    strbuf_push(hdr, "static inline int64_t axm_str_char_at(const char *s, int64_t idx) { if (!s || idx < 0) return -1; size_t l = strlen(s); return (size_t)idx < l ? (int64_t)(unsigned char)s[idx] : -1; }\n")
+    strbuf_push(hdr, "static inline int64_t axm_str_char_at(const char *s, int64_t idx) {\n    if (!s || idx < 0) return -1;\n    for (int64_t i = 0; i < idx; i++) { if (s[i] == '\\0') return -1; }\n    return s[idx] != '\\0' ? (int64_t)(unsigned char)s[idx] : -1;\n}\n")
   }
   if str_index_of(body, "axm_str_substr", 0) >= 0 {
-    strbuf_push(hdr, "static inline const char *axm_str_substr(const char *s, int64_t start, int64_t end) {\n    if (!s) return \"\";\n    size_t l = strlen(s);\n    size_t a = start < 0 ? 0 : ((size_t)start > l ? l : (size_t)start);\n    size_t b = end < 0 ? 0 : ((size_t)end > l ? l : (size_t)end);\n    if (b < a) b = a;\n    size_t n = b - a;\n    char *out = (char *)malloc(n + 1); if (!out) return \"\";\n    if (n > 0) memcpy(out, s + a, n);\n    out[n] = '\\0'; return out;\n}\n")
+    strbuf_push(hdr, "static inline const char *axm_str_substr(const char *s, int64_t start, int64_t end) {\n    if (!s || end <= start || end <= 0) return \"\";\n    size_t a = start < 0 ? 0 : (size_t)start;\n    size_t b = (size_t)end;\n    size_t l = 0;\n    while (l < b && s[l] != '\\0') l++;\n    if (a >= l) return \"\";\n    size_t n = l - a;\n    char *out = (char *)malloc(n + 1); if (!out) return \"\";\n    memcpy(out, s + a, n); out[n] = '\\0'; return out;\n}\n")
   }
   if str_index_of(body, "axm_str_concat", 0) >= 0 {
     strbuf_push(hdr, "static inline const char *axm_str_concat(const char *a, const char *b) {\n    const char *sa = a ? a : \"\"; const char *sb = b ? b : \"\";\n    size_t la = strlen(sa), lb = strlen(sb);\n    char *out = (char *)malloc(la + lb + 1); if (!out) return \"\";\n    memcpy(out, sa, la); memcpy(out + la, sb, lb); out[la + lb] = '\\0'; return out;\n}\n")
@@ -2518,6 +2551,17 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "static inline int64_t axm_map_str_i64_len(const AxmMapStrI64 *m) { return m ? (int64_t)m->len : 0; }\n")
     strbuf_push(hdr, "static inline void axm_map_str_i64_free(AxmMapStrI64 *m) { if (m) { free(m->entries); free(m); } }\n")
   }
+  if str_index_of(body, "AxmMapI64", 0) >= 0 || str_index_of(body, "axm_map_i64_", 0) >= 0 {
+    strbuf_push(hdr, "typedef struct AxmMapI64Entry { int64_t key; int64_t val; uint8_t used; } AxmMapI64Entry;\ntypedef struct AxmMapI64 { AxmMapI64Entry *entries; size_t cap; size_t len; } AxmMapI64;\n")
+    strbuf_push(hdr, "static inline uint64_t axm_hash_i64(int64_t k) { uint64_t x = (uint64_t)k; x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL; x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL; return x ^ (x >> 31); }\n")
+    strbuf_push(hdr, "static inline AxmMapI64 *axm_map_i64_new(void) { AxmMapI64 *m = (AxmMapI64 *)calloc(1, sizeof(AxmMapI64)); if (!m) return NULL; m->cap = 16; m->entries = (AxmMapI64Entry *)calloc(m->cap, sizeof(AxmMapI64Entry)); return m; }\n")
+    strbuf_push(hdr, "static inline void axm_map_i64_grow(AxmMapI64 *m) { size_t ncap = m->cap * 2; AxmMapI64Entry *ne = (AxmMapI64Entry *)calloc(ncap, sizeof(AxmMapI64Entry)); if (!ne) return; for (size_t i = 0; i < m->cap; i++) { if (m->entries[i].used) { size_t idx = (size_t)(axm_hash_i64(m->entries[i].key) & (ncap - 1)); while (ne[idx].used) idx = (idx + 1) & (ncap - 1); ne[idx] = m->entries[i]; } } free(m->entries); m->entries = ne; m->cap = ncap; }\n")
+    strbuf_push(hdr, "static inline void axm_map_i64_set(AxmMapI64 *m, int64_t key, int64_t val) { if (!m) return; if ((m->len + 1) * 10 >= m->cap * 7) axm_map_i64_grow(m); size_t idx = (size_t)(axm_hash_i64(key) & (m->cap - 1)); while (m->entries[idx].used) { if (m->entries[idx].key == key) { m->entries[idx].val = val; return; } idx = (idx + 1) & (m->cap - 1); } m->entries[idx].key = key; m->entries[idx].val = val; m->entries[idx].used = 1; m->len++; }\n")
+    strbuf_push(hdr, "static inline int64_t axm_map_i64_get(const AxmMapI64 *m, int64_t key) { if (!m) return 0; size_t idx = (size_t)(axm_hash_i64(key) & (m->cap - 1)); while (m->entries[idx].used) { if (m->entries[idx].key == key) return m->entries[idx].val; idx = (idx + 1) & (m->cap - 1); } return 0; }\n")
+    strbuf_push(hdr, "static inline int axm_map_i64_has(const AxmMapI64 *m, int64_t key) { if (!m) return 0; size_t idx = (size_t)(axm_hash_i64(key) & (m->cap - 1)); while (m->entries[idx].used) { if (m->entries[idx].key == key) return 1; idx = (idx + 1) & (m->cap - 1); } return 0; }\n")
+    strbuf_push(hdr, "static inline int64_t axm_map_i64_len(const AxmMapI64 *m) { return m ? (int64_t)m->len : 0; }\n")
+    strbuf_push(hdr, "static inline void axm_map_i64_free(AxmMapI64 *m) { if (m) { free(m->entries); free(m); } }\n")
+  }
   if str_index_of(body, "AxmBitSet", 0) >= 0 {
     strbuf_push(hdr, "typedef struct AxmBitSet { uint64_t *words; size_t nbits; size_t nwords; } AxmBitSet;\n")
     strbuf_push(hdr, "static inline AxmBitSet *axm_bitset_new(int64_t n) { size_t nb = n > 0 ? (size_t)n : 64; size_t nw = (nb + 63) / 64; AxmBitSet *b = (AxmBitSet *)malloc(sizeof(AxmBitSet)); if (!b) return NULL; b->nbits = nb; b->nwords = nw; b->words = (uint64_t *)calloc(nw, sizeof(uint64_t)); return b; }\n")
@@ -2527,22 +2571,41 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "static inline int64_t axm_bitset_popcount_range(const AxmBitSet *b, int64_t start, int64_t end) { if (!b) return 0; size_t lo = start < 0 ? 0 : (size_t)start, hi = end < 0 ? 0 : ((size_t)end > b->nbits ? b->nbits : (size_t)end); if (hi <= lo) return 0; int64_t cnt = 0; size_t w0 = lo >> 6, w1 = (hi - 1) >> 6;\n    for (size_t w = w0; w <= w1; w++) { uint64_t x = b->words[w]; if (w == w0 && (lo & 63)) x &= (~0ULL << (lo & 63)); if (w == w1 && (hi & 63)) x &= ((1ULL << (hi & 63)) - 1ULL); cnt += (int64_t)__builtin_popcountll(x); } return cnt; }\n")
     strbuf_push(hdr, "static inline void axm_bitset_free(AxmBitSet *b) { if (b) { free(b->words); free(b); } }\n")
   }
-  if str_index_of(body, "AxmStrSlice", 0) >= 0 {
+  if str_index_of(body, "AxmStrSlice", 0) >= 0 || str_index_of(body, "axm_fs_mmap", 0) >= 0 || str_index_of(body, "axm_io_write_slice", 0) >= 0 || str_index_of(body, "axm_json_slice_", 0) >= 0 || str_index_of(body, "axm_read_file_slice", 0) >= 0 {
     strbuf_push(hdr, "typedef struct AxmStrSlice { const char *ptr; size_t len; } AxmStrSlice;\n")
     strbuf_push(hdr, "static AXM_FORCE_INLINE AxmStrSlice axm_str_slice(const char *s) { AxmStrSlice sl = { s ? s : \"\", s ? strlen(s) : 0 }; return sl; }\n")
     strbuf_push(hdr, "static AXM_FORCE_INLINE AxmStrSlice axm_str_slice_sub(AxmStrSlice s, size_t start, size_t end) { if (start > s.len) start = s.len; if (end > s.len) end = s.len; if (end < start) end = start; AxmStrSlice out = { s.ptr + start, end - start }; return out; }\n")
     strbuf_push(hdr, "static AXM_FORCE_INLINE AxmStrSlice axm_str_slice_sub_unchecked_len(AxmStrSlice s, size_t start, size_t len) { AxmStrSlice out = { s.ptr + start, len }; return out; }\n")
     strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_len(AxmStrSlice s) { return (int64_t)s.len; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_byte_at(AxmStrSlice s, int64_t idx) { return (idx >= 0 && (size_t)idx < s.len) ? (int64_t)(unsigned char)s.ptr[idx] : -1; }\n")
     strbuf_push(hdr, "static AXM_FORCE_INLINE int axm_str_slice_eq_n(AxmStrSlice a, AxmStrSlice b, size_t n) { return __builtin_memcmp(a.ptr, b.ptr, n) == 0; }\n")
     strbuf_push(hdr, "static AXM_FORCE_INLINE int axm_str_slice_eq(AxmStrSlice a, AxmStrSlice b) { return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0); }\n")
     strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_find_byte(AxmStrSlice s, int64_t ch) { if (s.len == 0) return -1; const void *p = memchr(s.ptr, (int)(unsigned char)ch, s.len); return p ? (int64_t)((const char *)p - s.ptr) : -1; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_find_byte_from(AxmStrSlice s, int64_t ch, int64_t from) { if (from < 0) from = 0; if ((size_t)from >= s.len) return -1; const void *p = memchr(s.ptr + (size_t)from, (int)(unsigned char)ch, s.len - (size_t)from); return p ? (int64_t)((const char *)p - s.ptr) : -1; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_rfind_byte(AxmStrSlice s, int64_t ch) {\n    if (s.len == 0) return -1;\n#if defined(__GLIBC__) && defined(_GNU_SOURCE)\n    const void *p = memrchr(s.ptr, (int)(unsigned char)ch, s.len);\n    return p ? (int64_t)((const char *)p - s.ptr) : -1;\n#else\n    unsigned char c = (unsigned char)ch; size_t i = s.len;\n    while (i > 0) { i--; if ((unsigned char)s.ptr[i] == c) return (int64_t)i; }\n    return -1;\n#endif\n}\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_rfind_byte_before(AxmStrSlice s, int64_t ch, int64_t end_pos) {\n    if (end_pos <= 0 || s.len == 0) return -1;\n    size_t n = (size_t)end_pos > s.len ? s.len : (size_t)end_pos;\n#if defined(__GLIBC__) && defined(_GNU_SOURCE)\n    const void *p = memrchr(s.ptr, (int)(unsigned char)ch, n);\n    return p ? (int64_t)((const char *)p - s.ptr) : -1;\n#else\n    unsigned char c = (unsigned char)ch;\n    while (n > 0) { n--; if ((unsigned char)s.ptr[n] == c) return (int64_t)n; }\n    return -1;\n#endif\n}\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_find_sub_from(AxmStrSlice hay, AxmStrSlice nd, int64_t from) {\n    if (from < 0) from = 0;\n    if ((size_t)from > hay.len) return -1;\n    if (nd.len == 0) return from;\n    size_t rem = hay.len - (size_t)from;\n    if (nd.len > rem) return -1;\n    const char *base = hay.ptr + (size_t)from;\n    if (nd.len == 1) { const void *p = memchr(base, (int)(unsigned char)nd.ptr[0], rem); return p ? (int64_t)((const char *)p - hay.ptr) : -1; }\n    unsigned char b0 = (unsigned char)nd.ptr[0], bl = (unsigned char)nd.ptr[nd.len - 1];\n    size_t nlen = nd.len, mid = nlen - 2, limit = rem - nlen + 1;\n    const char *cur = base, *end = base + limit;\n    while (cur < end) {\n        const void *hit = memchr(cur, (int)b0, (size_t)(end - cur));\n        if (!hit) return -1;\n        const char *q = (const char *)hit;\n        if ((unsigned char)q[nlen - 1] == bl && (mid == 0 || __builtin_memcmp(q + 1, nd.ptr + 1, mid) == 0)) return (int64_t)(q - hay.ptr);\n        cur = q + 1;\n    }\n    return -1;\n}\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_find_sub(AxmStrSlice hay, AxmStrSlice nd) { return axm_str_slice_find_sub_from(hay, nd, 0); }\n")
     strbuf_push(hdr, "static AXM_FORCE_INLINE int64_t axm_str_slice_hash(AxmStrSlice s) { uint64_t h = 1469598103934665603ULL ^ (uint64_t)s.len; size_t i = 0; for (; i + 8 <= s.len; i += 8) { uint64_t w; memcpy(&w, s.ptr + i, 8); h = (h ^ w) * 1099511628211ULL; } for (; i < s.len; i++) { h = (h ^ (uint64_t)(unsigned char)s.ptr[i]) * 1099511628211ULL; } return (int64_t)(h ^ (h >> 32)); }\n")
   }
-  if str_index_of(body, "axm_fs_", 0) >= 0 {
+  if str_index_of(body, "axm_io_write_", 0) >= 0 || str_index_of(body, "axm_io_flush", 0) >= 0 {
+    strbuf_push(hdr, "static char g_axm_outbuf[65536];\nstatic size_t g_axm_outpos = 0;\n")
+    strbuf_push(hdr, "static inline void axm_io_flush(void) { if (g_axm_outpos > 0) { size_t w = fwrite(g_axm_outbuf, 1, g_axm_outpos, stdout); (void)w; g_axm_outpos = 0; } }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE void axm_io_write_slice(AxmStrSlice s) {\n    if (s.len == 0 || !s.ptr) return;\n    if (s.len >= sizeof(g_axm_outbuf)) { axm_io_flush(); size_t w = fwrite(s.ptr, 1, s.len, stdout); (void)w; return; }\n    if (g_axm_outpos + s.len > sizeof(g_axm_outbuf)) axm_io_flush();\n    memcpy(g_axm_outbuf + g_axm_outpos, s.ptr, s.len); g_axm_outpos += s.len;\n}\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE void axm_io_write_byte(int64_t ch) { if (g_axm_outpos >= sizeof(g_axm_outbuf)) axm_io_flush(); g_axm_outbuf[g_axm_outpos++] = (char)(unsigned char)ch; }\n")
+    strbuf_push(hdr, "static inline void axm_io_write_i64(int64_t v) {\n    char tmp[32]; int pos = 32; uint64_t u = v < 0 ? (uint64_t)(-(v + 1)) + 1ULL : (uint64_t)v;\n    do { tmp[--pos] = (char)('0' + (u % 10ULL)); u /= 10ULL; } while (u > 0);\n    if (v < 0) tmp[--pos] = '-';\n    AxmStrSlice sl = { tmp + pos, (size_t)(32 - pos) }; axm_io_write_slice(sl);\n}\n")
+  }
+  if str_index_of(body, "axm_fs_", 0) >= 0 || str_index_of(body, "axm_read_file_slice", 0) >= 0 {
     strbuf_push(hdr, "static inline int axm_fs_exists(const char *p) { if (!p) return 0; FILE *f = fopen(p, \"rb\"); if (f) { fclose(f); return 1; } return 0; }\n")
     strbuf_push(hdr, "static inline int64_t axm_fs_file_size(const char *p) { if (!p) return -1; FILE *f = fopen(p, \"rb\"); if (!f) return -1; fseek(f, 0, SEEK_END); long sz = ftell(f); fclose(f); return sz >= 0 ? (int64_t)sz : -1; }\n")
     strbuf_push(hdr, "static inline int axm_fs_write_file(const char *p, const char *c) { if (!p || !c) return 0; FILE *f = fopen(p, \"wb\"); if (!f) return 0; size_t n = strlen(c), w = fwrite(c, 1, n, f); fclose(f); return w == n; }\n")
     strbuf_push(hdr, "static inline const char *axm_fs_read_file(const char *p) { if (!p) return \"\"; FILE *f = fopen(p, \"rb\"); if (!f) return \"\"; fseek(f, 0, SEEK_END); long sz = ftell(f); if (sz < 0) { fclose(f); return \"\"; } fseek(f, 0, SEEK_SET); char *b = (char *)malloc((size_t)sz + 1); if (!b) { fclose(f); return \"\"; } size_t r = fread(b, 1, (size_t)sz, f); b[r] = '\\0'; fclose(f); return b; }\n")
+  }
+  if str_index_of(body, "axm_fs_mmap", 0) >= 0 || str_index_of(body, "axm_read_file_slice", 0) >= 0 {
+    strbuf_push(hdr, "typedef struct AxmMmapEnt { const void *ptr; size_t len; int kind; void *handle; } AxmMmapEnt;\nstatic AxmMmapEnt g_axm_mmaps[64];\n")
+    strbuf_push(hdr, "static inline void axm_mmap_track(const void *ptr, size_t len, int kind, void *h) { for (int i = 0; i < 64; i++) { if (g_axm_mmaps[i].kind == 0) { g_axm_mmaps[i].ptr = ptr; g_axm_mmaps[i].len = len; g_axm_mmaps[i].kind = kind; g_axm_mmaps[i].handle = h; return; } } }\n")
+    strbuf_push(hdr, "static inline AxmStrSlice axm_fs_mmap_read(const char *p) {\n    AxmStrSlice empty = { \"\", 0 };\n    if (!p) return empty;\n#if defined(__unix__) || defined(__APPLE__)\n    int fd = open(p, O_RDONLY);\n    if (fd < 0) return empty;\n    struct stat st;\n    if (fstat(fd, &st) != 0) { close(fd); return empty; }\n    if (S_ISREG(st.st_mode)) {\n        if (st.st_size == 0) { close(fd); return empty; }\n        size_t sz = (size_t)st.st_size;\n        void *mp = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);\n        close(fd);\n        if (mp != MAP_FAILED) {\n#ifdef MADV_SEQUENTIAL\n            madvise(mp, sz, MADV_SEQUENTIAL);\n#endif\n            axm_mmap_track(mp, sz, 1, NULL);\n            AxmStrSlice out = { (const char *)mp, sz }; return out;\n        }\n        fd = open(p, O_RDONLY); if (fd < 0) return empty;\n    }\n    size_t cap = 65536, len = 0;\n    char *buf = (char *)malloc(cap);\n    if (!buf) { close(fd); return empty; }\n    for (;;) {\n        if (len + 32768 > cap) { size_t nc = cap * 2; char *nb = (char *)realloc(buf, nc); if (!nb) { free(buf); close(fd); return empty; } buf = nb; cap = nc; }\n        ssize_t n = read(fd, buf + len, cap - len);\n        if (n <= 0) break;\n        len += (size_t)n;\n    }\n    close(fd);\n    if (len == 0) { free(buf); return empty; }\n    axm_mmap_track(buf, len, 2, NULL);\n    AxmStrSlice out = { buf, len }; return out;\n#elif defined(_WIN32)\n    HANDLE fh = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);\n    if (fh == INVALID_HANDLE_VALUE) return empty;\n    LARGE_INTEGER fsz; if (!GetFileSizeEx(fh, &fsz) || fsz.QuadPart <= 0) { CloseHandle(fh); return empty; }\n    HANDLE mh = CreateFileMappingA(fh, NULL, PAGE_READONLY, 0, 0, NULL); CloseHandle(fh);\n    if (!mh) return empty;\n    void *vp = MapViewOfFile(mh, FILE_MAP_READ, 0, 0, 0);\n    if (!vp) { CloseHandle(mh); return empty; }\n    axm_mmap_track(vp, (size_t)fsz.QuadPart, 3, (void *)mh);\n    AxmStrSlice out = { (const char *)vp, (size_t)fsz.QuadPart }; return out;\n#else\n    FILE *f = fopen(p, \"rb\"); if (!f) return empty;\n    fseek(f, 0, SEEK_END); long sz = ftell(f); if (sz <= 0) { fclose(f); return empty; } fseek(f, 0, SEEK_SET);\n    char *buf = (char *)malloc((size_t)sz); if (!buf) { fclose(f); return empty; }\n    size_t r = fread(buf, 1, (size_t)sz, f); fclose(f);\n    if (r == 0) { free(buf); return empty; }\n    axm_mmap_track(buf, r, 2, NULL);\n    AxmStrSlice out = { buf, r }; return out;\n#endif\n}\n")
+    strbuf_push(hdr, "static inline void axm_fs_mmap_close(AxmStrSlice s) {\n    if (!s.ptr || s.len == 0) return;\n    for (int i = 0; i < 64; i++) {\n        if (g_axm_mmaps[i].kind != 0 && g_axm_mmaps[i].ptr == s.ptr) {\n            int k = g_axm_mmaps[i].kind; size_t l = g_axm_mmaps[i].len;\n            g_axm_mmaps[i].kind = 0; g_axm_mmaps[i].ptr = NULL;\n#if defined(__unix__) || defined(__APPLE__)\n            if (k == 1) munmap((void *)s.ptr, l);\n            else if (k == 2) free((void *)s.ptr);\n#elif defined(_WIN32)\n            if (k == 3) { UnmapViewOfFile((LPCVOID)s.ptr); if (g_axm_mmaps[i].handle) CloseHandle((HANDLE)g_axm_mmaps[i].handle); }\n            else if (k == 2) free((void *)s.ptr);\n#else\n            (void)l; if (k == 2) free((void *)s.ptr);\n#endif\n            return;\n        }\n    }\n}\n")
   }
   if str_index_of(body, "axm_sys_argc", 0) >= 0 || str_index_of(body, "axm_sys_argv", 0) >= 0 || str_index_of(body, "axm_derive_parse_cli_", 0) >= 0 {
     strbuf_push(hdr, "static int g_axm_argc = 0;\nstatic char **g_axm_argv = NULL;\n")
@@ -2900,6 +2963,19 @@ fn emit_post_struct_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "    p = axm_json_skip_ws(p);\n")
     strbuf_push(hdr, "    return *p == '\\0' ? 1 : 0;\n")
     strbuf_push(hdr, "}\n")
+  }
+  if str_index_of(body, "axm_json_slice_", 0) >= 0 {
+    strbuf_push(hdr, "typedef struct AxmJsonSeg { const char *ptr; size_t len; int64_t idx; int is_idx; } AxmJsonSeg;\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE const char *axm_js_ws(const char *p, const char *end) {\n    while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; }\n    return p;\n}\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int axm_js_parse_path(AxmStrSlice path, AxmJsonSeg segs[16], int *nseg) {\n    const char *p = path.ptr, *end = path.ptr + path.len; int n = 0;\n    while (p < end && n < 16) {\n        if (*p == '.') { p++; continue; }\n        if (*p == '[') {\n            p++; int64_t idx = 0; int any = 0;\n            while (p < end && *p >= '0' && *p <= '9') { idx = idx * 10 + (int64_t)(*p - '0'); p++; any = 1; }\n            if (!any || p >= end || *p != ']') return 0;\n            p++; segs[n].ptr = NULL; segs[n].len = 0; segs[n].idx = idx; segs[n].is_idx = 1; n++; continue;\n        }\n        const char *st = p; while (p < end && *p != '.' && *p != '[') p++;\n        if (p == st) return 0;\n        segs[n].ptr = st; segs[n].len = (size_t)(p - st); segs[n].idx = -1; segs[n].is_idx = 0; n++;\n    }\n    *nseg = n; return n > 0;\n}\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int axm_js_skip_str(const char **pp, const char *end, const char **qs_out, const char **qe_out, int *has_esc) {\n    const char *p = *pp; if (p >= end || *p != '\"') return 0;\n    p++; const char *st = p; int esc = 0;\n    while (p < end) {\n        unsigned char c = (unsigned char)*p;\n        if (c == '\"') { if (qs_out) *qs_out = st; if (qe_out) *qe_out = p; if (has_esc) *has_esc = esc; *pp = p + 1; return 1; }\n        if (c == '\\\\') {\n            esc = 1; p++; if (p >= end) return 0;\n            unsigned char e = (unsigned char)*p;\n            if (e == '\"' || e == '\\\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') { p++; continue; }\n            if (e == 'u') { if (p + 4 >= end) return 0; p += 5; continue; }\n            return 0;\n        }\n        if (c < 0x20) return 0;\n        p++;\n    }\n    return 0;\n}\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int axm_js_str_eq_exp(const char *s, const char *e, int has_esc, AxmStrSlice exp) {\n    size_t sl = (size_t)(e - s);\n    if (!has_esc) return sl == exp.len && (sl == 0 || memcmp(s, exp.ptr, sl) == 0);\n    size_t oi = 0; const char *p = s;\n    while (p < e) {\n        unsigned char c = (unsigned char)*p++;\n        if (c == '\\\\' && p < e) {\n            unsigned char ec = (unsigned char)*p++;\n            if (ec == 'n') c = '\\n'; else if (ec == 'r') c = '\\r'; else if (ec == 't') c = '\\t';\n            else if (ec == 'b') c = '\\b'; else if (ec == 'f') c = '\\f'; else c = ec;\n        }\n        if (oi >= exp.len || (unsigned char)exp.ptr[oi] != c) return 0;\n        oi++;\n    }\n    return oi == exp.len;\n}\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int axm_js_skip_num(const char **pp, const char *end) {\n    const char *p = *pp;\n    if (p < end && *p == '-') p++;\n    if (p >= end) return 0;\n    if (*p == '0') { p++; } else if (*p >= '1' && *p <= '9') { p++; while (p < end && *p >= '0' && *p <= '9') p++; } else { return 0; }\n    if (p < end && *p == '.') { p++; if (p >= end || *p < '0' || *p > '9') return 0; while (p < end && *p >= '0' && *p <= '9') p++; }\n    if (p < end && (*p == 'e' || *p == 'E')) { p++; if (p < end && (*p == '+' || *p == '-')) p++; if (p >= end || *p < '0' || *p > '9') return 0; while (p < end && *p >= '0' && *p <= '9') p++; }\n    *pp = p; return 1;\n}\n")
+    strbuf_push(hdr, "static inline int axm_js_scan_val(const char **pp, const char *end, const AxmJsonSeg *segs, int nseg, int si, AxmStrSlice exp, int *matched, int depth) {\n    if (depth > 64) return 0;\n    const char *p = axm_js_ws(*pp, end);\n    if (p >= end) return 0;\n    int want_match = (segs != NULL && si >= 0 && si < nseg);\n    unsigned char c = (unsigned char)*p;\n    if (c == '\"') {\n        const char *st = NULL, *en = NULL; int esc = 0;\n        if (!axm_js_skip_str(&p, end, &st, &en, &esc)) return 0;\n        if (segs != NULL && si == nseg && axm_js_str_eq_exp(st, en, esc, exp)) *matched = 1;\n        *pp = p; return 1;\n    }\n    if (c == '{') {\n        p = axm_js_ws(p + 1, end);\n        if (p < end && *p == '}') { *pp = p + 1; return 1; }\n        int match_obj = want_match && !segs[si].is_idx;\n        for (;;) {\n            if (p >= end || *p != '\"') return 0;\n            const char *ks = NULL, *ke = NULL; int kesc = 0;\n            if (!axm_js_skip_str(&p, end, &ks, &ke, &kesc)) return 0;\n            p = axm_js_ws(p, end);\n            if (p >= end || *p != ':') return 0;\n            p = axm_js_ws(p + 1, end);\n            int next_si = -1;\n            if (match_obj && !kesc && (size_t)(ke - ks) == segs[si].len && memcmp(ks, segs[si].ptr, segs[si].len) == 0) next_si = si + 1;\n            if (!axm_js_scan_val(&p, end, (next_si >= 0) ? segs : NULL, nseg, next_si, exp, matched, depth + 1)) return 0;\n            p = axm_js_ws(p, end);\n            if (p >= end) return 0;\n            if (*p == '}') { *pp = p + 1; return 1; }\n            if (*p != ',') return 0;\n            p = axm_js_ws(p + 1, end);\n        }\n    }\n    if (c == '[') {\n        p = axm_js_ws(p + 1, end);\n        if (p < end && *p == ']') { *pp = p + 1; return 1; }\n        int match_arr = want_match && segs[si].is_idx; int64_t idx = 0;\n        for (;;) {\n            int next_si = (match_arr && idx == segs[si].idx) ? (si + 1) : -1;\n            if (!axm_js_scan_val(&p, end, (next_si >= 0) ? segs : NULL, nseg, next_si, exp, matched, depth + 1)) return 0;\n            idx++;\n            p = axm_js_ws(p, end);\n            if (p >= end) return 0;\n            if (*p == ']') { *pp = p + 1; return 1; }\n            if (*p != ',') return 0;\n            p = axm_js_ws(p + 1, end);\n        }\n    }\n    if (c == 't') {\n        if ((size_t)(end - p) < 4 || memcmp(p, \"true\", 4) != 0) return 0;\n        if (segs != NULL && si == nseg && exp.len == 4 && memcmp(exp.ptr, \"true\", 4) == 0) *matched = 1;\n        *pp = p + 4; return 1;\n    }\n    if (c == 'f') {\n        if ((size_t)(end - p) < 5 || memcmp(p, \"false\", 5) != 0) return 0;\n        if (segs != NULL && si == nseg && exp.len == 5 && memcmp(exp.ptr, \"false\", 5) == 0) *matched = 1;\n        *pp = p + 5; return 1;\n    }\n    if (c == 'n') {\n        if ((size_t)(end - p) < 4 || memcmp(p, \"null\", 4) != 0) return 0;\n        if (segs != NULL && si == nseg && exp.len == 4 && memcmp(exp.ptr, \"null\", 4) == 0) *matched = 1;\n        *pp = p + 4; return 1;\n    }\n    if (c == '-' || (c >= '0' && c <= '9')) {\n        const char *ns = p;\n        if (!axm_js_skip_num(&p, end)) return 0;\n        if (segs != NULL && si == nseg && (size_t)(p - ns) == exp.len && memcmp(ns, exp.ptr, exp.len) == 0) *matched = 1;\n        *pp = p; return 1;\n    }\n    return 0;\n}\n")
+    strbuf_push(hdr, "static inline int axm_json_slice_is_valid(AxmStrSlice s) {\n    if (s.len == 0) return 0;\n    const char *p = s.ptr, *end = s.ptr + s.len; int m = 0; AxmStrSlice em = { \"\", 0 };\n    if (!axm_js_scan_val(&p, end, NULL, 0, -1, em, &m, 0)) return 0;\n    p = axm_js_ws(p, end); return p == end ? 1 : 0;\n}\n")
+    strbuf_push(hdr, "static inline int64_t axm_json_slice_scan_record(AxmStrSlice s, AxmStrSlice path, AxmStrSlice exp) {\n    if (s.len == 0) return -1;\n    int simple = (path.len > 0);\n    for (size_t i = 0; i < path.len; i++) { unsigned char ch = (unsigned char)path.ptr[i]; if (ch == '.' || ch == '[') { simple = 0; break; } }\n    const char *p = s.ptr, *end = s.ptr + s.len;\n    while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; }\n    if (simple && p < end && *p == '{') {\n        p++;\n        while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; }\n        if (p < end && *p == '}') { p++; while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; } return p == end ? 0 : -1; }\n        int matched = 0;\n        for (;;) {\n            if (p >= end || *p != '\"') return -1;\n            p++; const char *ks = p; int kesc = 0;\n            while (p < end) { unsigned char c = (unsigned char)*p; if (c >= 0x20 && c != '\"' && c != '\\\\') { p++; continue; } if (c == '\"') break; if (c == '\\\\') { kesc = 1; p++; if (p >= end) return -1; unsigned char e = (unsigned char)*p; if (e == 'u') { if (p + 4 >= end) return -1; p += 5; continue; } if (e == '\"' || e == '\\\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') { p++; continue; } } return -1; }\n            if (p >= end) return -1;\n            const char *ke = p++;\n            while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; }\n            if (p >= end || *p != ':') return -1;\n            p++;\n            while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; }\n            if (p >= end) return -1;\n            int is_k = (!kesc && (size_t)(ke - ks) == path.len && __builtin_memcmp(ks, path.ptr, path.len) == 0);\n            unsigned char vc = (unsigned char)*p;\n            if (vc == '\"') {\n                p++; const char *vs = p; int vesc = 0;\n                while (p < end) { unsigned char c = (unsigned char)*p; if (c >= 0x20 && c != '\"' && c != '\\\\') { p++; continue; } if (c == '\"') break; if (c == '\\\\') { vesc = 1; p++; if (p >= end) return -1; unsigned char e = (unsigned char)*p; if (e == 'u') { if (p + 4 >= end) return -1; p += 5; continue; } if (e == '\"' || e == '\\\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') { p++; continue; } } return -1; }\n                if (p >= end) return -1;\n                const char *ve = p++;\n                if (is_k && axm_js_str_eq_exp(vs, ve, vesc, exp)) matched = 1;\n            } else if (vc == '-' || (vc >= '0' && vc <= '9')) {\n                const char *ns = p;\n                if (!axm_js_skip_num(&p, end)) return -1;\n                if (is_k && (size_t)(p - ns) == exp.len && __builtin_memcmp(ns, exp.ptr, exp.len) == 0) matched = 1;\n            } else if (vc == 't') {\n                if ((size_t)(end - p) < 4 || __builtin_memcmp(p, \"true\", 4) != 0) return -1;\n                if (is_k && exp.len == 4 && __builtin_memcmp(exp.ptr, \"true\", 4) == 0) matched = 1;\n                p += 4;\n            } else if (vc == 'f') {\n                if ((size_t)(end - p) < 5 || __builtin_memcmp(p, \"false\", 5) != 0) return -1;\n                if (is_k && exp.len == 5 && __builtin_memcmp(exp.ptr, \"false\", 5) == 0) matched = 1;\n                p += 5;\n            } else if (vc == 'n') {\n                if ((size_t)(end - p) < 4 || __builtin_memcmp(p, \"null\", 4) != 0) return -1;\n                if (is_k && exp.len == 4 && __builtin_memcmp(exp.ptr, \"null\", 4) == 0) matched = 1;\n                p += 4;\n            } else {\n                int sub_m = 0; AxmStrSlice em = { \"\", 0 };\n                if (!axm_js_scan_val(&p, end, NULL, 0, -1, em, &sub_m, 1)) return -1;\n            }\n            while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; }\n            if (p >= end) return -1;\n            if (*p == ',') { p++; while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; } continue; }\n            if (*p == '}') { p++; while (p < end && (unsigned char)*p <= ' ') { if (*p == ' ' || *p == '\\t' || *p == '\\n' || *p == '\\r') p++; else break; } return (p == end) ? (matched ? 1 : 0) : -1; }\n            return -1;\n        }\n    }\n    AxmJsonSeg segs[16]; int nseg = 0;\n    if (simple) { segs[0].ptr = path.ptr; segs[0].len = path.len; segs[0].idx = -1; segs[0].is_idx = 0; nseg = 1; }\n    else if (!axm_js_parse_path(path, segs, &nseg)) { return -1; }\n    int matched = 0;\n    if (!axm_js_scan_val(&p, end, segs, nseg, 0, exp, &matched, 0)) return -1;\n    p = axm_js_ws(p, end); if (p != end) return -1;\n    return matched ? 1 : 0;\n}\n")
+    strbuf_push(hdr, "static inline int axm_json_slice_match_path(AxmStrSlice s, AxmStrSlice path, AxmStrSlice exp) { return axm_json_slice_scan_record(s, path, exp) == 1 ? 1 : 0; }\n")
+    strbuf_push(hdr, "static inline int64_t axm_json_slice_find_val_end(AxmStrSlice s, int64_t start) {\n    if (start < 0 || (size_t)start >= s.len) return -1;\n    const char *p = s.ptr + (size_t)start, *end = s.ptr + s.len; int m = 0; AxmStrSlice em = { \"\", 0 };\n    if (!axm_js_scan_val(&p, end, NULL, 0, -1, em, &m, 0)) return -1;\n    return (int64_t)(p - s.ptr);\n}\n")
   }
   if str_index_of(body, "axm_derive_parse_cli_", 0) >= 0 {
     strbuf_push(hdr, "static inline int axm_cli_match_flag(const char *arg, const char *fld, const char **eq_out) {\n    if (!arg || !fld || arg[0] != '-' || arg[1] != '-') return 0;\n    const char *ap = arg + 2; size_t i = 0;\n    while (fld[i]) {\n        char fc = fld[i]; char ac = ap[i];\n        if (!ac) return 0;\n        if (ac != fc && !(fc == '_' && ac == '-')) return 0;\n        i++;\n    }\n    if (ap[i] == '\\0') return 1;\n    if (ap[i] == '=') { if (eq_out) *eq_out = ap + i + 1; return 2; }\n    return 0;\n}\n")

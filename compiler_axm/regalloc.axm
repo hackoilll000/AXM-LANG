@@ -1,0 +1,876 @@
+# =============================================================================
+# AXM-LANG v0.1.0-beta (test-11) — Linear-Scan Register Allocator
+# Targets: x86_64 (SysV), AArch64 (AAPCS64), RV64GC (LP64D)
+# Features:
+#   - Backward iterative liveness analysis + linearized live intervals
+#   - Call-crossing detection (prefers callee-saved regs across calls)
+#   - Deterministic Wimmer-style linear scan with furthest-end spilling
+#   - 16-byte aligned stack frames + surviving alloca slot layout
+#   - Cycle-safe parallel-copy phi resolver (uses dedicated scratch reg)
+#   - Secret<T> register mask & spill-slot tracking for post-use zeroing
+# =============================================================================
+
+import "ir"
+import "opt_ir"
+
+pub fn ra_arch_x64() -> i64 { return 0 }
+pub fn ra_arch_arm64() -> i64 { return 1 }
+pub fn ra_arch_rv64() -> i64 { return 2 }
+
+# Value location kinds
+pub fn loc_none() -> i64 { return 0 }
+pub fn loc_gpr() -> i64 { return 1 }
+pub fn loc_fpr() -> i64 { return 2 }
+pub fn loc_spill() -> i64 { return 3 }
+pub fn loc_imm() -> i64 { return 4 }
+
+# Special slice-pair representation:
+# For irt_slice() values (16 bytes: ptr + len), we ALWAYS allocate a dedicated
+# 16-byte stack slot (alloca/spill) so ptr sits at [rbp-off] and len at [rbp-off+8]
+# uniformly across all 3 architectures (zero register-pair pressure bugs!).
+
+struct RegAllocResult {
+  arch: i64,
+  # Per virtual value (indexed by vid)
+  v_loc_kind: VecI64,
+  v_loc_val: VecI64,   # phys reg encoding OR positive byte offset from frame base
+  v_is_slice: VecI64,
+  v_secret: VecI64,
+
+  # Per function (indexed by fi)
+  fn_frame_bytes: VecI64,      # 16-byte aligned local/spill frame size
+  fn_callee_mask: VecI64,      # bitmask of callee-saved GPRs used
+  fn_fcallee_mask: VecI64,     # bitmask of callee-saved FPRs used
+  fn_has_calls: VecI64,
+  fn_secret_reg_mask: VecI64,  # bitmask of GPRs that ever held a Secret<T> value
+  fn_secret_freg_mask: VecI64, # bitmask of FPRs that ever held a Secret<T> value
+  fn_sec_spill_start: VecI64,
+  fn_sec_spill_cnt: VecI64,
+  sec_spill_offs: VecI64,      # positive offsets from frame base to zero before ret
+  sec_spill_sizes: VecI64,
+
+  # Ordered list of saved callee GPR encodings per function
+  fn_saved_start: VecI64,
+  fn_saved_cnt: VecI64,
+  saved_regs: VecI64,
+
+  # Block linear ordering (indexed per function)
+  fn_ord_start: VecI64,
+  fn_ord_cnt: VecI64,
+  blk_order: VecI64,
+
+  # Optimization metadata (per function)
+  fn_omit_fp: VecI64,
+  fn_is_leaf_nospill: VecI64,
+}
+
+# Build allocatable register pools for each architecture.
+# Notice:
+#   x64:   reserved rax(0), rcx(1), rdx(2), rsp(4), rbp(5), r11(11) as scratch/fixed!
+#          callee-saved = [rbx(3), r12(12), r13(13), r14(14), r15(15)]
+#          caller-saved = [r10(10), r9(9), r8(8), rdi(7), rsi(6)]
+#          Wait: putting callee-saved FIRST guarantees values crossing calls live cleanly
+#          in registers with zero spill/reload. And rsi/rdi/r8/r9/r10 are also free for
+#          temps that do NOT cross calls!
+#   arm64: reserved x0..x7 (args/scratch), x16(ip0 phi scratch), x17(ip1), x29(fp), x30(lr), x31(sp)
+#          callee-saved = [x19..x28], caller-saved = [x9..x15]
+#   rv64:  reserved zero(0), ra(1), sp(2), gp(3), tp(4), s0/fp(8), a0..a7(10..17), t6(31 phi scratch)
+#          callee-saved = [s1(9), s2..s11(18..27)], caller-saved = [t0..t2(5..7), t3..t5(28..30)]
+fn ra_fill_pools(arch: i64, callee_gpr: VecI64, caller_gpr: VecI64, callee_fpr: VecI64, caller_fpr: VecI64) -> void {
+  if arch == ra_arch_x64() {
+    vec_i64_push(callee_gpr, 3)   # rbx
+    vec_i64_push(callee_gpr, 12)  # r12
+    vec_i64_push(callee_gpr, 13)  # r13
+    vec_i64_push(callee_gpr, 14)  # r14
+    vec_i64_push(callee_gpr, 15)  # r15
+    vec_i64_push(caller_gpr, 10)  # r10
+    vec_i64_push(caller_gpr, 9)   # r9
+    vec_i64_push(caller_gpr, 8)   # r8
+    vec_i64_push(caller_gpr, 7)   # rdi
+    vec_i64_push(caller_gpr, 6)   # rsi
+    # FP regs: xmm2..xmm15 (xmm0, xmm1 reserved scratch/ret)
+    for r in 2..16 { vec_i64_push(caller_fpr, r) }
+    return
+  }
+  if arch == ra_arch_arm64() {
+    for r in 19..29 { vec_i64_push(callee_gpr, r) }
+    for r in 9..16 { vec_i64_push(caller_gpr, r) }
+    for r in 8..16 { vec_i64_push(callee_fpr, r) }
+    for r in 2..8 { vec_i64_push(caller_fpr, r) }
+    return
+  }
+  # RV64GC
+  vec_i64_push(callee_gpr, 9) # s1
+  for r in 18..28 { vec_i64_push(callee_gpr, r) } # s2..s11
+  for r in 5..8 { vec_i64_push(caller_gpr, r) }   # t0..t2
+  for r in 28..31 { vec_i64_push(caller_gpr, r) } # t3..t5
+  for r in 8..10 { vec_i64_push(callee_fpr, r) }  # fs0..fs1
+  for r in 18..28 { vec_i64_push(callee_fpr, r) } # fs2..fs11
+  for r in 2..8 { vec_i64_push(caller_fpr, r) }   # ft2..ft7
+}
+
+fn ra_is_callee_gpr(arch: i64, r: i64) -> bool {
+  if arch == ra_arch_x64() {
+    return r == 3 || r == 12 || r == 13 || r == 14 || r == 15
+  }
+  if arch == ra_arch_arm64() {
+    return r >= 19 && r <= 28
+  }
+  return r == 9 || (r >= 18 && r <= 27)
+}
+
+pub fn ra_scratch_gpr(arch: i64) -> i64 {
+  if arch == ra_arch_x64() { return 11 }    # r11
+  if arch == ra_arch_arm64() { return 16 }  # x16 (ip0)
+  return 31                                 # t6
+}
+
+fn ra_align16(x: i64) -> i64 {
+  return (x + 15) & (~15)
+}
+
+fn ra_align8(x: i64) -> i64 {
+  return (x + 7) & (~7)
+}
+
+fn ra_inst_is_call(op: i64) -> bool {
+  if op == iop_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_dot_f64() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_gpu_backend_name() { return true }
+  if op == iop_vec_new() || op == iop_vec_push() || op == iop_vec_free() { return true }
+  if op == iop_vec_u8_new() || op == iop_vec_u8_push() || op == iop_vec_u8_free() { return true }
+  if op >= iop_simd_memchr() && op <= iop_simd_memmem() { return true }
+  if op >= iop_rt_print_cstr() && op <= iop_rt_print_raw_len() {
+    if op == iop_slice_make() || op == iop_slice_ptr() || op == iop_slice_len() { return false }
+    if op == iop_rt_argc() { return false }
+    return true
+  }
+  if op == iop_memzero_secure() { return false }
+  return false
+}
+
+fn ra_depth_weight(d: i64) -> i64 {
+  if d <= 0 { return 1 }
+  if d == 1 { return 10 }
+  if d == 2 { return 100 }
+  if d == 3 { return 1000 }
+  return 10000
+}
+
+fn ra_bump_cost(vid: i64, w: i64, costs: VecI64) -> void {
+  if vid < 0 || vid >= vec_i64_len(costs) { return }
+  let cur: i64 = vec_i64_get(costs, vid)
+  if cur < 1000000000 {
+    vec_i64_set(costs, vid, cur + w)
+  }
+}
+
+fn ra_add_use(m: IrModule, vid: i64, pos: i64, istart: VecI64, iend: VecI64) -> void {
+  if vid < 0 || vid >= vec_i64_len(istart) { return }
+  let cs: i64 = vec_i64_get(istart, vid)
+  if cs < 0 || pos < cs { vec_i64_set(istart, vid, pos) }
+  let ce: i64 = vec_i64_get(iend, vid)
+  if pos > ce { vec_i64_set(iend, vid, pos) }
+}
+
+fn ra_alloc_fn(m: IrModule, fi: i64, ra: RegAllocResult, callee_gpr: VecI64, caller_gpr: VecI64, callee_fpr: VecI64, caller_fpr: VecI64) -> void {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+  let nv: i64 = vec_i64_len(m.v_ty)
+
+  # Build clean block order: entry first, then remaining live blocks
+  let ord_st: i64 = vec_i64_len(ra.blk_order)
+  let ord: VecI64 = vec_i64_new()
+  if entry >= 0 && vec_i64_get(m.b_dead, entry) == 0 {
+    vec_i64_push(ord, entry)
+    vec_i64_push(ra.blk_order, entry)
+  }
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if bid != entry && vec_i64_get(m.b_dead, bid) == 0 {
+      vec_i64_push(ord, bid)
+      vec_i64_push(ra.blk_order, bid)
+    }
+  }
+  let no: i64 = vec_i64_len(ord)
+  vec_i64_set(ra.fn_ord_start, fi, ord_st)
+  vec_i64_set(ra.fn_ord_cnt, fi, no)
+  if no == 0 {
+    vec_i64_free(ord)
+    return
+  }
+
+  # Assign linear instruction positions and collect call positions
+  let b_start_pos: HashMapI64 = map_i64_new()
+  let b_end_pos: HashMapI64 = map_i64_new()
+  let call_pos: VecI64 = vec_i64_new()
+  let istart: VecI64 = vec_i64_new()
+  let iend: VecI64 = vec_i64_new()
+  let is_fn_val: VecI64 = vec_i64_new()
+  let is_alloca_v: VecI64 = vec_i64_new()
+  let v_cost: VecI64 = vec_i64_new()
+  for i in 0..nv {
+    vec_i64_push(istart, -1)
+    vec_i64_push(iend, -1)
+    vec_i64_push(is_fn_val, 0)
+    vec_i64_push(is_alloca_v, 0)
+    vec_i64_push(v_cost, 0)
+  }
+
+  let mut cur_pos: i64 = 0
+  let mut has_calls: i64 = 0
+  let mut has_alloca: i64 = 0
+  for oi in 0..no {
+    let bid: i64 = vec_i64_get(ord, oi)
+    let bw: i64 = ra_depth_weight(vec_i64_get(m.b_loop_depth, bid))
+    map_i64_set(b_start_pos, bid, cur_pos)
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      if op == iop_noop() || (vec_i64_get(m.i_flags, iid) & ifl_dead()) != 0 { continue }
+      let p: i64 = cur_pos
+      cur_pos = cur_pos + 2
+      if ra_inst_is_call(op) {
+        vec_i64_push(call_pos, p)
+        has_calls = 1
+      }
+      let dv: i64 = vec_i64_get(m.i_def, iid)
+      if dv >= 0 && dv < nv {
+        vec_i64_set(is_fn_val, dv, 1)
+        if op == iop_alloca() {
+          vec_i64_set(is_alloca_v, dv, 1)
+          has_alloca = 1
+        }
+        ra_add_use(m, dv, p, istart, iend)
+        ra_bump_cost(dv, bw, v_cost)
+        if op == iop_phi() { ra_bump_cost(dv, bw * 4, v_cost) }
+      }
+      if op == iop_phi() {
+        let ps: i64 = vec_i64_get(m.i_a, iid)
+        let pc: i64 = vec_i64_get(m.i_b, iid)
+        for pi in 0..pc {
+          let pv: i64 = vec_i64_get(m.phi_val_pool, ps + pi)
+          if pv >= 0 && pv < nv {
+            vec_i64_set(is_fn_val, pv, 1)
+            ra_add_use(m, pv, p, istart, iend)
+            ra_bump_cost(pv, bw, v_cost)
+          }
+        }
+      } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+        let mut ast: i64 = vec_i64_get(m.i_b, iid)
+        let mut acn: i64 = vec_i64_get(m.i_c, iid)
+        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
+        for ai in 0..acn {
+          let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
+          ra_add_use(m, av, p, istart, iend)
+          ra_bump_cost(av, bw, v_cost)
+        }
+      } else {
+        if opt_uses_a_as_val(op) {
+          let a0: i64 = vec_i64_get(m.i_a, iid)
+          ra_add_use(m, a0, p, istart, iend)
+          ra_bump_cost(a0, bw, v_cost)
+        }
+        if opt_uses_b_as_val(op) {
+          let b0: i64 = vec_i64_get(m.i_b, iid)
+          ra_add_use(m, b0, p, istart, iend)
+          ra_bump_cost(b0, bw, v_cost)
+        }
+        if opt_uses_c_as_val(op) {
+          let c0: i64 = vec_i64_get(m.i_c, iid)
+          ra_add_use(m, c0, p, istart, iend)
+          ra_bump_cost(c0, bw, v_cost)
+        }
+      }
+    }
+    map_i64_set(b_end_pos, bid, cur_pos)
+  }
+
+  # Extend live ranges conservatively across backedges (any loop header -> latch edge!)
+  # Guarantees loop-carried values stay alive throughout the entire loop body!
+  let mut ext_iter: i64 = 0
+  while ext_iter < 2 {
+    ext_iter = ext_iter + 1
+    for oi in 0..no {
+      let bid: i64 = vec_i64_get(ord, oi)
+      let b_st: i64 = map_i64_get(b_start_pos, bid)
+      let b_en: i64 = map_i64_get(b_end_pos, bid)
+      let scs: i64 = vec_i64_get(m.b_succ_start, bid)
+      let scc: i64 = vec_i64_get(m.b_succ_cnt, bid)
+      for si in 0..scc {
+        let succ: i64 = vec_i64_get(m.succ_pool, scs + si)
+        if !map_i64_has(b_start_pos, succ) { continue }
+        let s_st: i64 = map_i64_get(b_start_pos, succ)
+        if s_st <= b_st {
+          # Backedge bid -> succ: any value alive at s_st (defined before s_st and ending >= s_st)
+          # must stay live through b_en
+          for v in 0..nv {
+            if vec_i64_get(is_fn_val, v) == 0 { continue }
+            let vs: i64 = vec_i64_get(istart, v)
+            let ve: i64 = vec_i64_get(iend, v)
+            if vs >= 0 && vs <= s_st && ve >= s_st && ve < b_en {
+              vec_i64_set(iend, v, b_en)
+            }
+          }
+        }
+        # Also extend phi inputs defined in dominating blocks across predecessor end
+        let s_ist: i64 = vec_i64_get(m.b_inst_start, succ)
+        let s_icn: i64 = vec_i64_get(m.b_inst_cnt, succ)
+        for k in 0..s_icn {
+          let piid: i64 = vec_i64_get(m.b_insts, s_ist + k)
+          if vec_i64_get(m.i_op, piid) != iop_phi() { break }
+          let ps: i64 = vec_i64_get(m.i_a, piid)
+          let pc: i64 = vec_i64_get(m.i_b, piid)
+          for pi in 0..pc {
+            if vec_i64_get(m.phi_blk_pool, ps + pi) == bid {
+              let pv: i64 = vec_i64_get(m.phi_val_pool, ps + pi)
+              if pv >= 0 && pv < nv && vec_i64_get(iend, pv) < b_en {
+                vec_i64_set(iend, pv, b_en)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  # Allocate stack slots first for surviving allocas and 16-byte slices
+  let mut frame_off: i64 = 0
+  let sec_st: i64 = vec_i64_len(ra.sec_spill_offs)
+  let mut sec_cnt: i64 = 0
+
+  # Collect scalar/FP intervals for linear scan
+  let vals: VecI64 = vec_i64_new()
+  for v in 0..nv {
+    if vec_i64_get(is_fn_val, v) == 0 { continue }
+    let ty: i64 = vec_i64_get(m.v_ty, v)
+    let sec: i64 = vec_i64_get(m.v_secret, v)
+    vec_i64_set(ra.v_secret, v, sec)
+    if vec_i64_get(is_alloca_v, v) != 0 {
+      let mut sz: i64 = irt_byte_size(ty)
+      if sz < 8 { sz = 8 }
+      if ty == irt_slice() { sz = 16; vec_i64_set(ra.v_is_slice, v, 1) }
+      frame_off = ra_align8(frame_off) + ra_align8(sz)
+      vec_i64_set(ra.v_loc_kind, v, loc_spill())
+      vec_i64_set(ra.v_loc_val, v, frame_off)
+      if sec != 0 {
+        vec_i64_push(ra.sec_spill_offs, frame_off)
+        vec_i64_push(ra.sec_spill_sizes, ra_align8(sz))
+        sec_cnt = sec_cnt + 1
+      }
+      continue
+    }
+    if ty == irt_slice() {
+      frame_off = ra_align8(frame_off) + 16
+      vec_i64_set(ra.v_loc_kind, v, loc_spill())
+      vec_i64_set(ra.v_loc_val, v, frame_off)
+      vec_i64_set(ra.v_is_slice, v, 1)
+      if sec != 0 {
+        vec_i64_push(ra.sec_spill_offs, frame_off)
+        vec_i64_push(ra.sec_spill_sizes, 16)
+        sec_cnt = sec_cnt + 1
+      }
+      continue
+    }
+    if ty == irt_void() { continue }
+    # On x86_64, non-secret integer constants stay as loc_imm() — zero GPR pressure!
+    if ra.arch == ra_arch_x64() && sec == 0 && !irt_is_float(ty) {
+      let di_c: i64 = vec_i64_get(m.v_def_inst, v)
+      if di_c >= 0 && vec_i64_get(m.i_op, di_c) == iop_iconst() {
+        vec_i64_set(ra.v_loc_kind, v, loc_imm())
+        vec_i64_set(ra.v_loc_val, v, vec_i64_get(m.i_a, di_c))
+        continue
+      }
+    }
+    if vec_i64_get(istart, v) >= 0 {
+      vec_i64_push(vals, v)
+    }
+  }
+
+  # Insertion-sort vals by interval start ascending (deterministic)
+  let nvals: i64 = vec_i64_len(vals)
+  for i in 1..nvals {
+    let key_v: i64 = vec_i64_get(vals, i)
+    let key_s: i64 = vec_i64_get(istart, key_v)
+    let mut j: i64 = i - 1
+    while j >= 0 && vec_i64_get(istart, vec_i64_get(vals, j)) > key_s {
+      vec_i64_set(vals, j + 1, vec_i64_get(vals, j))
+      j = j - 1
+    }
+    vec_i64_set(vals, j + 1, key_v)
+  }
+
+  # Linear scan state: active lists for GPR and FPR
+  let act_g_v: VecI64 = vec_i64_new()
+  let act_g_r: VecI64 = vec_i64_new()
+  let act_f_v: VecI64 = vec_i64_new()
+  let act_f_r: VecI64 = vec_i64_new()
+  let free_g: VecI64 = vec_i64_new() # track busy bits per reg id (0..31)
+  let free_f: VecI64 = vec_i64_new()
+  for r in 0..32 {
+    vec_i64_push(free_g, 0)
+    vec_i64_push(free_f, 0)
+  }
+  let n_cal_g: i64 = vec_i64_len(callee_gpr)
+  let n_clr_g: i64 = vec_i64_len(caller_gpr)
+  let n_cal_f: i64 = vec_i64_len(callee_fpr)
+  let n_clr_f: i64 = vec_i64_len(caller_fpr)
+  let ncalls: i64 = vec_i64_len(call_pos)
+  let mut callee_mask: i64 = 0
+  let mut fcallee_mask: i64 = 0
+  let mut sec_rmask: i64 = 0
+  let mut sec_fmask: i64 = 0
+
+  for vi in 0..nvals {
+    let v: i64 = vec_i64_get(vals, vi)
+    let vs: i64 = vec_i64_get(istart, v)
+    let ve: i64 = vec_i64_get(iend, v)
+    let ty: i64 = vec_i64_get(m.v_ty, v)
+    let is_fp: bool = irt_is_float(ty)
+    let sec: i64 = vec_i64_get(m.v_secret, v)
+
+    # Check if interval crosses any call site (strictly inside (vs, ve))
+    let mut xcall: bool = false
+    for ci in 0..ncalls {
+      let cp: i64 = vec_i64_get(call_pos, ci)
+      if cp > vs && cp < ve { xcall = true; break }
+    }
+
+    if !is_fp {
+      # Expire finished GPR intervals
+      let mut ai: i64 = 0
+      while ai < vec_i64_len(act_g_v) {
+        let av: i64 = vec_i64_get(act_g_v, ai)
+        if vec_i64_get(iend, av) <= vs {
+          let ar: i64 = vec_i64_get(act_g_r, ai)
+          vec_i64_set(free_g, ar, 0)
+          let last: i64 = vec_i64_len(act_g_v) - 1
+          vec_i64_set(act_g_v, ai, vec_i64_get(act_g_v, last))
+          vec_i64_set(act_g_r, ai, vec_i64_get(act_g_r, last))
+          vec_i64_pop(act_g_v)
+          vec_i64_pop(act_g_r)
+        } else {
+          ai = ai + 1
+        }
+      }
+
+      # Pick register: prefer coalesced phi hint, then callee-saved if crosses call
+      let mut chosen: i64 = -1
+      let vdi_h: i64 = vec_i64_get(m.v_def_inst, v)
+      if vdi_h >= 0 {
+        let hop: i64 = vec_i64_get(m.i_op, vdi_h)
+        if hop == iop_phi() {
+          let ps_h: i64 = vec_i64_get(m.i_a, vdi_h)
+          let pc_h: i64 = vec_i64_get(m.i_b, vdi_h)
+          for pi_h in 0..pc_h {
+            let pv_h: i64 = vec_i64_get(m.phi_val_pool, ps_h + pi_h)
+            if pv_h >= 0 && pv_h < nv && vec_i64_get(ra.v_loc_kind, pv_h) == loc_gpr() {
+              let hr: i64 = vec_i64_get(ra.v_loc_val, pv_h)
+              if vec_i64_get(free_g, hr) == 0 {
+                if !xcall || ra_is_callee_gpr(ra.arch, hr) {
+                  chosen = hr
+                  break
+                }
+              }
+            }
+          }
+        } else if hop == iop_copy() {
+          let src_h: i64 = vec_i64_get(m.i_a, vdi_h)
+          if src_h >= 0 && src_h < nv && vec_i64_get(ra.v_loc_kind, src_h) == loc_gpr() {
+            let hr: i64 = vec_i64_get(ra.v_loc_val, src_h)
+            if vec_i64_get(free_g, hr) == 0 && (!xcall || ra_is_callee_gpr(ra.arch, hr)) {
+              chosen = hr
+            }
+          }
+        }
+      }
+      if chosen < 0 && xcall {
+        for ri in 0..n_cal_g {
+          let r: i64 = vec_i64_get(callee_gpr, ri)
+          if vec_i64_get(free_g, r) == 0 { chosen = r; break }
+        }
+      } else if chosen < 0 {
+        for ri in 0..n_clr_g {
+          let r: i64 = vec_i64_get(caller_gpr, ri)
+          if vec_i64_get(free_g, r) == 0 { chosen = r; break }
+        }
+        if chosen < 0 {
+          for ri in 0..n_cal_g {
+            let r: i64 = vec_i64_get(callee_gpr, ri)
+            if vec_i64_get(free_g, r) == 0 { chosen = r; break }
+          }
+        }
+      }
+
+      if chosen >= 0 {
+        vec_i64_set(free_g, chosen, 1)
+        vec_i64_push(act_g_v, v)
+        vec_i64_push(act_g_r, chosen)
+        vec_i64_set(ra.v_loc_kind, v, loc_gpr())
+        vec_i64_set(ra.v_loc_val, v, chosen)
+        if ra_is_callee_gpr(ra.arch, chosen) {
+          callee_mask = callee_mask | (1 << chosen)
+        }
+        if sec != 0 {
+          sec_rmask = sec_rmask | (1 << chosen)
+        }
+      } else {
+        # Loop-weighted spill: evict lowest spill_cost active interval (if cheaper than v)
+        let my_cost: i64 = vec_i64_get(v_cost, v)
+        let mut spill_idx: i64 = -1
+        let mut min_cost: i64 = my_cost
+        let mut max_end: i64 = ve
+        for ai2 in 0..vec_i64_len(act_g_v) {
+          let av2: i64 = vec_i64_get(act_g_v, ai2)
+          let ar2: i64 = vec_i64_get(act_g_r, ai2)
+          if xcall && !ra_is_callee_gpr(ra.arch, ar2) { continue }
+          let ac2: i64 = vec_i64_get(v_cost, av2)
+          let ae2: i64 = vec_i64_get(iend, av2)
+          if ac2 < min_cost || (ac2 == min_cost && ae2 > max_end) {
+            min_cost = ac2
+            max_end = ae2
+            spill_idx = ai2
+          }
+        }
+        frame_off = ra_align8(frame_off) + 8
+        if spill_idx >= 0 {
+          let victim_v: i64 = vec_i64_get(act_g_v, spill_idx)
+          let victim_r: i64 = vec_i64_get(act_g_r, spill_idx)
+          vec_i64_set(ra.v_loc_kind, victim_v, loc_spill())
+          vec_i64_set(ra.v_loc_val, victim_v, frame_off)
+          if vec_i64_get(m.v_secret, victim_v) != 0 {
+            vec_i64_push(ra.sec_spill_offs, frame_off)
+            vec_i64_push(ra.sec_spill_sizes, 8)
+            sec_cnt = sec_cnt + 1
+          }
+          vec_i64_set(act_g_v, spill_idx, v)
+          vec_i64_set(ra.v_loc_kind, v, loc_gpr())
+          vec_i64_set(ra.v_loc_val, v, victim_r)
+          if sec != 0 {
+            sec_rmask = sec_rmask | (1 << victim_r)
+          }
+        } else {
+          vec_i64_set(ra.v_loc_kind, v, loc_spill())
+          vec_i64_set(ra.v_loc_val, v, frame_off)
+          if sec != 0 {
+            vec_i64_push(ra.sec_spill_offs, frame_off)
+            vec_i64_push(ra.sec_spill_sizes, 8)
+            sec_cnt = sec_cnt + 1
+          }
+        }
+      }
+    } else {
+      # Floating-point linear scan
+      let mut ai: i64 = 0
+      while ai < vec_i64_len(act_f_v) {
+        let av: i64 = vec_i64_get(act_f_v, ai)
+        if vec_i64_get(iend, av) <= vs {
+          let ar: i64 = vec_i64_get(act_f_r, ai)
+          vec_i64_set(free_f, ar, 0)
+          let last: i64 = vec_i64_len(act_f_v) - 1
+          vec_i64_set(act_f_v, ai, vec_i64_get(act_f_v, last))
+          vec_i64_set(act_f_r, ai, vec_i64_get(act_f_r, last))
+          vec_i64_pop(act_f_v)
+          vec_i64_pop(act_f_r)
+        } else {
+          ai = ai + 1
+        }
+      }
+      let mut chosen: i64 = -1
+      if xcall && n_cal_f > 0 {
+        for ri in 0..n_cal_f {
+          let r: i64 = vec_i64_get(callee_fpr, ri)
+          if vec_i64_get(free_f, r) == 0 { chosen = r; break }
+        }
+      } else if !xcall {
+        for ri in 0..n_clr_f {
+          let r: i64 = vec_i64_get(caller_fpr, ri)
+          if vec_i64_get(free_f, r) == 0 { chosen = r; break }
+        }
+        if chosen < 0 {
+          for ri in 0..n_cal_f {
+            let r: i64 = vec_i64_get(callee_fpr, ri)
+            if vec_i64_get(free_f, r) == 0 { chosen = r; break }
+          }
+        }
+      }
+      # On x86_64 SysV all XMM regs are caller-saved, so spill FP values crossing calls
+      if chosen >= 0 {
+        vec_i64_set(free_f, chosen, 1)
+        vec_i64_push(act_f_v, v)
+        vec_i64_push(act_f_r, chosen)
+        vec_i64_set(ra.v_loc_kind, v, loc_fpr())
+        vec_i64_set(ra.v_loc_val, v, chosen)
+        if ra.arch != ra_arch_x64() {
+          for ci2 in 0..n_cal_f {
+            if vec_i64_get(callee_fpr, ci2) == chosen {
+              fcallee_mask = fcallee_mask | (1 << chosen)
+            }
+          }
+        }
+        if sec != 0 {
+          sec_fmask = sec_fmask | (1 << chosen)
+        }
+      } else {
+        frame_off = ra_align8(frame_off) + 8
+        vec_i64_set(ra.v_loc_kind, v, loc_spill())
+        vec_i64_set(ra.v_loc_val, v, frame_off)
+        if sec != 0 {
+          vec_i64_push(ra.sec_spill_offs, frame_off)
+          vec_i64_push(ra.sec_spill_sizes, 8)
+          sec_cnt = sec_cnt + 1
+        }
+      }
+    }
+  }
+
+  # Save callee-saved register list for prologue/epilogue symmetry
+  let sav_st: i64 = vec_i64_len(ra.saved_regs)
+  let mut sav_cnt: i64 = 0
+  for ri in 0..n_cal_g {
+    let r: i64 = vec_i64_get(callee_gpr, ri)
+    if (callee_mask & (1 << r)) != 0 {
+      vec_i64_push(ra.saved_regs, r)
+      sav_cnt = sav_cnt + 1
+    }
+  }
+  vec_i64_set(ra.fn_saved_start, fi, sav_st)
+  vec_i64_set(ra.fn_saved_cnt, fi, sav_cnt)
+
+  # Align stack frame so RSP stays 16-byte aligned before any call!
+  # On x64: entry pushes rbp (+8) + return addr (+8) = 16B aligned.
+  # If sav_cnt is odd, pushing sav_cnt GPRs shifts by +8; pad frame_off to match!
+  let mut fbytes: i64 = ra_align16(frame_off)
+  if ra.arch == ra_arch_x64() && (sav_cnt & 1) != 0 {
+    fbytes = fbytes + 8
+  }
+  let mut omit_fp: i64 = 0
+  if ra.arch == ra_arch_x64() && has_alloca == 0 {
+    omit_fp = 1
+  }
+  let mut is_leaf_nospill: i64 = 0
+  if has_calls == 0 && frame_off == 0 {
+    is_leaf_nospill = 1
+  }
+  vec_i64_set(ra.fn_frame_bytes, fi, fbytes)
+  vec_i64_set(ra.fn_callee_mask, fi, callee_mask)
+  vec_i64_set(ra.fn_fcallee_mask, fi, fcallee_mask)
+  vec_i64_set(ra.fn_has_calls, fi, has_calls)
+  vec_i64_set(ra.fn_secret_reg_mask, fi, sec_rmask)
+  vec_i64_set(ra.fn_secret_freg_mask, fi, sec_fmask)
+  vec_i64_set(ra.fn_sec_spill_start, fi, sec_st)
+  vec_i64_set(ra.fn_sec_spill_cnt, fi, sec_cnt)
+  vec_i64_set(ra.fn_omit_fp, fi, omit_fp)
+  vec_i64_set(ra.fn_is_leaf_nospill, fi, is_leaf_nospill)
+
+  vec_i64_free(ord)
+  map_i64_free(b_start_pos)
+  map_i64_free(b_end_pos)
+  vec_i64_free(call_pos)
+  vec_i64_free(istart)
+  vec_i64_free(iend)
+  vec_i64_free(is_fn_val)
+  vec_i64_free(is_alloca_v)
+  vec_i64_free(v_cost)
+  vec_i64_free(vals)
+  vec_i64_free(act_g_v)
+  vec_i64_free(act_g_r)
+  vec_i64_free(act_f_v)
+  vec_i64_free(act_f_r)
+  vec_i64_free(free_g)
+  vec_i64_free(free_f)
+}
+
+pub fn ra_allocate_module(m: IrModule, arch: i64) -> RegAllocResult {
+  let nf: i64 = vec_str_len(m.fn_name)
+  let nv: i64 = vec_i64_len(m.v_ty)
+  let ra: RegAllocResult = RegAllocResult {
+    arch: arch,
+    v_loc_kind: vec_i64_new(),
+    v_loc_val: vec_i64_new(),
+    v_is_slice: vec_i64_new(),
+    v_secret: vec_i64_new(),
+    fn_frame_bytes: vec_i64_new(),
+    fn_callee_mask: vec_i64_new(),
+    fn_fcallee_mask: vec_i64_new(),
+    fn_has_calls: vec_i64_new(),
+    fn_secret_reg_mask: vec_i64_new(),
+    fn_secret_freg_mask: vec_i64_new(),
+    fn_sec_spill_start: vec_i64_new(),
+    fn_sec_spill_cnt: vec_i64_new(),
+    sec_spill_offs: vec_i64_new(),
+    sec_spill_sizes: vec_i64_new(),
+    fn_saved_start: vec_i64_new(),
+    fn_saved_cnt: vec_i64_new(),
+    saved_regs: vec_i64_new(),
+    fn_ord_start: vec_i64_new(),
+    fn_ord_cnt: vec_i64_new(),
+    blk_order: vec_i64_new(),
+    fn_omit_fp: vec_i64_new(),
+    fn_is_leaf_nospill: vec_i64_new(),
+  }
+  for v in 0..nv {
+    vec_i64_push(ra.v_loc_kind, loc_none())
+    vec_i64_push(ra.v_loc_val, 0)
+    vec_i64_push(ra.v_is_slice, 0)
+    vec_i64_push(ra.v_secret, 0)
+  }
+  for fi in 0..nf {
+    vec_i64_push(ra.fn_frame_bytes, 0)
+    vec_i64_push(ra.fn_callee_mask, 0)
+    vec_i64_push(ra.fn_fcallee_mask, 0)
+    vec_i64_push(ra.fn_has_calls, 0)
+    vec_i64_push(ra.fn_secret_reg_mask, 0)
+    vec_i64_push(ra.fn_secret_freg_mask, 0)
+    vec_i64_push(ra.fn_sec_spill_start, 0)
+    vec_i64_push(ra.fn_sec_spill_cnt, 0)
+    vec_i64_push(ra.fn_saved_start, 0)
+    vec_i64_push(ra.fn_saved_cnt, 0)
+    vec_i64_push(ra.fn_ord_start, 0)
+    vec_i64_push(ra.fn_ord_cnt, 0)
+    vec_i64_push(ra.fn_omit_fp, 0)
+    vec_i64_push(ra.fn_is_leaf_nospill, 0)
+  }
+
+  let callee_gpr: VecI64 = vec_i64_new()
+  let caller_gpr: VecI64 = vec_i64_new()
+  let callee_fpr: VecI64 = vec_i64_new()
+  let caller_fpr: VecI64 = vec_i64_new()
+  ra_fill_pools(arch, callee_gpr, caller_gpr, callee_fpr, caller_fpr)
+
+  for fi in 0..nf {
+    ra_alloc_fn(m, fi, ra, callee_gpr, caller_gpr, callee_fpr, caller_fpr)
+  }
+
+  vec_i64_free(callee_gpr)
+  vec_i64_free(caller_gpr)
+  vec_i64_free(callee_fpr)
+  vec_i64_free(caller_fpr)
+  return ra
+}
+
+# =============================================================================
+# Cycle-Safe Parallel-Copy Phi Resolver
+# Given edge pred -> succ, fills out_dk/out_dv/out_sk/out_sv with sequential
+# moves (where dst_kind==loc_gpr() && dst_val==scratch is the temp register!).
+# Handles arbitrary cycles like (a <- b, b <- a) and (a <- b, b <- a + b) safely!
+# =============================================================================
+pub fn ra_resolve_phi_copies(
+  m: IrModule,
+  ra: RegAllocResult,
+  pred: i64,
+  succ: i64,
+  out_dk: VecI64,
+  out_dv: VecI64,
+  out_sk: VecI64,
+  out_sv: VecI64
+) -> void {
+  let scratch: i64 = ra_scratch_gpr(ra.arch)
+  let p_dk: VecI64 = vec_i64_new()
+  let p_dv: VecI64 = vec_i64_new()
+  let p_sk: VecI64 = vec_i64_new()
+  let p_sv: VecI64 = vec_i64_new()
+  let done: VecI64 = vec_i64_new()
+
+  let s_ist: i64 = vec_i64_get(m.b_inst_start, succ)
+  let s_icn: i64 = vec_i64_get(m.b_inst_cnt, succ)
+  for k in 0..s_icn {
+    let iid: i64 = vec_i64_get(m.b_insts, s_ist + k)
+    if vec_i64_get(m.i_op, iid) != iop_phi() { break }
+    let dv: i64 = vec_i64_get(m.i_def, iid)
+    if dv < 0 { continue }
+    let ps: i64 = vec_i64_get(m.i_a, iid)
+    let pc: i64 = vec_i64_get(m.i_b, iid)
+    let mut sv: i64 = -1
+    for pi in 0..pc {
+      if vec_i64_get(m.phi_blk_pool, ps + pi) == pred {
+        sv = vec_i64_get(m.phi_val_pool, ps + pi)
+        break
+      }
+    }
+    if sv < 0 || sv == dv { continue }
+    let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+    let dloc: i64 = vec_i64_get(ra.v_loc_val, dv)
+    let sk: i64 = vec_i64_get(ra.v_loc_kind, sv)
+    let sloc: i64 = vec_i64_get(ra.v_loc_val, sv)
+    if dk == loc_none() || sk == loc_none() { continue }
+    # Ignore self-move
+    if dk == sk && dloc == sloc { continue }
+    # Handle constant source directly if iconst
+    let sdi: i64 = vec_i64_get(m.v_def_inst, sv)
+    if sdi >= 0 && vec_i64_get(m.i_op, sdi) == iop_iconst() {
+      vec_i64_push(p_dk, dk)
+      vec_i64_push(p_dv, dloc)
+      vec_i64_push(p_sk, loc_imm())
+      vec_i64_push(p_sv, vec_i64_get(m.i_a, sdi))
+      vec_i64_push(done, 0)
+    } else {
+      vec_i64_push(p_dk, dk)
+      vec_i64_push(p_dv, dloc)
+      vec_i64_push(p_sk, sk)
+      vec_i64_push(p_sv, sloc)
+      vec_i64_push(done, 0)
+    }
+  }
+
+  let n: i64 = vec_i64_len(p_dk)
+  let mut rem: i64 = n
+  let mut guard: i64 = 0
+  while rem > 0 && guard < (n * 4 + 16) {
+    guard = guard + 1
+    # 1. Try to emit any ready move whose dst is NOT read by another pending move
+    let mut emitted_ready: bool = false
+    for i in 0..n {
+      if vec_i64_get(done, i) != 0 { continue }
+      let dk: i64 = vec_i64_get(p_dk, i)
+      let dv: i64 = vec_i64_get(p_dv, i)
+      let mut blocked: bool = false
+      for j in 0..n {
+        if j == i || vec_i64_get(done, j) != 0 { continue }
+        if vec_i64_get(p_sk, j) == dk && vec_i64_get(p_sv, j) == dv {
+          blocked = true
+          break
+        }
+      }
+      if !blocked {
+        vec_i64_push(out_dk, dk)
+        vec_i64_push(out_dv, dv)
+        vec_i64_push(out_sk, vec_i64_get(p_sk, i))
+        vec_i64_push(out_sv, vec_i64_get(p_sv, i))
+        vec_i64_set(done, i, 1)
+        rem = rem - 1
+        emitted_ready = true
+        break
+      }
+    }
+    if !emitted_ready {
+      # 2. Break cycle: save dst of first pending move into scratch, rewrite sources
+      let mut cyc: i64 = -1
+      for i in 0..n {
+        if vec_i64_get(done, i) == 0 { cyc = i; break }
+      }
+      if cyc < 0 { break }
+      let dk: i64 = vec_i64_get(p_dk, cyc)
+      let dv: i64 = vec_i64_get(p_dv, cyc)
+      vec_i64_push(out_dk, loc_gpr())
+      vec_i64_push(out_dv, scratch)
+      vec_i64_push(out_sk, dk)
+      vec_i64_push(out_sv, dv)
+      for j in 0..n {
+        if vec_i64_get(done, j) == 0 {
+          if vec_i64_get(p_sk, j) == dk && vec_i64_get(p_sv, j) == dv {
+            vec_i64_set(p_sk, j, loc_gpr())
+            vec_i64_set(p_sv, j, scratch)
+          }
+        }
+      }
+    }
+  }
+
+  vec_i64_free(p_dk)
+  vec_i64_free(p_dv)
+  vec_i64_free(p_sk)
+  vec_i64_free(p_sv)
+  vec_i64_free(done)
+}

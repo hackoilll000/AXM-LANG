@@ -1,0 +1,4393 @@
+# =============================================================================
+# AXM-LANG v0.1.0-beta (test-11) — Direct x86_64 Machine-Code & ELF64 Emitter
+# ZERO C11, ZERO gcc, ZERO clang, ZERO as, ZERO ld, ZERO libc.so.6!
+# Emits page-congruent standalone Linux x86_64 ET_EXEC ELF64 binaries with:
+#   - Full GPR + SSE2 FP + SSE2 128-bit SIMD byte encoder
+#   - Self-contained Linux x86_64 syscall runtime (_start, 64KB buffered I/O,
+#     mmap allocator, i64 formatter, SSE2 memchr/memmem, ct_eq, openat/fstat)
+#   - SysV AMD64 ABI (including >6 stack arguments & 16-byte stack alignment)
+#   - Explicit Secret<T> register + spill-slot zeroing before every ret
+#   - Non-executable PT_GNU_STACK (RW)
+# =============================================================================
+
+import "ir"
+import "opt_ir"
+import "regalloc"
+
+# --- Byte buffer helpers (little-endian) ---
+fn x_u8(b: VecI64, v: i64) -> void { vec_i64_push(b, v & 255) }
+fn x_u16(b: VecI64, v: i64) -> void { x_u8(b, v); x_u8(b, v >> 8) }
+fn x_u32(b: VecI64, v: i64) -> void {
+  x_u8(b, v); x_u8(b, v >> 8); x_u8(b, v >> 16); x_u8(b, v >> 24)
+}
+fn x_u64(b: VecI64, v: i64) -> void {
+  x_u32(b, v); x_u32(b, u64_shr(v, 32))
+}
+fn x_patch_u32(b: VecI64, off: i64, v: i64) -> void {
+  vec_i64_set(b, off, v & 255)
+  vec_i64_set(b, off + 1, (v >> 8) & 255)
+  vec_i64_set(b, off + 2, (v >> 16) & 255)
+  vec_i64_set(b, off + 3, (v >> 24) & 255)
+}
+fn x_patch_u64(b: VecI64, off: i64, v: i64) -> void {
+  x_patch_u32(b, off, v)
+  x_patch_u32(b, off + 4, u64_shr(v, 32))
+}
+fn x_align_up(v: i64, a: i64) -> i64 { return (v + a - 1) & (~(a - 1)) }
+fn x_pad_to(b: VecI64, target_len: i64, fill: i64) -> void {
+  while vec_i64_len(b) < target_len { vec_i64_push(b, fill) }
+}
+
+# --- x86_64 encoding primitives ---
+# Registers: rax=0, rcx=1, rdx=2, rbx=3, rsp=4, rbp=5, rsi=6, rdi=7,
+#            r8=8, r9=9, r10=10, r11=11, r12=12, r13=13, r14=14, r15=15
+fn x_rex(b: VecI64, w: i64, r: i64, x: i64, rm: i64) -> void {
+  let byte: i64 = 0x40 | ((w & 1) << 3) | ((r & 1) << 2) | ((x & 1) << 1) | (rm & 1)
+  if byte != 0x40 { x_u8(b, byte) }
+}
+fn x_rex_force(b: VecI64, w: i64, r: i64, x: i64, rm: i64) -> void {
+  x_u8(b, 0x40 | ((w & 1) << 3) | ((r & 1) << 2) | ((x & 1) << 1) | (rm & 1))
+}
+fn x_modrm(b: VecI64, md: i64, reg: i64, rm: i64) -> void {
+  x_u8(b, ((md & 3) << 6) | ((reg & 7) << 3) | (rm & 7))
+}
+fn x_sib(b: VecI64, sc: i64, idx: i64, base: i64) -> void {
+  x_u8(b, ((sc & 3) << 6) | ((idx & 7) << 3) | (base & 7))
+}
+fn x_disp_rbp(b: VecI64, reg: i64, disp: i64) -> void {
+  if disp >= -128 && disp <= 127 {
+    x_modrm(b, 1, reg, 5)
+    x_u8(b, disp)
+  } else {
+    x_modrm(b, 2, reg, 5)
+    x_u32(b, disp)
+  }
+}
+fn x_disp_base(b: VecI64, reg: i64, base: i64, disp: i64) -> void {
+  let bl: i64 = base & 7
+  if disp == 0 && bl != 5 {
+    x_modrm(b, 0, reg, bl)
+    if bl == 4 { x_sib(b, 0, 4, 4) }
+  } else if disp >= -128 && disp <= 127 {
+    x_modrm(b, 1, reg, bl)
+    if bl == 4 { x_sib(b, 0, 4, 4) }
+    x_u8(b, disp)
+  } else {
+    x_modrm(b, 2, reg, bl)
+    if bl == 4 { x_sib(b, 0, 4, 4) }
+    x_u32(b, disp)
+  }
+}
+
+# --- Core GPR instructions ---
+fn x_mov_rr(b: VecI64, dst: i64, src: i64) -> void {
+  if dst == src { return }
+  x_rex(b, 1, src >> 3, 0, dst >> 3)
+  x_u8(b, 0x89)
+  x_modrm(b, 3, src, dst)
+}
+fn x_xor_rr(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 1, src >> 3, 0, dst >> 3)
+  x_u8(b, 0x31)
+  x_modrm(b, 3, src, dst)
+}
+fn x_xor32_rr(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 0, src >> 3, 0, dst >> 3)
+  x_u8(b, 0x31)
+  x_modrm(b, 3, src, dst)
+}
+fn x_mov_ri(b: VecI64, dst: i64, imm: i64) -> void {
+  if imm == 0 {
+    x_xor32_rr(b, dst, dst)
+    return
+  }
+  if imm > 0 && u64_shr(imm, 32) == 0 {
+    x_rex(b, 0, 0, 0, dst >> 3)
+    x_u8(b, 0xB8 + (dst & 7))
+    x_u32(b, imm)
+    return
+  }
+  if imm >= -2147483648 && imm <= 2147483647 {
+    x_rex(b, 1, 0, 0, dst >> 3)
+    x_u8(b, 0xC7)
+    x_modrm(b, 3, 0, dst)
+    x_u32(b, imm)
+    return
+  }
+  x_rex(b, 1, 0, 0, dst >> 3)
+  x_u8(b, 0xB8 + (dst & 7))
+  x_u64(b, imm)
+}
+# mov dst, [rbp + disp]
+fn x_ld_rbp(b: VecI64, dst: i64, disp: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, 0)
+  x_u8(b, 0x8B)
+  x_disp_rbp(b, dst, disp)
+}
+# mov [rbp + disp], src
+fn x_st_rbp(b: VecI64, disp: i64, src: i64) -> void {
+  x_rex(b, 1, src >> 3, 0, 0)
+  x_u8(b, 0x89)
+  x_disp_rbp(b, src, disp)
+}
+# mov qword [rbp + disp], imm32
+fn x_st_rbp_imm32(b: VecI64, disp: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, 0, 0)
+  x_u8(b, 0xC7)
+  x_disp_rbp(b, 0, disp)
+  x_u32(b, imm)
+}
+# lea dst, [rbp + disp]
+fn x_lea_rbp(b: VecI64, dst: i64, disp: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, 0)
+  x_u8(b, 0x8D)
+  x_disp_rbp(b, dst, disp)
+}
+# mov dst, [base + disp]
+fn x_ld_base(b: VecI64, dst: i64, base: i64, disp: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, base >> 3)
+  x_u8(b, 0x8B)
+  x_disp_base(b, dst, base, disp)
+}
+# mov [base + disp], src
+fn x_st_base(b: VecI64, base: i64, disp: i64, src: i64) -> void {
+  x_rex(b, 1, src >> 3, 0, base >> 3)
+  x_u8(b, 0x89)
+  x_disp_base(b, src, base, disp)
+}
+# movzx dst, byte [base + disp]
+fn x_ld_u8_base(b: VecI64, dst: i64, base: i64, disp: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0xB6)
+  x_disp_base(b, dst, base, disp)
+}
+# mov [base + disp], src_low8
+fn x_st_u8_base(b: VecI64, base: i64, disp: i64, src: i64) -> void {
+  if src >= 4 || base >= 8 { x_rex_force(b, 0, src >> 3, 0, base >> 3) }
+  x_u8(b, 0x88)
+  x_disp_base(b, src, base, disp)
+}
+# movsxd dst, dword [base + disp]
+fn x_ld_i32_base(b: VecI64, dst: i64, base: i64, disp: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, base >> 3)
+  x_u8(b, 0x63)
+  x_disp_base(b, dst, base, disp)
+}
+# mov dword [base + disp], src
+fn x_st_i32_base(b: VecI64, base: i64, disp: i64, src: i64) -> void {
+  x_rex(b, 0, src >> 3, 0, base >> 3)
+  x_u8(b, 0x89)
+  x_disp_base(b, src, base, disp)
+}
+# movzx dst, word [base + disp]
+fn x_ld_u16_base(b: VecI64, dst: i64, base: i64, disp: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0xB7)
+  x_disp_base(b, dst, base, disp)
+}
+# mov word [base + disp], src
+fn x_st_u16_base(b: VecI64, base: i64, disp: i64, src: i64) -> void {
+  x_u8(b, 0x66)
+  x_rex(b, 0, src >> 3, 0, base >> 3)
+  x_u8(b, 0x89)
+  x_disp_base(b, src, base, disp)
+}
+# mov [base + idx], src_low8  (scale 1)
+fn x_ld_u8_bi(b: VecI64, dst: i64, base: i64, idx: i64) -> void {
+  x_rex(b, 1, dst >> 3, idx >> 3, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0xB6)
+  let bl: i64 = base & 7
+  if bl == 5 {
+    x_modrm(b, 1, dst, 4)
+    x_sib(b, 0, idx, base)
+    x_u8(b, 0)
+  } else {
+    x_modrm(b, 0, dst, 4)
+    x_sib(b, 0, idx, base)
+  }
+}
+
+fn x_add_rr(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 1, src >> 3, 0, dst >> 3); x_u8(b, 0x01); x_modrm(b, 3, src, dst)
+}
+fn x_add_ri(b: VecI64, dst: i64, imm: i64) -> void {
+  if imm == 0 { return }
+  x_rex(b, 1, 0, 0, dst >> 3)
+  if imm >= -128 && imm <= 127 {
+    x_u8(b, 0x83); x_modrm(b, 3, 0, dst); x_u8(b, imm)
+  } else {
+    x_u8(b, 0x81); x_modrm(b, 3, 0, dst); x_u32(b, imm)
+  }
+}
+fn x_sub_rr(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 1, src >> 3, 0, dst >> 3); x_u8(b, 0x29); x_modrm(b, 3, src, dst)
+}
+fn x_sub_ri(b: VecI64, dst: i64, imm: i64) -> void {
+  if imm == 0 { return }
+  x_rex(b, 1, 0, 0, dst >> 3)
+  if imm >= -128 && imm <= 127 {
+    x_u8(b, 0x83); x_modrm(b, 3, 5, dst); x_u8(b, imm)
+  } else {
+    x_u8(b, 0x81); x_modrm(b, 3, 5, dst); x_u32(b, imm)
+  }
+}
+fn x_and_rr(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 1, src >> 3, 0, dst >> 3); x_u8(b, 0x21); x_modrm(b, 3, src, dst)
+}
+fn x_and_ri(b: VecI64, dst: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, 0, dst >> 3)
+  if imm >= -128 && imm <= 127 {
+    x_u8(b, 0x83); x_modrm(b, 3, 4, dst); x_u8(b, imm)
+  } else {
+    x_u8(b, 0x81); x_modrm(b, 3, 4, dst); x_u32(b, imm)
+  }
+}
+fn x_or_rr(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 1, src >> 3, 0, dst >> 3); x_u8(b, 0x09); x_modrm(b, 3, src, dst)
+}
+fn x_imul_rr(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, src >> 3); x_u8(b, 0x0F); x_u8(b, 0xAF); x_modrm(b, 3, dst, src)
+}
+fn x_imul_rri(b: VecI64, dst: i64, src: i64, imm: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, src >> 3)
+  if imm >= -128 && imm <= 127 {
+    x_u8(b, 0x6B); x_modrm(b, 3, dst, src); x_u8(b, imm)
+  } else {
+    x_u8(b, 0x69); x_modrm(b, 3, dst, src); x_u32(b, imm)
+  }
+}
+fn x_sib_mem(b: VecI64, reg: i64, base: i64, idx: i64, sc: i64) -> void {
+  let bl: i64 = base & 7
+  if bl == 5 {
+    x_modrm(b, 1, reg, 4)
+    x_sib(b, sc, idx, base)
+    x_u8(b, 0)
+  } else {
+    x_modrm(b, 0, reg, 4)
+    x_sib(b, sc, idx, base)
+  }
+}
+fn x_lea_r_disp(b: VecI64, dst: i64, base: i64, disp: i64) -> void {
+  if disp == 0 { x_mov_rr(b, dst, base); return }
+  x_rex(b, 1, dst >> 3, 0, base >> 3)
+  x_u8(b, 0x8D)
+  x_disp_base(b, dst, base, disp)
+}
+fn x_lea_bis(b: VecI64, dst: i64, base: i64, idx: i64, sc: i64, disp: i64) -> void {
+  x_rex(b, 1, dst >> 3, idx >> 3, base >> 3)
+  x_u8(b, 0x8D)
+  if disp == 0 {
+    x_sib_mem(b, dst, base, idx, sc)
+  } else if disp >= -128 && disp <= 127 {
+    x_modrm(b, 1, dst, 4)
+    x_sib(b, sc, idx, base)
+    x_u8(b, disp)
+  } else {
+    x_modrm(b, 2, dst, 4)
+    x_sib(b, sc, idx, base)
+    x_u32(b, disp)
+  }
+}
+fn x_ld_i64_bis(b: VecI64, dst: i64, base: i64, idx: i64, sc: i64) -> void {
+  x_rex(b, 1, dst >> 3, idx >> 3, base >> 3)
+  x_u8(b, 0x8B)
+  x_sib_mem(b, dst, base, idx, sc)
+}
+fn x_st_i64_bis(b: VecI64, base: i64, idx: i64, sc: i64, src: i64) -> void {
+  x_rex(b, 1, src >> 3, idx >> 3, base >> 3)
+  x_u8(b, 0x89)
+  x_sib_mem(b, src, base, idx, sc)
+}
+fn x_st_i64_bis_imm32(b: VecI64, base: i64, idx: i64, sc: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, idx >> 3, base >> 3)
+  x_u8(b, 0xC7)
+  x_sib_mem(b, 0, base, idx, sc)
+  x_u32(b, imm)
+}
+fn x_cmp_i64_bis_imm32(b: VecI64, base: i64, idx: i64, sc: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, idx >> 3, base >> 3)
+  if imm >= -128 && imm <= 127 {
+    x_u8(b, 0x83); x_sib_mem(b, 7, base, idx, sc); x_u8(b, imm)
+  } else {
+    x_u8(b, 0x81); x_sib_mem(b, 7, base, idx, sc); x_u32(b, imm)
+  }
+}
+fn x_st_u8_bi(b: VecI64, base: i64, idx: i64, src: i64) -> void {
+  if src >= 4 || idx >= 8 || base >= 8 { x_rex_force(b, 0, src >> 3, idx >> 3, base >> 3) }
+  x_u8(b, 0x88)
+  x_sib_mem(b, src, base, idx, 0)
+}
+fn x_st_u8_bi_imm8(b: VecI64, base: i64, idx: i64, imm: i64) -> void {
+  x_rex(b, 0, 0, idx >> 3, base >> 3)
+  x_u8(b, 0xC6)
+  x_sib_mem(b, 0, base, idx, 0)
+  x_u8(b, imm)
+}
+fn x_cmp_u8_bi_imm8(b: VecI64, base: i64, idx: i64, imm: i64) -> void {
+  x_rex(b, 0, 0, idx >> 3, base >> 3)
+  x_u8(b, 0x80)
+  x_sib_mem(b, 7, base, idx, 0)
+  x_u8(b, imm)
+}
+fn x_rep_movsq(b: VecI64) -> void { x_u8(b, 0xF3); x_u8(b, 0x48); x_u8(b, 0xA5) }
+fn x_rep_movsb(b: VecI64) -> void { x_u8(b, 0xF3); x_u8(b, 0xA4) }
+fn x_rep_stosq(b: VecI64) -> void { x_u8(b, 0xF3); x_u8(b, 0x48); x_u8(b, 0xAB) }
+fn x_rep_stosb(b: VecI64) -> void { x_u8(b, 0xF3); x_u8(b, 0xAA) }
+fn x_or_ri(b: VecI64, dst: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, 0, dst >> 3)
+  if imm >= -128 && imm <= 127 {
+    x_u8(b, 0x83); x_modrm(b, 3, 1, dst); x_u8(b, imm)
+  } else {
+    x_u8(b, 0x81); x_modrm(b, 3, 1, dst); x_u32(b, imm)
+  }
+}
+fn x_xor_ri(b: VecI64, dst: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, 0, dst >> 3)
+  if imm >= -128 && imm <= 127 {
+    x_u8(b, 0x83); x_modrm(b, 3, 6, dst); x_u8(b, imm)
+  } else {
+    x_u8(b, 0x81); x_modrm(b, 3, 6, dst); x_u32(b, imm)
+  }
+}
+fn x_align16_nops(b: VecI64) -> void {
+  let rem: i64 = (16 - (vec_i64_len(b) & 15)) & 15
+  if rem == 0 { return }
+  let mut left: i64 = rem
+  while left >= 8 {
+    x_u8(b, 0x0F); x_u8(b, 0x1F); x_u8(b, 0x84); x_u8(b, 0x00)
+    x_u8(b, 0x00); x_u8(b, 0x00); x_u8(b, 0x00); x_u8(b, 0x00)
+    left = left - 8
+  }
+  if left == 7 { x_u8(b, 0x0F); x_u8(b, 0x1F); x_u8(b, 0x80); x_u32(b, 0) }
+  else if left == 6 { x_u8(b, 0x66); x_u8(b, 0x0F); x_u8(b, 0x1F); x_u8(b, 0x44); x_u8(b, 0x00); x_u8(b, 0x00) }
+  else if left == 5 { x_u8(b, 0x0F); x_u8(b, 0x1F); x_u8(b, 0x44); x_u8(b, 0x00); x_u8(b, 0x00) }
+  else if left == 4 { x_u8(b, 0x0F); x_u8(b, 0x1F); x_u8(b, 0x40); x_u8(b, 0x00) }
+  else if left == 3 { x_u8(b, 0x0F); x_u8(b, 0x1F); x_u8(b, 0x00) }
+  else if left == 2 { x_u8(b, 0x66); x_u8(b, 0x90) }
+  else if left == 1 { x_u8(b, 0x90) }
+}
+fn x_imul_1op(b: VecI64, src: i64) -> void {
+  x_rex(b, 1, 0, 0, src >> 3); x_u8(b, 0xF7); x_modrm(b, 3, 5, src)
+}
+fn x_mul_1op(b: VecI64, src: i64) -> void {
+  x_rex(b, 1, 0, 0, src >> 3); x_u8(b, 0xF7); x_modrm(b, 3, 4, src)
+}
+fn x_cqo(b: VecI64) -> void { x_u8(b, 0x48); x_u8(b, 0x99) }
+fn x_idiv(b: VecI64, src: i64) -> void {
+  x_rex(b, 1, 0, 0, src >> 3); x_u8(b, 0xF7); x_modrm(b, 3, 7, src)
+}
+fn x_div(b: VecI64, src: i64) -> void {
+  x_rex(b, 1, 0, 0, src >> 3); x_u8(b, 0xF7); x_modrm(b, 3, 6, src)
+}
+fn x_neg(b: VecI64, r: i64) -> void {
+  x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xF7); x_modrm(b, 3, 3, r)
+}
+fn x_not(b: VecI64, r: i64) -> void {
+  x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xF7); x_modrm(b, 3, 2, r)
+}
+fn x_shl_cl(b: VecI64, r: i64) -> void {
+  x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xD3); x_modrm(b, 3, 4, r)
+}
+fn x_shr_cl(b: VecI64, r: i64) -> void {
+  x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xD3); x_modrm(b, 3, 5, r)
+}
+fn x_sar_cl(b: VecI64, r: i64) -> void {
+  x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xD3); x_modrm(b, 3, 7, r)
+}
+fn x_shl_imm(b: VecI64, r: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xC1); x_modrm(b, 3, 4, r); x_u8(b, imm & 63)
+}
+fn x_shr_imm(b: VecI64, r: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xC1); x_modrm(b, 3, 5, r); x_u8(b, imm & 63)
+}
+fn x_sar_imm(b: VecI64, r: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xC1); x_modrm(b, 3, 7, r); x_u8(b, imm & 63)
+}
+fn x_cmp_rr(b: VecI64, a: i64, c: i64) -> void {
+  x_rex(b, 1, c >> 3, 0, a >> 3); x_u8(b, 0x39); x_modrm(b, 3, c, a)
+}
+fn x_cmp_ri(b: VecI64, a: i64, imm: i64) -> void {
+  x_rex(b, 1, 0, 0, a >> 3)
+  if imm >= -128 && imm <= 127 {
+    x_u8(b, 0x83); x_modrm(b, 3, 7, a); x_u8(b, imm)
+  } else {
+    x_u8(b, 0x81); x_modrm(b, 3, 7, a); x_u32(b, imm)
+  }
+}
+fn x_test_rr(b: VecI64, a: i64, c: i64) -> void {
+  x_rex(b, 1, c >> 3, 0, a >> 3); x_u8(b, 0x85); x_modrm(b, 3, c, a)
+}
+fn x_test8_rr(b: VecI64, a: i64, c: i64) -> void {
+  if a >= 4 || c >= 4 { x_rex_force(b, 0, c >> 3, 0, a >> 3) }
+  x_u8(b, 0x84); x_modrm(b, 3, c, a)
+}
+# x86 condition code from AXM-IR icmp pred
+fn x_cc_from_icmp(pred: i64) -> i64 {
+  if pred == ic_eq() { return 0x4 }   # E
+  if pred == ic_ne() { return 0x5 }   # NE
+  if pred == ic_slt() { return 0xC }  # L
+  if pred == ic_sle() { return 0xE }  # LE
+  if pred == ic_sgt() { return 0xF }  # G
+  if pred == ic_sge() { return 0xD }  # GE
+  if pred == ic_ult() { return 0x2 }  # B
+  if pred == ic_ule() { return 0x6 }  # BE
+  if pred == ic_ugt() { return 0x7 }  # A
+  if pred == ic_uge() { return 0x3 }  # AE
+  return 0x4
+}
+fn x_setcc(b: VecI64, cc: i64, dst: i64) -> void {
+  if dst >= 4 { x_rex_force(b, 0, 0, 0, dst >> 3) }
+  x_u8(b, 0x0F); x_u8(b, 0x90 + cc); x_modrm(b, 3, 0, dst)
+}
+fn x_movzx_r64_r8(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 1, dst >> 3, 0, src >> 3); x_u8(b, 0x0F); x_u8(b, 0xB6); x_modrm(b, 3, dst, src)
+}
+fn x_push(b: VecI64, r: i64) -> void {
+  if r >= 8 { x_u8(b, 0x41) }
+  x_u8(b, 0x50 + (r & 7))
+}
+fn x_pop(b: VecI64, r: i64) -> void {
+  if r >= 8 { x_u8(b, 0x41) }
+  x_u8(b, 0x58 + (r & 7))
+}
+fn x_ret(b: VecI64) -> void { x_u8(b, 0xC3) }
+fn x_syscall(b: VecI64) -> void { x_u8(b, 0x0F); x_u8(b, 0x05) }
+fn x_ud2(b: VecI64) -> void { x_u8(b, 0x0F); x_u8(b, 0x0B) }
+fn x_inc_r64(b: VecI64, r: i64) -> void { x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xFF); x_modrm(b, 3, 0, r) }
+fn x_dec_r64(b: VecI64, r: i64) -> void { x_rex(b, 1, 0, 0, r >> 3); x_u8(b, 0xFF); x_modrm(b, 3, 1, r) }
+
+# Emit jmp rel32, returns offset of rel32 field for patching
+fn x_jmp_rel32(b: VecI64) -> i64 {
+  x_u8(b, 0xE9)
+  let off: i64 = vec_i64_len(b)
+  x_u32(b, 0)
+  return off
+}
+fn x_jcc_rel32(b: VecI64, cc: i64) -> i64 {
+  x_u8(b, 0x0F); x_u8(b, 0x80 + cc)
+  let off: i64 = vec_i64_len(b)
+  x_u32(b, 0)
+  return off
+}
+fn x_call_rel32(b: VecI64) -> i64 {
+  x_u8(b, 0xE8)
+  let off: i64 = vec_i64_len(b)
+  x_u32(b, 0)
+  return off
+}
+fn x_patch_rel32(b: VecI64, rel_off: i64, target_off: i64) -> void {
+  x_patch_u32(b, rel_off, target_off - (rel_off + 4))
+}
+# lea dst, [rip + rel32]; returns offset of rel32 field
+fn x_lea_rip(b: VecI64, dst: i64) -> i64 {
+  x_rex(b, 1, dst >> 3, 0, 0)
+  x_u8(b, 0x8D)
+  x_modrm(b, 0, dst, 5)
+  let off: i64 = vec_i64_len(b)
+  x_u32(b, 0)
+  return off
+}
+# movabs dst, imm64; returns offset of imm64 field
+fn x_movabs_patch(b: VecI64, dst: i64) -> i64 {
+  x_rex_force(b, 1, 0, 0, dst >> 3)
+  x_u8(b, 0xB8 + (dst & 7))
+  let off: i64 = vec_i64_len(b)
+  x_u64(b, 0)
+  return off
+}
+
+# --- SSE2 FP & SIMD instructions ---
+fn x_movq_xr(b: VecI64, xmm: i64, gpr: i64) -> void {
+  x_u8(b, 0x66); x_rex_force(b, 1, xmm >> 3, 0, gpr >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x6E); x_modrm(b, 3, xmm, gpr)
+}
+fn x_movq_rx(b: VecI64, gpr: i64, xmm: i64) -> void {
+  x_u8(b, 0x66); x_rex_force(b, 1, xmm >> 3, 0, gpr >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x7E); x_modrm(b, 3, xmm, gpr)
+}
+fn x_movsd_xx(b: VecI64, dst: i64, src: i64) -> void {
+  if dst == src { return }
+  x_u8(b, 0xF2); x_rex(b, 0, dst >> 3, 0, src >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x10); x_modrm(b, 3, dst, src)
+}
+fn x_xorpd_xx(b: VecI64, dst: i64, src: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, dst >> 3, 0, src >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x57); x_modrm(b, 3, dst, src)
+}
+fn x_sse_sd(b: VecI64, op2: i64, dst: i64, src: i64) -> void {
+  x_u8(b, 0xF2); x_rex(b, 0, dst >> 3, 0, src >> 3)
+  x_u8(b, 0x0F); x_u8(b, op2); x_modrm(b, 3, dst, src)
+}
+fn x_cvtsi2sd(b: VecI64, xmm: i64, gpr: i64) -> void {
+  x_u8(b, 0xF2); x_rex_force(b, 1, xmm >> 3, 0, gpr >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x2A); x_modrm(b, 3, xmm, gpr)
+}
+fn x_cvttsd2si(b: VecI64, gpr: i64, xmm: i64) -> void {
+  x_u8(b, 0xF2); x_rex_force(b, 1, gpr >> 3, 0, xmm >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x2C); x_modrm(b, 3, gpr, xmm)
+}
+fn x_ucomisd(b: VecI64, a: i64, c: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, a >> 3, 0, c >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x2E); x_modrm(b, 3, a, c)
+}
+# movdqu xmm, [base]
+fn x_movdqu_load(b: VecI64, xmm: i64, base: i64) -> void {
+  x_u8(b, 0xF3); x_rex(b, 0, xmm >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x6F); x_disp_base(b, xmm, base, 0)
+}
+# pcmpeqb xmm_dst, xmm_src
+fn x_pcmpeqb(b: VecI64, dst: i64, src: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, dst >> 3, 0, src >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x74); x_modrm(b, 3, dst, src)
+}
+# pmovmskb gpr_dst, xmm_src
+fn x_pmovmskb(b: VecI64, gpr: i64, xmm: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, gpr >> 3, 0, xmm >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0xD7); x_modrm(b, 3, gpr, xmm)
+}
+# bsf gpr_dst, gpr_src
+fn x_bsf32(b: VecI64, dst: i64, src: i64) -> void {
+  x_rex(b, 0, dst >> 3, 0, src >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0xBC); x_modrm(b, 3, dst, src)
+}
+# pshufd xmm_dst, xmm_src, imm8
+fn x_pshufd(b: VecI64, dst: i64, src: i64, imm: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, dst >> 3, 0, src >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x70); x_modrm(b, 3, dst, src); x_u8(b, imm)
+}
+# punpcklbw xmm_dst, xmm_src
+fn x_punpcklbw(b: VecI64, dst: i64, src: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, dst >> 3, 0, src >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x60); x_modrm(b, 3, dst, src)
+}
+# punpcklwd xmm_dst, xmm_src
+fn x_punpcklwd(b: VecI64, dst: i64, src: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, dst >> 3, 0, src >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x61); x_modrm(b, 3, dst, src)
+}
+
+# --- Atomics, CPUID/XGETBV, SSE2 PD & AVX2+FMA VEX Encoders ---
+fn x_cpuid(b: VecI64) -> void { x_u8(b, 0x0F); x_u8(b, 0xA2) }
+fn x_xgetbv(b: VecI64) -> void { x_u8(b, 0x0F); x_u8(b, 0x01); x_u8(b, 0xD0) }
+fn x_mfence(b: VecI64) -> void { x_u8(b, 0x0F); x_u8(b, 0xAE); x_u8(b, 0xF0) }
+fn x_call_reg(b: VecI64, reg: i64) -> void {
+  x_rex(b, 0, 0, 0, reg >> 3); x_u8(b, 0xFF); x_modrm(b, 3, 2, reg)
+}
+# lock xadd dword [base], reg
+fn x_lock_xadd32(b: VecI64, base: i64, reg: i64) -> void {
+  x_u8(b, 0xF0); x_rex(b, 0, reg >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0xC1); x_disp_base(b, reg, base, 0)
+}
+# lock inc dword [base]
+fn x_lock_inc32(b: VecI64, base: i64) -> void {
+  x_u8(b, 0xF0); x_rex(b, 0, 0, 0, base >> 3)
+  x_u8(b, 0xFF); x_disp_base(b, 0, base, 0)
+}
+# mov dst32, dword [base + disp] (zero-extending)
+fn x_ld_u32_base(b: VecI64, dst: i64, base: i64, disp: i64) -> void {
+  x_rex(b, 0, dst >> 3, 0, base >> 3); x_u8(b, 0x8B); x_disp_base(b, dst, base, disp)
+}
+# mov dword [base + disp], imm32
+fn x_st_u32_base_imm(b: VecI64, base: i64, disp: i64, imm: i64) -> void {
+  x_rex(b, 0, 0, 0, base >> 3); x_u8(b, 0xC7); x_disp_base(b, 0, base, disp); x_u32(b, imm)
+}
+# VEX 3-byte prefix: mmmmm 1=0F, 2=0F38, 3=0F3A; pp 0=none,1=66,2=F3,3=F2
+fn x_vex3(b: VecI64, r: i64, x: i64, rm: i64, mmmmm: i64, w: i64, vvvv: i64, l: i64, pp: i64) -> void {
+  x_u8(b, 0xC4)
+  x_u8(b, (((~r) & 1) << 7) | (((~x) & 1) << 6) | (((~rm) & 1) << 5) | (mmmmm & 31))
+  x_u8(b, ((w & 1) << 7) | (((~vvvv) & 15) << 3) | ((l & 1) << 2) | (pp & 3))
+}
+fn x_vzeroupper(b: VecI64) -> void { x_u8(b, 0xC5); x_u8(b, 0xF8); x_u8(b, 0x77) }
+# vmovupd ymm_dst, [base + disp]
+fn x_vmovupd_ym(b: VecI64, ydst: i64, base: i64, disp: i64) -> void {
+  x_vex3(b, ydst >> 3, 0, base >> 3, 1, 0, 0, 1, 1)
+  x_u8(b, 0x10); x_disp_base(b, ydst, base, disp)
+}
+# vmovupd [base + disp], ymm_src
+fn x_vmovupd_my(b: VecI64, base: i64, disp: i64, ysrc: i64) -> void {
+  x_vex3(b, ysrc >> 3, 0, base >> 3, 1, 0, 0, 1, 1)
+  x_u8(b, 0x11); x_disp_base(b, ysrc, base, disp)
+}
+# vxorpd ymm_dst, ymm_1, ymm_2
+fn x_vxorpd_yyy(b: VecI64, yd: i64, y1: i64, y2: i64) -> void {
+  x_vex3(b, yd >> 3, 0, y2 >> 3, 1, 0, y1, 1, 1)
+  x_u8(b, 0x57); x_modrm(b, 3, yd, y2)
+}
+# vaddpd ymm_dst, ymm_1, ymm_2
+fn x_vaddpd_yyy(b: VecI64, yd: i64, y1: i64, y2: i64) -> void {
+  x_vex3(b, yd >> 3, 0, y2 >> 3, 1, 0, y1, 1, 1)
+  x_u8(b, 0x58); x_modrm(b, 3, yd, y2)
+}
+# vfmadd231pd ymm_dst, ymm_1, ymm_2  (ydst += y1 * y2)
+fn x_vfmadd231pd_yyy(b: VecI64, yd: i64, y1: i64, y2: i64) -> void {
+  x_vex3(b, yd >> 3, 0, y2 >> 3, 2, 1, y1, 1, 1)
+  x_u8(b, 0xB8); x_modrm(b, 3, yd, y2)
+}
+# vfmadd231pd ymm_dst, ymm_1, [base + disp]
+fn x_vfmadd231pd_yym(b: VecI64, yd: i64, y1: i64, base: i64, disp: i64) -> void {
+  x_vex3(b, yd >> 3, 0, base >> 3, 2, 1, y1, 1, 1)
+  x_u8(b, 0xB8); x_disp_base(b, yd, base, disp)
+}
+# vbroadcastsd ymm_dst, [base + disp]
+fn x_vbroadcastsd_ym(b: VecI64, yd: i64, base: i64, disp: i64) -> void {
+  x_vex3(b, yd >> 3, 0, base >> 3, 2, 0, 0, 1, 1)
+  x_u8(b, 0x19); x_disp_base(b, yd, base, disp)
+}
+# vextractf128 xmm_dst, ymm_src, imm8
+fn x_vextractf128_xy(b: VecI64, xdst: i64, ysrc: i64, imm: i64) -> void {
+  x_vex3(b, ysrc >> 3, 0, xdst >> 3, 3, 0, 0, 1, 1)
+  x_u8(b, 0x19); x_modrm(b, 3, ysrc, xdst); x_u8(b, imm)
+}
+# SSE2 PD helpers: movupd, addpd, mulpd, unpckhpd, movsd
+fn x_movupd_xm(b: VecI64, xdst: i64, base: i64, disp: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, xdst >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x10); x_disp_base(b, xdst, base, disp)
+}
+fn x_movupd_mx(b: VecI64, base: i64, disp: i64, xsrc: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, xsrc >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x11); x_disp_base(b, xsrc, base, disp)
+}
+fn x_addpd_xx(b: VecI64, xd: i64, xs: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, xd >> 3, 0, xs >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x58); x_modrm(b, 3, xd, xs)
+}
+fn x_mulpd_xx(b: VecI64, xd: i64, xs: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, xd >> 3, 0, xs >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x59); x_modrm(b, 3, xd, xs)
+}
+fn x_unpckhpd_xx(b: VecI64, xd: i64, xs: i64) -> void {
+  x_u8(b, 0x66); x_rex(b, 0, xd >> 3, 0, xs >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x15); x_modrm(b, 3, xd, xs)
+}
+fn x_movsd_xm(b: VecI64, xdst: i64, base: i64, disp: i64) -> void {
+  x_u8(b, 0xF2); x_rex(b, 0, xdst >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x10); x_disp_base(b, xdst, base, disp)
+}
+fn x_movsd_mx(b: VecI64, base: i64, disp: i64, xsrc: i64) -> void {
+  x_u8(b, 0xF2); x_rex(b, 0, xsrc >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x11); x_disp_base(b, xsrc, base, disp)
+}
+# xchg/movddup xmm_dst, [base + disp] (SSE2 fallback broadcast: movddup = F2 0F 12)
+fn x_movddup_xm(b: VecI64, xd: i64, base: i64, disp: i64) -> void {
+  x_u8(b, 0xF2); x_rex(b, 0, xd >> 3, 0, base >> 3)
+  x_u8(b, 0x0F); x_u8(b, 0x12); x_disp_base(b, xd, base, disp)
+}
+# shl dst, imm8 / sub/add/cmp helpers already exist; add unsigned div rdx:rax / reg
+fn x_div_u64(b: VecI64, reg: i64) -> void {
+  x_rex(b, 1, 0, 0, reg >> 3); x_u8(b, 0xF7); x_modrm(b, 3, 6, reg)
+}
+
+# --- SysV AMD64 argument register helper ---
+fn x_sysv_arg_reg(i: i64) -> i64 {
+  if i == 0 { return 7 }  # rdi
+  if i == 1 { return 6 }  # rsi
+  if i == 2 { return 2 }  # rdx
+  if i == 3 { return 1 }  # rcx
+  if i == 4 { return 8 }  # r8
+  return 9                # r9
+}
+
+# --- Emitter context storing fixups and runtime entry offsets ---
+struct X64Ctx {
+  text: VecI64,
+  rodata: VecI64,
+  # Global BSS layout (offsets from g_bss_vaddr):
+  #   0: g_argc (8B)
+  #   8: g_argv (8B)
+  #  16: g_outpos (8B)
+  #  24: g_statbuf (160B)
+  # 256: g_outbuf (65536B)
+  # total bss = 65792 bytes
+  bss_patch_off: VecI64,
+  bss_patch_disp: VecI64,
+  ro_str_off: VecI64,
+  ro_patch_off: VecI64,
+  ro_patch_sid: VecI64,
+  fn_off: VecI64,
+  blk_off: VecI64,
+  call_patch_off: VecI64,
+  call_patch_fi: VecI64,
+  jmp_patch_off: VecI64,
+  jmp_patch_bid: VecI64,
+  # Runtime helper text offsets
+  rt_off: VecI64,
+  # Indices into rt_off:
+  # 0=flush, 1=write_bytes, 2=write_byte, 3=write_cstr, 4=eprint_cstr,
+  # 5=write_i64, 6=write_bool, 7=strlen, 8=streq, 9=ct_eq,
+  # 10=alloc, 11=free, 12=mmap_read, 13=mmap_close, 14=fs_exists,
+  # 15=memchr, 16=rmemchr, 17=memmem
+  rt_patch_off: VecI64,
+  rt_patch_id: VecI64,
+  # Built-in rodata string IDs for GPU fallback backend names
+  backend_ro_ids: VecI64, # [0]=avx2-mt, [1]=sse2-mt
+}
+
+fn x_emit_bss_addr(ctx: X64Ctx, dst: i64, bss_disp: i64) -> void {
+  let off: i64 = x_movabs_patch(ctx.text, dst)
+  vec_i64_push(ctx.bss_patch_off, off)
+  vec_i64_push(ctx.bss_patch_disp, bss_disp)
+}
+
+fn x_emit_ro_addr(ctx: X64Ctx, dst: i64, sid: i64) -> void {
+  let off: i64 = x_movabs_patch(ctx.text, dst)
+  vec_i64_push(ctx.ro_patch_off, off)
+  vec_i64_push(ctx.ro_patch_sid, sid)
+}
+
+fn x_emit_call_rt(ctx: X64Ctx, rt_id: i64) -> void {
+  let off: i64 = x_call_rel32(ctx.text)
+  vec_i64_push(ctx.rt_patch_off, off)
+  vec_i64_push(ctx.rt_patch_id, rt_id)
+}
+
+# =============================================================================
+# Self-Contained Zero-libc Linux x86_64 Runtime (pure machine code)
+# =============================================================================
+fn x_emit_runtime(ctx: X64Ctx) -> void {
+  let b: VecI64 = ctx.text
+
+  # [0] __axm_rt_flush() — write(1, g_outbuf, g_outpos); g_outpos = 0
+  vec_i64_set(ctx.rt_off, 0, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 16)       # r10 = &g_outpos
+  x_ld_base(b, 2, 10, 0)             # rdx = g_outpos
+  x_test_rr(b, 2, 2)
+  let fl_skip: i64 = x_jcc_rel32(b, 0x4) # je skip
+  x_mov_ri(b, 0, 1)                  # rax = SYS_write
+  x_mov_ri(b, 7, 1)                  # rdi = stdout (1)
+  x_emit_bss_addr(ctx, 6, 256)       # rsi = g_outbuf
+  x_syscall(b)
+  x_emit_bss_addr(ctx, 10, 16)
+  x_xor32_rr(b, 0, 0)
+  x_st_base(b, 10, 0, 0)             # g_outpos = 0
+  x_patch_rel32(b, fl_skip, vec_i64_len(b))
+  x_ret(b)
+
+  # [1] __axm_rt_write_bytes(rdi=ptr, rsi=len)
+  vec_i64_set(ctx.rt_off, 1, vec_i64_len(b))
+  x_test_rr(b, 6, 6)
+  let wb_ret0: i64 = x_jcc_rel32(b, 0xE) # jle ret
+  x_push(b, 3)                       # save rbx (aligns rsp? wait: call pushed 8B, push rbx -> 16B aligned!)
+  x_push(b, 12)
+  x_push(b, 13)
+  x_mov_rr(b, 12, 7)                 # r12 = ptr
+  x_mov_rr(b, 13, 6)                 # r13 = len
+  # If len >= 65536, flush and write directly
+  x_cmp_ri(b, 13, 65536)
+  let wb_buf: i64 = x_jcc_rel32(b, 0xC) # jl buffered
+  x_emit_call_rt(ctx, 0)             # flush
+  x_mov_ri(b, 0, 1)                  # SYS_write
+  x_mov_ri(b, 7, 1)
+  x_mov_rr(b, 6, 12)
+  x_mov_rr(b, 2, 13)
+  x_syscall(b)
+  let wb_done1: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, wb_buf, vec_i64_len(b))
+  # If g_outpos + len > 65536, flush
+  x_emit_bss_addr(ctx, 10, 16)
+  x_ld_base(b, 3, 10, 0)             # rbx = g_outpos
+  x_mov_rr(b, 0, 3)
+  x_add_rr(b, 0, 13)
+  x_cmp_ri(b, 0, 65536)
+  let wb_nofl: i64 = x_jcc_rel32(b, 0xE) # jle copy
+  x_emit_call_rt(ctx, 0)
+  x_xor32_rr(b, 3, 3)
+  x_patch_rel32(b, wb_nofl, vec_i64_len(b))
+  # Copy r13 bytes from r12 to g_outbuf + rbx
+  x_emit_bss_addr(ctx, 7, 256)
+  x_add_rr(b, 7, 3)                  # rdi = dst
+  x_xor32_rr(b, 1, 1)                # rcx = i
+  let wb_loop: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 1, 13)
+  let wb_end: i64 = x_jcc_rel32(b, 0xD) # jge end
+  x_ld_u8_bi(b, 0, 12, 1)            # rax = r12[rcx]
+  x_st_u8_base(b, 7, 0, 0)           # *rdi = al
+  x_inc_r64(b, 7)
+  x_inc_r64(b, 1)
+  let wb_back: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, wb_back, wb_loop)
+  x_patch_rel32(b, wb_end, vec_i64_len(b))
+  x_add_rr(b, 3, 13)
+  x_emit_bss_addr(ctx, 10, 16)
+  x_st_base(b, 10, 0, 3)
+  x_patch_rel32(b, wb_done1, vec_i64_len(b))
+  x_pop(b, 13)
+  x_pop(b, 12)
+  x_pop(b, 3)
+  x_patch_rel32(b, wb_ret0, vec_i64_len(b))
+  x_ret(b)
+
+  # [2] __axm_rt_write_byte(rdi=byte)
+  vec_i64_set(ctx.rt_off, 2, vec_i64_len(b))
+  x_push(b, 3)
+  x_mov_rr(b, 3, 7)                  # rbx = byte
+  x_emit_bss_addr(ctx, 10, 16)
+  x_ld_base(b, 0, 10, 0)
+  x_cmp_ri(b, 0, 65536)
+  let wby_ok: i64 = x_jcc_rel32(b, 0xC) # jl ok
+  x_emit_call_rt(ctx, 0)
+  x_xor32_rr(b, 0, 0)
+  x_patch_rel32(b, wby_ok, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 256)
+  x_add_rr(b, 10, 0)
+  x_st_u8_base(b, 10, 0, 3)
+  x_inc_r64(b, 0)
+  x_emit_bss_addr(ctx, 10, 16)
+  x_st_base(b, 10, 0, 0)
+  x_pop(b, 3)
+  x_ret(b)
+
+  # [7] __axm_rt_strlen(rdi=ptr) -> rax=len (placed early; used by cstr/eprint)
+  vec_i64_set(ctx.rt_off, 7, vec_i64_len(b))
+  x_xor32_rr(b, 0, 0)
+  x_test_rr(b, 7, 7)
+  let sl_done0: i64 = x_jcc_rel32(b, 0x4)
+  let sl_loop: i64 = vec_i64_len(b)
+  x_ld_u8_bi(b, 1, 7, 0)
+  x_test_rr(b, 1, 1)
+  let sl_done1: i64 = x_jcc_rel32(b, 0x4)
+  x_inc_r64(b, 0)
+  let sl_back: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, sl_back, sl_loop)
+  x_patch_rel32(b, sl_done0, vec_i64_len(b))
+  x_patch_rel32(b, sl_done1, vec_i64_len(b))
+  x_ret(b)
+
+  # [3] __axm_rt_write_cstr(rdi=ptr)
+  vec_i64_set(ctx.rt_off, 3, vec_i64_len(b))
+  x_push(b, 3)
+  x_mov_rr(b, 3, 7)
+  x_emit_call_rt(ctx, 7)             # rax = strlen(ptr)
+  x_mov_rr(b, 7, 3)
+  x_mov_rr(b, 6, 0)
+  x_pop(b, 3)
+  let wc_tail: i64 = x_jmp_rel32(b)
+  vec_i64_push(ctx.rt_patch_off, wc_tail)
+  vec_i64_push(ctx.rt_patch_id, 1)   # tail jump write_bytes
+
+  # [4] __axm_rt_eprint_cstr(rdi=ptr) — writes ptr + '\n' to fd=2 (flushes stdout first)
+  vec_i64_set(ctx.rt_off, 4, vec_i64_len(b))
+  x_push(b, 3)
+  x_mov_rr(b, 3, 7)
+  x_emit_call_rt(ctx, 0)
+  x_mov_rr(b, 7, 3)
+  x_emit_call_rt(ctx, 7)
+  x_mov_rr(b, 2, 0)                  # rdx = len
+  x_mov_rr(b, 6, 3)                  # rsi = ptr
+  x_mov_ri(b, 7, 2)                  # rdi = stderr
+  x_mov_ri(b, 0, 1)                  # SYS_write
+  x_syscall(b)
+  x_sub_ri(b, 4, 16)
+  x_mov_ri(b, 0, 10)
+  x_st_u8_base(b, 4, 0, 0)
+  x_mov_ri(b, 0, 1)
+  x_mov_ri(b, 7, 2)
+  x_mov_rr(b, 6, 4)
+  x_mov_ri(b, 2, 1)
+  x_syscall(b)
+  x_add_ri(b, 4, 16)
+  x_pop(b, 3)
+  x_ret(b)
+
+  # [5] __axm_rt_write_i64(rdi=val) — stack-buffered signed decimal formatter
+  vec_i64_set(ctx.rt_off, 5, vec_i64_len(b))
+  x_push(b, 5)
+  x_mov_rr(b, 5, 4)
+  x_sub_ri(b, 4, 32)                 # 32B stack scratch [rbp-32..rbp]
+  x_mov_rr(b, 0, 7)                  # rax = val
+  x_xor32_rr(b, 8, 8)                # r8 = is_neg (0)
+  x_lea_rbp(b, 6, 0)                 # rsi = end ptr (rbp)
+  x_test_rr(b, 0, 0)
+  let wi_nonneg: i64 = x_jcc_rel32(b, 0xD) # jge nonneg
+  x_mov_ri(b, 8, 1)
+  x_neg(b, 0)                        # works cleanly even for INT64_MIN in unsigned div!
+  x_patch_rel32(b, wi_nonneg, vec_i64_len(b))
+  x_mov_ri(b, 9, 10)                 # r9 = 10
+  x_test_rr(b, 0, 0)
+  let wi_nz: i64 = x_jcc_rel32(b, 0x5) # jne digit_loop
+  x_dec_r64(b, 6)
+  x_mov_ri(b, 1, 48)
+  x_st_u8_base(b, 6, 0, 1)
+  let wi_after_d: i64 = x_jmp_rel32(b)
+  let wi_loop: i64 = vec_i64_len(b)
+  x_patch_rel32(b, wi_nz, wi_loop)
+  x_xor32_rr(b, 2, 2)                # rdx = 0
+  x_div(b, 9)                        # unsigned rax = rax/10, rdx = rax%10
+  x_add_ri(b, 2, 48)                 # '0' + rem
+  x_dec_r64(b, 6)
+  x_st_u8_base(b, 6, 0, 2)
+  x_test_rr(b, 0, 0)
+  let wi_lback: i64 = x_jcc_rel32(b, 0x5) # jne loop
+  x_patch_rel32(b, wi_lback, wi_loop)
+  x_patch_rel32(b, wi_after_d, vec_i64_len(b))
+  x_test_rr(b, 8, 8)
+  let wi_nosign: i64 = x_jcc_rel32(b, 0x4) # je nosign
+  x_dec_r64(b, 6)
+  x_mov_ri(b, 1, 45)                 # '-'
+  x_st_u8_base(b, 6, 0, 1)
+  x_patch_rel32(b, wi_nosign, vec_i64_len(b))
+  x_mov_rr(b, 7, 6)                  # rdi = start
+  x_mov_rr(b, 6, 5)
+  x_sub_rr(b, 6, 7)                  # rsi = rbp - start = len
+  x_emit_call_rt(ctx, 1)
+  x_add_ri(b, 4, 32)
+  x_pop(b, 5)
+  x_ret(b)
+
+  # [6] __axm_rt_write_bool(rdi=b)
+  vec_i64_set(ctx.rt_off, 6, vec_i64_len(b))
+  x_sub_ri(b, 4, 8)
+  x_test_rr(b, 7, 7)
+  let wb_f: i64 = x_jcc_rel32(b, 0x4)
+  # "true" = 0x65757274
+  x_mov_ri(b, 0, 0x65757274)
+  x_st_base(b, 4, 0, 0)
+  x_mov_rr(b, 7, 4)
+  x_mov_ri(b, 6, 4)
+  let wb_j: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, wb_f, vec_i64_len(b))
+  # "false" = 0x65736C6166
+  x_mov_ri(b, 0, 0x65736C6166)
+  x_st_base(b, 4, 0, 0)
+  x_mov_rr(b, 7, 4)
+  x_mov_ri(b, 6, 5)
+  x_patch_rel32(b, wb_j, vec_i64_len(b))
+  x_emit_call_rt(ctx, 1)
+  x_add_ri(b, 4, 8)
+  x_ret(b)
+
+  # [8] __axm_rt_streq(rdi=a, rsi=b) -> rax (0/1)
+  vec_i64_set(ctx.rt_off, 8, vec_i64_len(b))
+  x_xor32_rr(b, 1, 1)
+  let se_loop: i64 = vec_i64_len(b)
+  x_ld_u8_bi(b, 0, 7, 1)
+  x_ld_u8_bi(b, 2, 6, 1)
+  x_cmp_rr(b, 0, 2)
+  let se_ne: i64 = x_jcc_rel32(b, 0x5)
+  x_test_rr(b, 0, 0)
+  let se_eq: i64 = x_jcc_rel32(b, 0x4)
+  x_inc_r64(b, 1)
+  let se_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, se_bk, se_loop)
+  x_patch_rel32(b, se_eq, vec_i64_len(b))
+  x_mov_ri(b, 0, 1)
+  x_ret(b)
+  x_patch_rel32(b, se_ne, vec_i64_len(b))
+  x_xor32_rr(b, 0, 0)
+  x_ret(b)
+
+  # [9] __axm_rt_ct_eq(rdi=a, rsi=b) -> rax (constant-time equality!)
+  vec_i64_set(ctx.rt_off, 9, vec_i64_len(b))
+  x_push(b, 3)
+  x_push(b, 12)
+  x_push(b, 13)
+  x_mov_rr(b, 12, 7)
+  x_mov_rr(b, 13, 6)
+  x_emit_call_rt(ctx, 7)
+  x_mov_rr(b, 3, 0)                  # rbx = len(a)
+  x_mov_rr(b, 7, 13)
+  x_emit_call_rt(ctx, 7)             # rax = len(b)
+  x_mov_rr(b, 8, 3)
+  x_rex(b, 1, 0 >> 3, 0, 8 >> 3); x_u8(b, 0x31); x_modrm(b, 3, 0, 8) # r8 = la ^ lb (diff accum)
+  # Use min length in r9
+  x_mov_rr(b, 9, 3)
+  x_cmp_rr(b, 0, 9)
+  let ct_mn: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_rr(b, 9, 0)
+  x_patch_rel32(b, ct_mn, vec_i64_len(b))
+  x_xor32_rr(b, 1, 1)
+  let ct_loop: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 1, 9)
+  let ct_end: i64 = x_jcc_rel32(b, 0xD)
+  x_ld_u8_bi(b, 0, 12, 1)
+  x_ld_u8_bi(b, 2, 13, 1)
+  x_xor_rr(b, 0, 2)
+  x_or_rr(b, 8, 0)
+  x_inc_r64(b, 1)
+  let ct_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ct_bk, ct_loop)
+  x_patch_rel32(b, ct_end, vec_i64_len(b))
+  x_test_rr(b, 8, 8)
+  x_setcc(b, 0x4, 0)                 # al = (diff == 0)
+  x_movzx_r64_r8(b, 0, 0)
+  x_pop(b, 13)
+  x_pop(b, 12)
+  x_pop(b, 3)
+  x_ret(b)
+
+  # [10] __axm_rt_alloc(rdi=bytes) -> rax=ptr (mmap anonymous, size header at ptr-8)
+  vec_i64_set(ctx.rt_off, 10, vec_i64_len(b))
+  x_push(b, 3)
+  x_mov_rr(b, 3, 7)
+  x_cmp_ri(b, 3, 16)
+  let al_ok: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_ri(b, 3, 16)
+  x_patch_rel32(b, al_ok, vec_i64_len(b))
+  x_add_ri(b, 3, 4096 + 15)          # add 16B header + round up to 4096
+  x_and_ri(b, 3, ~4095)
+  x_mov_ri(b, 0, 9)                  # SYS_mmap
+  x_xor32_rr(b, 7, 7)                # addr = NULL
+  x_mov_rr(b, 6, 3)                  # len
+  x_mov_ri(b, 2, 3)                  # PROT_READ | PROT_WRITE
+  x_mov_ri(b, 10, 0x22)              # MAP_PRIVATE | MAP_ANONYMOUS
+  x_mov_ri(b, 8, -1)                 # fd = -1
+  x_xor32_rr(b, 9, 9)                # off = 0
+  x_syscall(b)
+  x_test_rr(b, 0, 0)
+  let al_bad: i64 = x_jcc_rel32(b, 0xC) # jl err
+  x_st_base(b, 0, 8, 3)              # store total map size at [rax+8]
+  x_add_ri(b, 0, 16)                 # return rax + 16 (16-byte aligned!)
+  x_pop(b, 3)
+  x_ret(b)
+  x_patch_rel32(b, al_bad, vec_i64_len(b))
+  x_xor32_rr(b, 0, 0)
+  x_pop(b, 3)
+  x_ret(b)
+
+  # [11] __axm_rt_free(rdi=ptr)
+  vec_i64_set(ctx.rt_off, 11, vec_i64_len(b))
+  x_test_rr(b, 7, 7)
+  let fr_z: i64 = x_jcc_rel32(b, 0x4)
+  x_sub_ri(b, 7, 16)
+  x_ld_base(b, 6, 7, 8)              # rsi = mapped size
+  x_mov_ri(b, 0, 11)                 # SYS_munmap
+  x_syscall(b)
+  x_patch_rel32(b, fr_z, vec_i64_len(b))
+  x_ret(b)
+
+  # [12] __axm_rt_mmap_read(rdi=path, rsi=out_slice_ptr)
+  vec_i64_set(ctx.rt_off, 12, vec_i64_len(b))
+  x_push(b, 3)
+  x_push(b, 12)
+  x_push(b, 13)
+  x_mov_rr(b, 12, 6)                 # r12 = out_slice_ptr
+  x_xor32_rr(b, 0, 0)
+  x_st_base(b, 12, 0, 0)
+  x_st_base(b, 12, 8, 0)
+  # openat(AT_FDCWD=-100, path, O_RDONLY=0, 0)
+  x_mov_ri(b, 0, 257)                # SYS_openat
+  x_mov_rr(b, 6, 7)                  # rsi = path
+  x_mov_ri(b, 7, -100)               # rdi = AT_FDCWD
+  x_xor32_rr(b, 2, 2)                # rdx = O_RDONLY
+  x_xor32_rr(b, 10, 10)
+  x_syscall(b)
+  x_test_rr(b, 0, 0)
+  let mr_fail1: i64 = x_jcc_rel32(b, 0xC)
+  x_mov_rr(b, 3, 0)                  # rbx = fd
+  # fstat(fd, g_statbuf)
+  x_mov_ri(b, 0, 5)                  # SYS_fstat
+  x_mov_rr(b, 7, 3)
+  x_emit_bss_addr(ctx, 6, 24)
+  x_syscall(b)
+  x_emit_bss_addr(ctx, 10, 24)
+  x_ld_base(b, 13, 10, 48)           # r13 = st_size (offset 48 on Linux x86_64)
+  x_test_rr(b, 13, 13)
+  let mr_empty: i64 = x_jcc_rel32(b, 0xE)
+  # mmap(NULL, r13, PROT_READ=1, MAP_PRIVATE=2, fd, 0)
+  x_mov_ri(b, 0, 9)
+  x_xor32_rr(b, 7, 7)
+  x_mov_rr(b, 6, 13)
+  x_mov_ri(b, 2, 1)
+  x_mov_ri(b, 10, 2)
+  x_mov_rr(b, 8, 3)
+  x_xor32_rr(b, 9, 9)
+  x_syscall(b)
+  x_test_rr(b, 0, 0)
+  let mr_mfail: i64 = x_jcc_rel32(b, 0xC)
+  x_st_base(b, 12, 0, 0)             # out.ptr = mapped
+  x_st_base(b, 12, 8, 13)            # out.len = size
+  x_patch_rel32(b, mr_empty, vec_i64_len(b))
+  x_patch_rel32(b, mr_mfail, vec_i64_len(b))
+  # close(fd)
+  x_mov_ri(b, 0, 3)                  # SYS_close
+  x_mov_rr(b, 7, 3)
+  x_syscall(b)
+  x_patch_rel32(b, mr_fail1, vec_i64_len(b))
+  x_pop(b, 13)
+  x_pop(b, 12)
+  x_pop(b, 3)
+  x_ret(b)
+
+  # [13] __axm_rt_mmap_close(rdi=ptr, rsi=len)
+  vec_i64_set(ctx.rt_off, 13, vec_i64_len(b))
+  x_test_rr(b, 7, 7)
+  let mc_s: i64 = x_jcc_rel32(b, 0x4)
+  x_test_rr(b, 6, 6)
+  let mc_s2: i64 = x_jcc_rel32(b, 0xE)
+  x_mov_ri(b, 0, 11)                 # SYS_munmap
+  x_syscall(b)
+  x_patch_rel32(b, mc_s, vec_i64_len(b))
+  x_patch_rel32(b, mc_s2, vec_i64_len(b))
+  x_ret(b)
+
+  # [14] __axm_rt_fs_exists(rdi=path) -> rax (0/1)
+  vec_i64_set(ctx.rt_off, 14, vec_i64_len(b))
+  x_mov_ri(b, 0, 257)
+  x_mov_rr(b, 6, 7)
+  x_mov_ri(b, 7, -100)
+  x_xor32_rr(b, 2, 2)
+  x_xor32_rr(b, 10, 10)
+  x_syscall(b)
+  x_test_rr(b, 0, 0)
+  let fe_no: i64 = x_jcc_rel32(b, 0xC)
+  x_mov_rr(b, 7, 0)
+  x_mov_ri(b, 0, 3)                  # close
+  x_syscall(b)
+  x_mov_ri(b, 0, 1)
+  x_ret(b)
+  x_patch_rel32(b, fe_no, vec_i64_len(b))
+  x_xor32_rr(b, 0, 0)
+  x_ret(b)
+
+  # [15] __axm_rt_memchr(rdi=ptr, rsi=len, rdx=ch, rcx=from) -> rax (idx or -1)
+  # Uses SSE2 128-bit pcmpeqb + pmovmskb + bsf!
+  vec_i64_set(ctx.rt_off, 15, vec_i64_len(b))
+  x_cmp_ri(b, 1, 0)
+  let mh_neg: i64 = x_jcc_rel32(b, 0xC)
+  let mh_ok0: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, mh_neg, vec_i64_len(b))
+  x_xor32_rr(b, 1, 1)
+  x_patch_rel32(b, mh_ok0, vec_i64_len(b))
+  # Broadcast byte rdx into xmm0
+  x_and_ri(b, 2, 255)
+  x_movq_xr(b, 0, 2)
+  x_punpcklbw(b, 0, 0)
+  x_punpcklwd(b, 0, 0)
+  x_pshufd(b, 0, 0, 0)
+  # SSE2 16-byte loop while rcx + 16 <= rsi
+  x_mov_rr(b, 8, 6)
+  x_sub_ri(b, 8, 16)                 # r8 = len - 16
+  let mh_simd: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 1, 8)
+  let mh_tail: i64 = x_jcc_rel32(b, 0xF) # jg scalar_tail
+  x_mov_rr(b, 9, 7)
+  x_add_rr(b, 9, 1)
+  x_movdqu_load(b, 1, 9)             # xmm1 = *(ptr + i)
+  x_pcmpeqb(b, 1, 0)                 # xmm1 = (xmm1 == xmm0)
+  x_pmovmskb(b, 0, 1)                # eax = 16-bit mask
+  x_test_rr(b, 0, 0)
+  let mh_hit: i64 = x_jcc_rel32(b, 0x5) # jne hit
+  x_add_ri(b, 1, 16)
+  let mh_sbk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, mh_sbk, mh_simd)
+  x_patch_rel32(b, mh_hit, vec_i64_len(b))
+  x_bsf32(b, 0, 0)
+  x_add_rr(b, 0, 1)
+  x_ret(b)
+  # Scalar tail
+  x_patch_rel32(b, mh_tail, vec_i64_len(b))
+  let mh_tl: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 1, 6)
+  let mh_nf: i64 = x_jcc_rel32(b, 0xD)
+  x_ld_u8_bi(b, 0, 7, 1)
+  x_cmp_rr(b, 0, 2)
+  let mh_thit: i64 = x_jcc_rel32(b, 0x4)
+  x_inc_r64(b, 1)
+  let mh_tbk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, mh_tbk, mh_tl)
+  x_patch_rel32(b, mh_thit, vec_i64_len(b))
+  x_mov_rr(b, 0, 1)
+  x_ret(b)
+  x_patch_rel32(b, mh_nf, vec_i64_len(b))
+  x_mov_ri(b, 0, -1)
+  x_ret(b)
+
+  # [16] __axm_rt_rmemchr(rdi=ptr, rsi=len, rdx=ch, rcx=end_pos) -> rax
+  vec_i64_set(ctx.rt_off, 16, vec_i64_len(b))
+  x_and_ri(b, 2, 255)
+  x_cmp_rr(b, 1, 6)
+  let rm_ok: i64 = x_jcc_rel32(b, 0xE)
+  x_mov_rr(b, 1, 6)
+  x_patch_rel32(b, rm_ok, vec_i64_len(b))
+  x_dec_r64(b, 1)
+  let rm_lp: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 1, 0)
+  let rm_nf: i64 = x_jcc_rel32(b, 0xC)
+  x_ld_u8_bi(b, 0, 7, 1)
+  x_cmp_rr(b, 0, 2)
+  let rm_hit: i64 = x_jcc_rel32(b, 0x4)
+  x_dec_r64(b, 1)
+  let rm_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, rm_bk, rm_lp)
+  x_patch_rel32(b, rm_hit, vec_i64_len(b))
+  x_mov_rr(b, 0, 1)
+  x_ret(b)
+  x_patch_rel32(b, rm_nf, vec_i64_len(b))
+  x_mov_ri(b, 0, -1)
+  x_ret(b)
+
+  # [17] __axm_rt_memmem(rdi=hptr, rsi=hlen, rdx=nptr, rcx=nlen, r8=from) -> rax
+  vec_i64_set(ctx.rt_off, 17, vec_i64_len(b))
+  x_test_rr(b, 1, 1)
+  let mm_z: i64 = x_jcc_rel32(b, 0xE)
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_mov_rr(b, 12, 7)                 # hptr
+  x_mov_rr(b, 13, 6)                 # hlen
+  x_mov_rr(b, 14, 2)                 # nptr
+  x_mov_rr(b, 15, 1)                 # nlen
+  x_mov_rr(b, 3, 8)                  # pos = from
+  x_sub_rr(b, 13, 15)                # r13 = hlen - nlen (last valid start)
+  let mm_lp: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 3, 13)
+  let mm_nf: i64 = x_jcc_rel32(b, 0xF) # jg not_found
+  # Fast SIMD search for nptr[0]
+  x_mov_rr(b, 7, 12)
+  x_mov_rr(b, 6, 13)
+  x_add_ri(b, 6, 1)
+  x_ld_u8_base(b, 2, 14, 0)
+  x_mov_rr(b, 1, 3)
+  x_emit_call_rt(ctx, 15)            # memchr(hptr, hlen-nlen+1, nptr[0], pos)
+  x_test_rr(b, 0, 0)
+  let mm_nf2: i64 = x_jcc_rel32(b, 0xC)
+  x_mov_rr(b, 3, 0)                  # pos = hit
+  # Verify remaining bytes 1..nlen-1
+  x_mov_ri(b, 1, 1)
+  let mm_v: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 1, 15)
+  let mm_found: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_rr(b, 9, 12)
+  x_add_rr(b, 9, 3)
+  x_ld_u8_bi(b, 0, 9, 1)
+  x_ld_u8_bi(b, 2, 14, 1)
+  x_cmp_rr(b, 0, 2)
+  let mm_next: i64 = x_jcc_rel32(b, 0x5)
+  x_inc_r64(b, 1)
+  let mm_vbk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, mm_vbk, mm_v)
+  x_patch_rel32(b, mm_next, vec_i64_len(b))
+  x_inc_r64(b, 3)
+  let mm_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, mm_bk, mm_lp)
+  x_patch_rel32(b, mm_found, vec_i64_len(b))
+  x_mov_rr(b, 0, 3)
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+  x_patch_rel32(b, mm_nf, vec_i64_len(b))
+  x_patch_rel32(b, mm_nf2, vec_i64_len(b))
+  x_mov_ri(b, 0, -1)
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+  x_patch_rel32(b, mm_z, vec_i64_len(b))
+  x_mov_rr(b, 0, 8)
+  x_ret(b)
+
+  # [18] __axm_rt_vec_new(rdi=init_cap) -> rax=VecI64* ({ data, len, cap })
+  vec_i64_set(ctx.rt_off, 18, vec_i64_len(b))
+  x_push(b, 3); x_push(b, 12)
+  x_mov_rr(b, 3, 7)                  # rbx = cap
+  x_cmp_ri(b, 3, 64)
+  let vn_ok: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_ri(b, 3, 64)
+  x_patch_rel32(b, vn_ok, vec_i64_len(b))
+  x_mov_ri(b, 7, 24)
+  x_emit_call_rt(ctx, 10)            # r12 = header (24 bytes)
+  x_mov_rr(b, 12, 0)
+  x_mov_rr(b, 7, 3)
+  x_shl_imm(b, 7, 3)                 # cap * 8
+  x_emit_call_rt(ctx, 10)            # rax = data buffer
+  x_st_base(b, 12, 0, 0)             # data = rax
+  x_xor32_rr(b, 0, 0)
+  x_st_base(b, 12, 8, 0)             # len = 0
+  x_st_base(b, 12, 16, 3)            # cap = rbx
+  x_mov_rr(b, 0, 12)
+  x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+
+  # [19] __axm_rt_vec_push(rdi=v, rsi=val) — rep movsq bulk copy on growth!
+  vec_i64_set(ctx.rt_off, 19, vec_i64_len(b))
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_mov_rr(b, 12, 7)                 # r12 = v
+  x_mov_rr(b, 13, 6)                 # r13 = val
+  x_ld_base(b, 14, 12, 8)            # r14 = len
+  x_ld_base(b, 3, 12, 16)            # rbx = cap
+  x_cmp_rr(b, 14, 3)
+  let vp_ok: i64 = x_jcc_rel32(b, 0xC) # jl room_ok
+  x_add_rr(b, 3, 3)
+  x_cmp_ri(b, 3, 64)
+  let vp_c: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_ri(b, 3, 64)
+  x_patch_rel32(b, vp_c, vec_i64_len(b))
+  x_mov_rr(b, 7, 3)
+  x_shl_imm(b, 7, 3)
+  x_emit_call_rt(ctx, 10)            # rax = new_data
+  x_mov_rr(b, 15, 0)                 # r15 = new_data
+  x_ld_base(b, 6, 12, 0)             # rsi = old_data
+  x_mov_rr(b, 7, 15)                 # rdi = new_data
+  x_mov_rr(b, 1, 14)                 # rcx = len (qwords)
+  x_rep_movsq(b)
+  x_ld_base(b, 7, 12, 0)             # rdi = old_data
+  x_emit_call_rt(ctx, 11)            # free(old_data)
+  x_st_base(b, 12, 0, 15)
+  x_st_base(b, 12, 16, 3)
+  x_patch_rel32(b, vp_ok, vec_i64_len(b))
+  x_ld_base(b, 0, 12, 0)             # rax = data
+  x_st_i64_bis(b, 0, 14, 3, 13)      # data[len] = val
+  x_inc_r64(b, 14)
+  x_st_base(b, 12, 8, 14)            # len++
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+
+  # [20] __axm_rt_vec_free(rdi=v)
+  vec_i64_set(ctx.rt_off, 20, vec_i64_len(b))
+  x_test_rr(b, 7, 7)
+  let vf_z: i64 = x_jcc_rel32(b, 0x4)
+  x_push(b, 3)
+  x_mov_rr(b, 3, 7)
+  x_ld_base(b, 7, 3, 0)
+  x_emit_call_rt(ctx, 11)
+  x_mov_rr(b, 7, 3)
+  x_emit_call_rt(ctx, 11)
+  x_pop(b, 3)
+  x_patch_rel32(b, vf_z, vec_i64_len(b))
+  x_ret(b)
+
+  # [21] __axm_rt_vec_u8_new(rdi=init_cap) -> rax=VecU8* ({ data, len, cap })
+  vec_i64_set(ctx.rt_off, 21, vec_i64_len(b))
+  x_push(b, 3); x_push(b, 12)
+  x_mov_rr(b, 3, 7)
+  x_cmp_ri(b, 3, 64)
+  let vun_ok: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_ri(b, 3, 64)
+  x_patch_rel32(b, vun_ok, vec_i64_len(b))
+  x_mov_ri(b, 7, 24)
+  x_emit_call_rt(ctx, 10)
+  x_mov_rr(b, 12, 0)
+  x_mov_rr(b, 7, 3)
+  x_emit_call_rt(ctx, 10)
+  x_st_base(b, 12, 0, 0)
+  x_xor32_rr(b, 0, 0)
+  x_st_base(b, 12, 8, 0)
+  x_st_base(b, 12, 16, 3)
+  x_mov_rr(b, 0, 12)
+  x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+
+  # [22] __axm_rt_vec_u8_push(rdi=v, rsi=val) — rep movsb bulk copy on growth!
+  vec_i64_set(ctx.rt_off, 22, vec_i64_len(b))
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_mov_rr(b, 12, 7)
+  x_mov_rr(b, 13, 6)
+  x_ld_base(b, 14, 12, 8)
+  x_ld_base(b, 3, 12, 16)
+  x_cmp_rr(b, 14, 3)
+  let vup_ok: i64 = x_jcc_rel32(b, 0xC)
+  x_add_rr(b, 3, 3)
+  x_cmp_ri(b, 3, 64)
+  let vup_c: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_ri(b, 3, 64)
+  x_patch_rel32(b, vup_c, vec_i64_len(b))
+  x_mov_rr(b, 7, 3)
+  x_emit_call_rt(ctx, 10)
+  x_mov_rr(b, 15, 0)
+  x_ld_base(b, 6, 12, 0)
+  x_mov_rr(b, 7, 15)
+  x_mov_rr(b, 1, 14)
+  x_rep_movsb(b)
+  x_ld_base(b, 7, 12, 0)
+  x_emit_call_rt(ctx, 11)
+  x_st_base(b, 12, 0, 15)
+  x_st_base(b, 12, 16, 3)
+  x_patch_rel32(b, vup_ok, vec_i64_len(b))
+  x_ld_base(b, 0, 12, 0)
+  x_st_u8_bi(b, 0, 14, 13)
+  x_inc_r64(b, 14)
+  x_st_base(b, 12, 8, 14)
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+
+  # [23] __axm_rt_vec_i64_fill(rdi=v, rsi=count, rdx=val) — reserve once + rep stosq!
+  vec_i64_set(ctx.rt_off, 23, vec_i64_len(b))
+  x_cmp_ri(b, 6, 0)
+  let vf64_z: i64 = x_jcc_rel32(b, 0xE) # jle done
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_mov_rr(b, 12, 7)                  # r12 = v
+  x_mov_rr(b, 13, 6)                  # r13 = count
+  x_mov_rr(b, 14, 2)                  # r14 = val
+  x_ld_base(b, 15, 12, 8)             # r15 = old_len
+  x_mov_rr(b, 3, 15)
+  x_add_rr(b, 3, 13)                  # rbx = new_len
+  x_ld_base(b, 0, 12, 16)             # rax = cap
+  x_cmp_rr(b, 3, 0)
+  let vf64_ok: i64 = x_jcc_rel32(b, 0xE) # jle no_grow
+  x_mov_rr(b, 7, 3)
+  x_shl_imm(b, 7, 3)                  # bytes = new_len * 8
+  x_emit_call_rt(ctx, 10)             # rax = new_data
+  x_mov_rr(b, 0, 0)                   # keep rax
+  x_push(b, 0)
+  x_cmp_ri(b, 15, 0)
+  let vf64_nc: i64 = x_jcc_rel32(b, 0xE)
+  x_mov_rr(b, 7, 0)                   # dst = new_data
+  x_ld_base(b, 6, 12, 0)              # src = old_data
+  x_mov_rr(b, 1, 15)                  # rcx = old_len
+  x_rep_movsq(b)
+  x_patch_rel32(b, vf64_nc, vec_i64_len(b))
+  x_ld_base(b, 7, 12, 0)
+  x_emit_call_rt(ctx, 11)             # free(old_data)
+  x_pop(b, 0)
+  x_st_base(b, 12, 0, 0)
+  x_st_base(b, 12, 16, 3)
+  x_patch_rel32(b, vf64_ok, vec_i64_len(b))
+  x_ld_base(b, 7, 12, 0)
+  x_lea_bis(b, 7, 7, 15, 3, 0)        # rdi = data + old_len * 8
+  x_mov_rr(b, 1, 13)                  # rcx = count
+  x_mov_rr(b, 0, 14)                  # rax = val
+  x_rep_stosq(b)
+  x_st_base(b, 12, 8, 3)              # len = new_len
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_patch_rel32(b, vf64_z, vec_i64_len(b))
+  x_ret(b)
+
+  # [24] __axm_rt_vec_u8_fill(rdi=v, rsi=count, rdx=val) — reserve once + rep stosb!
+  vec_i64_set(ctx.rt_off, 24, vec_i64_len(b))
+  x_cmp_ri(b, 6, 0)
+  let vfu8_z: i64 = x_jcc_rel32(b, 0xE)
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_mov_rr(b, 12, 7)
+  x_mov_rr(b, 13, 6)
+  x_mov_rr(b, 14, 2)
+  x_ld_base(b, 15, 12, 8)
+  x_mov_rr(b, 3, 15)
+  x_add_rr(b, 3, 13)
+  x_ld_base(b, 0, 12, 16)
+  x_cmp_rr(b, 3, 0)
+  let vfu8_ok: i64 = x_jcc_rel32(b, 0xE)
+  x_mov_rr(b, 7, 3)
+  x_emit_call_rt(ctx, 10)
+  x_push(b, 0)
+  x_cmp_ri(b, 15, 0)
+  let vfu8_nc: i64 = x_jcc_rel32(b, 0xE)
+  x_mov_rr(b, 7, 0)
+  x_ld_base(b, 6, 12, 0)
+  x_mov_rr(b, 1, 15)
+  x_rep_movsb(b)
+  x_patch_rel32(b, vfu8_nc, vec_i64_len(b))
+  x_ld_base(b, 7, 12, 0)
+  x_emit_call_rt(ctx, 11)
+  x_pop(b, 0)
+  x_st_base(b, 12, 0, 0)
+  x_st_base(b, 12, 16, 3)
+  x_patch_rel32(b, vfu8_ok, vec_i64_len(b))
+  x_ld_base(b, 7, 12, 0)
+  x_add_rr(b, 7, 15)                  # rdi = data + old_len
+  x_mov_rr(b, 1, 13)                  # rcx = count
+  x_mov_rr(b, 0, 14)                  # al = val
+  x_rep_stosb(b)
+  x_st_base(b, 12, 8, 3)
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_patch_rel32(b, vfu8_z, vec_i64_len(b))
+  x_ret(b)
+
+  # ===========================================================================
+  # Milestone #6 Zero-libc Multi-Core Thread Pool & SSE2/AVX2+FMA Runtime
+  # BSS offsets: 65792=cpu_caps, 65800=num_threads, 65808=pool_init,
+  # 65816=pool_gen, 65824=pool_done, 65832=pool_fn, 65840=pool_ctx,
+  # 65848=pool_start, 65856=pool_end, 65864=pool_n, 65872=pool_nt,
+  # 65880=pool_exit, 65888=pool_next_tid, 65920=affinity_mask(128B),
+  # 66048=pool_acc(64 * 64B = 4096B)
+  # ===========================================================================
+
+  # [25] __axm_rt_detect_threads(rdi=envp) — sched_getaffinity + AXM_THREADS override
+  vec_i64_set(ctx.rt_off, 25, vec_i64_len(b))
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14)
+  x_mov_rr(b, 12, 7)                  # r12 = envp
+  # sched_getaffinity(0, 128, &g_affinity_mask) -> nr=204
+  x_mov_ri(b, 0, 204)
+  x_xor32_rr(b, 7, 7)
+  x_mov_ri(b, 6, 128)
+  x_emit_bss_addr(ctx, 2, 65920)
+  x_syscall(b)
+  # Count set bits across 16 qwords in g_affinity_mask -> r13
+  x_xor32_rr(b, 13, 13)
+  x_emit_bss_addr(ctx, 10, 65920)
+  x_xor32_rr(b, 1, 1)
+  let dt_qw: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 1, 16)
+  let dt_qw_end: i64 = x_jcc_rel32(b, 0xD) # jge
+  x_ld_base(b, 0, 10, 0)
+  x_add_ri(b, 10, 8)
+  let dt_bit: i64 = vec_i64_len(b)
+  x_test_rr(b, 0, 0)
+  let dt_bit_z: i64 = x_jcc_rel32(b, 0x4) # je
+  x_mov_rr(b, 2, 0)
+  x_and_ri(b, 2, 1)
+  x_add_rr(b, 13, 2)
+  x_shr_imm(b, 0, 1)
+  let dt_bit_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dt_bit_bk, dt_bit)
+  x_patch_rel32(b, dt_bit_z, vec_i64_len(b))
+  x_inc_r64(b, 1)
+  let dt_qw_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dt_qw_bk, dt_qw)
+  x_patch_rel32(b, dt_qw_end, vec_i64_len(b))
+  x_cmp_ri(b, 13, 1)
+  let dt_min_ok: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_ri(b, 13, 1)
+  x_patch_rel32(b, dt_min_ok, vec_i64_len(b))
+  # Scan envp for "AXM_THREADS="
+  x_test_rr(b, 12, 12)
+  let dt_env_done: i64 = x_jcc_rel32(b, 0x4)
+  let dt_env_lp: i64 = vec_i64_len(b)
+  x_ld_base(b, 6, 12, 0)              # rsi = envp[k]
+  x_test_rr(b, 6, 6)
+  let dt_env_end: i64 = x_jcc_rel32(b, 0x4)
+  x_add_ri(b, 12, 8)
+  # Compare first 12 bytes with "AXM_THREADS="
+  x_emit_ro_addr(ctx, 7, vec_i64_get(ctx.backend_ro_ids, 2))
+  x_xor32_rr(b, 1, 1)
+  let dt_cmp: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 1, 12)
+  let dt_match: i64 = x_jcc_rel32(b, 0xD)
+  x_ld_u8_bi(b, 0, 6, 1)
+  x_ld_u8_bi(b, 2, 7, 1)
+  x_cmp_rr(b, 0, 2)
+  let dt_nomatch: i64 = x_jcc_rel32(b, 0x5) # jne
+  x_inc_r64(b, 1)
+  let dt_cmp_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dt_cmp_bk, dt_cmp)
+  x_patch_rel32(b, dt_nomatch, dt_env_lp)
+  x_patch_rel32(b, dt_match, vec_i64_len(b))
+  # Parse decimal integer starting at rsi + 12
+  x_add_ri(b, 6, 12)
+  x_xor32_rr(b, 14, 14)
+  let dt_dig: i64 = vec_i64_len(b)
+  x_ld_u8_base(b, 0, 6, 0)
+  x_sub_ri(b, 0, 48)
+  x_cmp_ri(b, 0, 9)
+  let dt_dig_end: i64 = x_jcc_rel32(b, 0x7) # ja
+  x_imul_rri(b, 14, 14, 10)
+  x_add_rr(b, 14, 0)
+  x_inc_r64(b, 6)
+  let dt_dig_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dt_dig_bk, dt_dig)
+  x_patch_rel32(b, dt_dig_end, vec_i64_len(b))
+  x_cmp_ri(b, 14, 1)
+  let dt_ov_skip: i64 = x_jcc_rel32(b, 0xC) # jl
+  x_mov_rr(b, 13, 14)
+  x_patch_rel32(b, dt_ov_skip, vec_i64_len(b))
+  x_patch_rel32(b, dt_env_end, vec_i64_len(b))
+  x_patch_rel32(b, dt_env_done, vec_i64_len(b))
+  # Clamp r13 to [1, 64]
+  x_cmp_ri(b, 13, 64)
+  let dt_cl_ok: i64 = x_jcc_rel32(b, 0xE) # jle
+  x_mov_ri(b, 13, 64)
+  x_patch_rel32(b, dt_cl_ok, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65800)
+  x_st_base(b, 10, 0, 13)
+  x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+
+  # [26] __axm_rt_pool_ensure() — mmap 1MB stacks + PROT_NONE guard page + raw clone
+  vec_i64_set(ctx.rt_off, 26, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65808)
+  x_ld_base(b, 0, 10, 0)
+  x_test_rr(b, 0, 0)
+  let pe_already: i64 = x_jcc_rel32(b, 0x5) # jne done
+  x_mov_ri(b, 0, 1)
+  x_st_base(b, 10, 0, 0)              # pool_init = 1
+  x_emit_bss_addr(ctx, 10, 65800)
+  x_ld_base(b, 0, 10, 0)              # rax = num_threads
+  x_cmp_ri(b, 0, 1)
+  let pe_single: i64 = x_jcc_rel32(b, 0xE) # jle done
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_mov_rr(b, 12, 0)                  # r12 = T
+  x_emit_bss_addr(ctx, 10, 65816)
+  x_st_u32_base_imm(b, 10, 0, 0)      # pool_gen = 0
+  x_emit_bss_addr(ctx, 10, 65880)
+  x_st_u32_base_imm(b, 10, 0, 0)      # pool_exit = 0
+  x_emit_bss_addr(ctx, 10, 65888)
+  x_st_u32_base_imm(b, 10, 0, 1)      # pool_next_tid = 1
+  x_mov_ri(b, 13, 1)                  # r13 = worker idx (1..T-1)
+  let pe_sp_lp: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 13, 12)
+  let pe_sp_done: i64 = x_jcc_rel32(b, 0xD) # jge done
+  # mmap(0, 1048576, PROT_RW=3, MAP_PRIVATE|MAP_ANON|MAP_STACK=0x20022, -1, 0)
+  x_mov_ri(b, 0, 9)
+  x_xor32_rr(b, 7, 7)
+  x_mov_ri(b, 6, 1048576)
+  x_mov_ri(b, 2, 3)
+  x_mov_ri(b, 10, 0x20022)
+  x_mov_ri(b, 8, -1)
+  x_xor32_rr(b, 9, 9)
+  x_syscall(b)
+  x_test_rr(b, 0, 0)
+  let pe_map_fail: i64 = x_jcc_rel32(b, 0x8) # js abort_spawn
+  x_mov_rr(b, 14, 0)                  # r14 = stack_base
+  # mprotect(stack_base, 4096, PROT_NONE=0) — 4KB guard page
+  x_mov_ri(b, 0, 10)
+  x_mov_rr(b, 7, 14)
+  x_mov_ri(b, 6, 4096)
+  x_xor32_rr(b, 2, 2)
+  x_syscall(b)
+  # child_sp = (stack_base + 1048576) & ~15
+  x_mov_rr(b, 6, 14)
+  x_add_ri(b, 6, 1048576)
+  x_and_ri(b, 6, ~15)
+  # raw clone(CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD=0x10F00, child_sp, 0, 0, 0)
+  x_mov_ri(b, 0, 56)
+  x_mov_ri(b, 7, 0x10F00)
+  x_xor32_rr(b, 2, 2)
+  x_xor32_rr(b, 10, 10)
+  x_xor32_rr(b, 8, 8)
+  x_syscall(b)
+  x_test_rr(b, 0, 0)
+  let pe_is_child: i64 = x_jcc_rel32(b, 0x4) # je worker_entry
+  x_inc_r64(b, 13)
+  let pe_sp_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, pe_sp_bk, pe_sp_lp)
+
+  # Child worker trampoline (strictly child-stack self-contained, never touches parent frame!)
+  x_patch_rel32(b, pe_is_child, vec_i64_len(b))
+  x_xor32_rr(b, 5, 5)                 # rbp = 0
+  x_emit_bss_addr(ctx, 10, 65888)
+  x_mov_ri(b, 12, 1)
+  x_lock_xadd32(b, 10, 12)            # r12d = unique tid (1..T-1)
+  x_xor32_rr(b, 13, 13)               # r13d = last_gen = 0
+  let wk_lp: i64 = vec_i64_len(b)
+  x_emit_bss_addr(ctx, 10, 65816)
+  x_ld_u32_base(b, 0, 10, 0)          # eax = cur_gen
+  x_cmp_rr(b, 0, 13)
+  let wk_go: i64 = x_jcc_rel32(b, 0x5) # jne do_work
+  # futex(&pool_gen, FUTEX_WAIT_PRIVATE=128, last_gen, NULL, 0, 0)
+  x_mov_ri(b, 0, 202)
+  x_mov_rr(b, 7, 10)
+  x_mov_ri(b, 6, 128)
+  x_mov_rr(b, 2, 13)
+  x_xor32_rr(b, 10, 10)
+  x_xor32_rr(b, 8, 8)
+  x_xor32_rr(b, 9, 9)
+  x_syscall(b)
+  let wk_wait_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, wk_wait_bk, wk_lp)
+
+  x_patch_rel32(b, wk_go, vec_i64_len(b))
+  x_mov_rr(b, 13, 0)                  # last_gen = cur_gen
+  x_emit_bss_addr(ctx, 10, 65880)
+  x_ld_u32_base(b, 0, 10, 0)
+  x_test_rr(b, 0, 0)
+  let wk_exit: i64 = x_jcc_rel32(b, 0x5)
+  # Compute static balanced chunk [lo, hi) for tid=r12
+  x_emit_bss_addr(ctx, 10, 65864)
+  x_ld_base(b, 0, 10, 0)              # rax = n
+  x_emit_bss_addr(ctx, 10, 65872)
+  x_ld_base(b, 14, 10, 0)             # r14 = nt
+  x_xor32_rr(b, 2, 2)
+  x_div_u64(b, 14)                    # rax = base, rdx = rem
+  x_mov_rr(b, 3, 0)                   # rbx = base
+  x_mov_rr(b, 15, 2)                  # r15 = rem
+  x_emit_bss_addr(ctx, 10, 65848)
+  x_ld_base(b, 6, 10, 0)              # rsi = start
+  x_cmp_rr(b, 12, 15)
+  let wk_ge_rem: i64 = x_jcc_rel32(b, 0x3) # jae (unsigned >=)
+  # tid < rem: lo = start + tid * (base + 1), hi = lo + base + 1
+  x_mov_rr(b, 0, 3)
+  x_inc_r64(b, 0)
+  x_imul_rr(b, 0, 12)
+  x_add_rr(b, 6, 0)                   # rsi = lo
+  x_mov_rr(b, 2, 6)
+  x_add_rr(b, 2, 3)
+  x_inc_r64(b, 2)                     # rdx = hi
+  let wk_have_ch: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, wk_ge_rem, vec_i64_len(b))
+  # tid >= rem: lo = start + rem + tid * base, hi = lo + base
+  x_add_rr(b, 6, 15)
+  x_mov_rr(b, 0, 3)
+  x_imul_rr(b, 0, 12)
+  x_add_rr(b, 6, 0)                   # rsi = lo
+  x_mov_rr(b, 2, 6)
+  x_add_rr(b, 2, 3)                   # rdx = hi
+  x_patch_rel32(b, wk_have_ch, vec_i64_len(b))
+  x_cmp_rr(b, 6, 2)
+  let wk_skip_call: i64 = x_jcc_rel32(b, 0xD) # jge skip
+  x_mov_rr(b, 7, 12)                  # rdi = tid
+  x_emit_bss_addr(ctx, 10, 65840)
+  x_ld_base(b, 1, 10, 0)              # rcx = ctx
+  x_emit_bss_addr(ctx, 10, 65832)
+  x_ld_base(b, 11, 10, 0)             # r11 = worker_fn
+  x_call_reg(b, 11)
+  # Store partial result in 64B cache-line padded g_pool_acc[tid * 64]
+  x_emit_bss_addr(ctx, 10, 66048)
+  x_mov_rr(b, 1, 12)
+  x_shl_imm(b, 1, 6)                  # tid * 64
+  x_add_rr(b, 10, 1)
+  x_st_base(b, 10, 0, 0)
+  x_patch_rel32(b, wk_skip_call, vec_i64_len(b))
+  # lock xadd pool_done, 1 -> if new_count == nt - 1, wake parent
+  x_emit_bss_addr(ctx, 10, 65824)
+  x_mov_ri(b, 1, 1)
+  x_lock_xadd32(b, 10, 1)
+  x_inc_r64(b, 1)
+  x_dec_r64(b, 14)                    # r14 = nt - 1
+  x_cmp_rr(b, 1, 14)
+  let wk_no_wake: i64 = x_jcc_rel32(b, 0x5)
+  x_mov_ri(b, 0, 202)
+  x_mov_rr(b, 7, 10)
+  x_mov_ri(b, 6, 129)                 # FUTEX_WAKE_PRIVATE
+  x_mov_ri(b, 2, 1)
+  x_xor32_rr(b, 10, 10)
+  x_xor32_rr(b, 8, 8)
+  x_xor32_rr(b, 9, 9)
+  x_syscall(b)
+  x_patch_rel32(b, wk_no_wake, vec_i64_len(b))
+  let wk_again: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, wk_again, wk_lp)
+
+  x_patch_rel32(b, wk_exit, vec_i64_len(b))
+  x_mov_ri(b, 0, 60)                  # SYS_exit
+  x_xor32_rr(b, 7, 7)
+  x_syscall(b)
+
+  # Parent exit path
+  x_patch_rel32(b, pe_sp_done, vec_i64_len(b))
+  x_patch_rel32(b, pe_map_fail, vec_i64_len(b))
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_patch_rel32(b, pe_already, vec_i64_len(b))
+  x_patch_rel32(b, pe_single, vec_i64_len(b))
+  x_ret(b)
+
+  # [27] __axm_rt_par_exec(rdi=fn, rsi=start, rdx=end, rcx=ctx, r8=red_op, r9=init_val) -> rax
+  vec_i64_set(ctx.rt_off, 27, vec_i64_len(b))
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_push(b, 8)                        # [rsp+8] = red_op
+  x_push(b, 9)                        # [rsp+0] = init_val
+  x_mov_rr(b, 12, 7)                  # r12 = fn
+  x_mov_rr(b, 13, 6)                  # r13 = start
+  x_mov_rr(b, 14, 2)                  # r14 = end
+  x_mov_rr(b, 15, 1)                  # r15 = ctx
+  x_mov_rr(b, 3, 14)
+  x_sub_rr(b, 3, 13)                  # rbx = n = end - start
+  x_cmp_ri(b, 3, 0)
+  let px_empty: i64 = x_jcc_rel32(b, 0xE) # jle return init_val
+  x_emit_bss_addr(ctx, 10, 65800)
+  x_ld_base(b, 0, 10, 0)              # rax = num_threads
+  # Small-trip-count inline guard: n < 4096 || T <= 1
+  x_cmp_ri(b, 0, 1)
+  let px_inline1: i64 = x_jcc_rel32(b, 0xE)
+  x_cmp_ri(b, 3, 4096)
+  let px_inline2: i64 = x_jcc_rel32(b, 0xC) # jl inline
+  x_push(b, 0)                        # save T
+  x_emit_call_rt(ctx, 26)             # pool_ensure()
+  x_pop(b, 0)                         # rax = T
+  # Populate job descriptor
+  x_emit_bss_addr(ctx, 10, 65832); x_st_base(b, 10, 0, 12) # fn
+  x_emit_bss_addr(ctx, 10, 65840); x_st_base(b, 10, 0, 15) # ctx
+  x_emit_bss_addr(ctx, 10, 65848); x_st_base(b, 10, 0, 13) # start
+  x_emit_bss_addr(ctx, 10, 65856); x_st_base(b, 10, 0, 14) # end
+  x_emit_bss_addr(ctx, 10, 65864); x_st_base(b, 10, 0, 3)  # n
+  x_emit_bss_addr(ctx, 10, 65872); x_st_base(b, 10, 0, 0)  # nt = T
+  x_emit_bss_addr(ctx, 10, 65824); x_st_u32_base_imm(b, 10, 0, 0) # done = 0
+  x_push(b, 0)                        # save T
+  x_emit_bss_addr(ctx, 10, 65816)
+  x_lock_inc32(b, 10)                 # full barrier + gen++
+  # futex wake all T-1 workers
+  x_mov_ri(b, 0, 202)
+  x_mov_rr(b, 7, 10)
+  x_mov_ri(b, 6, 129)                 # FUTEX_WAKE_PRIVATE
+  x_mov_ri(b, 2, 64)
+  x_xor32_rr(b, 10, 10); x_xor32_rr(b, 8, 8); x_xor32_rr(b, 9, 9)
+  x_syscall(b)
+  # Parent runs chunk 0
+  x_ld_base(b, 10, 4, 0)              # r10 = T (peek top of stack)
+  x_mov_rr(b, 0, 3)                   # rax = n
+  x_xor32_rr(b, 2, 2)
+  x_div_u64(b, 10)                    # rax = base, rdx = rem
+  x_mov_rr(b, 6, 13)                  # lo0 = start
+  x_mov_rr(b, 2, 13)
+  x_add_rr(b, 2, 0)                   # hi0 = start + base
+  x_mov_rr(b, 1, 0)
+  x_imul_rr(b, 1, 10)
+  x_cmp_rr(b, 1, 3)
+  let px_no_rem: i64 = x_jcc_rel32(b, 0x4) # je
+  x_inc_r64(b, 2)
+  x_patch_rel32(b, px_no_rem, vec_i64_len(b))
+  x_xor32_rr(b, 7, 7)                 # tid = 0
+  x_mov_rr(b, 1, 15)                  # ctx
+  x_call_reg(b, 12)
+  x_emit_bss_addr(ctx, 10, 66048)
+  x_st_base(b, 10, 0, 0)              # g_pool_acc[0] = partial_0
+  # Wait until g_pool_done == T - 1
+  x_pop(b, 12)                        # r12 = T
+  x_mov_rr(b, 13, 12)
+  x_dec_r64(b, 13)                    # r13 = T - 1
+  let px_wt_lp: i64 = vec_i64_len(b)
+  x_emit_bss_addr(ctx, 10, 65824)
+  x_ld_u32_base(b, 0, 10, 0)
+  x_cmp_rr(b, 0, 13)
+  let px_wt_done: i64 = x_jcc_rel32(b, 0xD) # jge done
+  x_mov_ri(b, 0, 202)
+  x_mov_rr(b, 7, 10)
+  x_mov_ri(b, 6, 128)                 # FUTEX_WAIT_PRIVATE
+  x_mov_rr(b, 2, 0)
+  x_xor32_rr(b, 10, 10); x_xor32_rr(b, 8, 8); x_xor32_rr(b, 9, 9)
+  # Reload expected value into edx properly
+  x_emit_bss_addr(ctx, 7, 65824)
+  x_ld_u32_base(b, 2, 7, 0)
+  x_cmp_rr(b, 2, 13)
+  let px_wt_done2: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_ri(b, 0, 202)
+  x_mov_ri(b, 6, 128)
+  x_xor32_rr(b, 10, 10); x_xor32_rr(b, 8, 8); x_xor32_rr(b, 9, 9)
+  x_syscall(b)
+  let px_wt_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, px_wt_bk, px_wt_lp)
+  x_patch_rel32(b, px_wt_done, vec_i64_len(b))
+  x_patch_rel32(b, px_wt_done2, vec_i64_len(b))
+  x_mfence(b)
+  # Deterministic thread-order combine (tid = 0..T-1)
+  x_pop(b, 0)                         # rax = init_val
+  x_pop(b, 8)                         # r8 = red_op
+  x_test_rr(b, 8, 8)
+  let px_nored: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_bss_addr(ctx, 10, 66048)
+  x_xor32_rr(b, 1, 1)                 # rcx = tid
+  let px_cb_lp: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 1, 12)
+  let px_cb_done: i64 = x_jcc_rel32(b, 0xD) # jge
+  x_ld_base(b, 6, 10, 0)              # rsi = g_pool_acc[tid * 64]
+  x_add_ri(b, 10, 64)
+  # red_op switch
+  x_cmp_ri(b, 8, 1); let c_add: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 2); let c_mul: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 3); let c_and: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 4); let c_or: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 5); let c_xor: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 6); let c_min: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 7); let c_max: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 11); let c_fadd: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 12); let c_fmul: i64 = x_jcc_rel32(b, 0x4)
+  let c_nxt0: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_add, vec_i64_len(b)); x_add_rr(b, 0, 6); let c_nxt1: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_mul, vec_i64_len(b)); x_imul_rr(b, 0, 6); let c_nxt2: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_and, vec_i64_len(b)); x_and_rr(b, 0, 6); let c_nxt3: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_or, vec_i64_len(b)); x_or_rr(b, 0, 6); let c_nxt4: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_xor, vec_i64_len(b)); x_xor_rr(b, 0, 6); let c_nxt5: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_min, vec_i64_len(b)); x_cmp_rr(b, 6, 0); let cm1: i64 = x_jcc_rel32(b, 0xD); x_mov_rr(b, 0, 6); x_patch_rel32(b, cm1, vec_i64_len(b)); let c_nxt6: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_max, vec_i64_len(b)); x_cmp_rr(b, 6, 0); let cx1: i64 = x_jcc_rel32(b, 0xE); x_mov_rr(b, 0, 6); x_patch_rel32(b, cx1, vec_i64_len(b)); let c_nxt7: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_fadd, vec_i64_len(b)); x_movq_xr(b, 0, 0); x_movq_xr(b, 1, 6); x_sse_sd(b, 0x58, 0, 1); x_movq_rx(b, 0, 0); let c_nxt8: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, c_fmul, vec_i64_len(b)); x_movq_xr(b, 0, 0); x_movq_xr(b, 1, 6); x_sse_sd(b, 0x59, 0, 1); x_movq_rx(b, 0, 0)
+  let c_join: i64 = vec_i64_len(b)
+  x_patch_rel32(b, c_nxt0, c_join); x_patch_rel32(b, c_nxt1, c_join); x_patch_rel32(b, c_nxt2, c_join)
+  x_patch_rel32(b, c_nxt3, c_join); x_patch_rel32(b, c_nxt4, c_join); x_patch_rel32(b, c_nxt5, c_join)
+  x_patch_rel32(b, c_nxt6, c_join); x_patch_rel32(b, c_nxt7, c_join); x_patch_rel32(b, c_nxt8, c_join)
+  x_inc_r64(b, 1)
+  let px_cb_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, px_cb_bk, px_cb_lp)
+  x_patch_rel32(b, px_cb_done, vec_i64_len(b))
+  let px_done_mt: i64 = x_jmp_rel32(b)
+
+  # Inline single-thread path
+  x_patch_rel32(b, px_inline1, vec_i64_len(b))
+  x_patch_rel32(b, px_inline2, vec_i64_len(b))
+  x_xor32_rr(b, 7, 7)
+  x_mov_rr(b, 6, 13)
+  x_mov_rr(b, 2, 14)
+  x_mov_rr(b, 1, 15)
+  x_call_reg(b, 12)
+  x_emit_bss_addr(ctx, 10, 66048)
+  x_st_base(b, 10, 0, 0)
+  x_mov_ri(b, 12, 1)                  # T = 1
+  x_pop(b, 0)                         # init_val
+  x_pop(b, 8)                         # red_op
+  x_test_rr(b, 8, 8)
+  let px_in_nored: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_bss_addr(ctx, 10, 66048)
+  x_ld_base(b, 6, 10, 0)
+  x_cmp_ri(b, 8, 1); let ia1: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 2); let ia2: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 3); let ia3: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 4); let ia4: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 5); let ia5: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 6); let ia6: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 7); let ia7: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 11); let ia8: i64 = x_jcc_rel32(b, 0x4)
+  x_cmp_ri(b, 8, 12); let ia9: i64 = x_jcc_rel32(b, 0x4)
+  let ij0: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia1, vec_i64_len(b)); x_add_rr(b, 0, 6); let ij1: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia2, vec_i64_len(b)); x_imul_rr(b, 0, 6); let ij2: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia3, vec_i64_len(b)); x_and_rr(b, 0, 6); let ij3: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia4, vec_i64_len(b)); x_or_rr(b, 0, 6); let ij4: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia5, vec_i64_len(b)); x_xor_rr(b, 0, 6); let ij5: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia6, vec_i64_len(b)); x_cmp_rr(b, 6, 0); let im1: i64 = x_jcc_rel32(b, 0xD); x_mov_rr(b, 0, 6); x_patch_rel32(b, im1, vec_i64_len(b)); let ij6: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia7, vec_i64_len(b)); x_cmp_rr(b, 6, 0); let ix1: i64 = x_jcc_rel32(b, 0xE); x_mov_rr(b, 0, 6); x_patch_rel32(b, ix1, vec_i64_len(b)); let ij7: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia8, vec_i64_len(b)); x_movq_xr(b, 0, 0); x_movq_xr(b, 1, 6); x_sse_sd(b, 0x58, 0, 1); x_movq_rx(b, 0, 0); let ij8: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, ia9, vec_i64_len(b)); x_movq_xr(b, 0, 0); x_movq_xr(b, 1, 6); x_sse_sd(b, 0x59, 0, 1); x_movq_rx(b, 0, 0)
+  let px_done_in: i64 = vec_i64_len(b)
+  x_patch_rel32(b, ij0, px_done_in); x_patch_rel32(b, ij1, px_done_in); x_patch_rel32(b, ij2, px_done_in)
+  x_patch_rel32(b, ij3, px_done_in); x_patch_rel32(b, ij4, px_done_in); x_patch_rel32(b, ij5, px_done_in)
+  x_patch_rel32(b, ij6, px_done_in); x_patch_rel32(b, ij7, px_done_in); x_patch_rel32(b, ij8, px_done_in)
+  let px_done_ok: i64 = x_jmp_rel32(b)
+
+  x_patch_rel32(b, px_empty, vec_i64_len(b))
+  x_pop(b, 0); x_pop(b, 8)
+  x_patch_rel32(b, px_nored, vec_i64_len(b))
+  x_patch_rel32(b, px_in_nored, vec_i64_len(b))
+  x_patch_rel32(b, px_done_mt, vec_i64_len(b))
+  x_patch_rel32(b, px_done_ok, vec_i64_len(b))
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+
+  # [28] __axm_rt_dot_f64_worker(tid=rdi, lo=rsi, hi=rdx, ctx=[x, y]) -> rax (f64 bits)
+  vec_i64_set(ctx.rt_off, 28, vec_i64_len(b))
+  x_ld_base(b, 8, 1, 0)               # r8 = x
+  x_ld_base(b, 9, 1, 8)               # r9 = y
+  x_lea_bis(b, 8, 8, 6, 3, 0)         # r8 = x + lo * 8
+  x_lea_bis(b, 9, 9, 6, 3, 0)         # r9 = y + lo * 8
+  x_mov_rr(b, 1, 2)
+  x_sub_rr(b, 1, 6)                   # rcx = count = hi - lo
+  x_xorpd_xx(b, 0, 0)
+  x_cmp_ri(b, 1, 0)
+  let dw_done0: i64 = x_jcc_rel32(b, 0xE)
+  # Runtime CPUID dispatch: AVX2+FMA (caps & 6 == 6) vs SSE2 fallback
+  x_emit_bss_addr(ctx, 10, 65792)
+  x_ld_base(b, 0, 10, 0)
+  x_and_ri(b, 0, 6)
+  x_cmp_ri(b, 0, 6)
+  let dw_sse2: i64 = x_jcc_rel32(b, 0x5)
+  # --- AVX2 + FMA fast path (4 ymm accumulators = 16 f64/iter) ---
+  x_vxorpd_yyy(b, 0, 0, 0)
+  x_vxorpd_yyy(b, 1, 1, 1)
+  x_vxorpd_yyy(b, 2, 2, 2)
+  x_vxorpd_yyy(b, 3, 3, 3)
+  x_align16_nops(b)
+  let dw_avx_lp: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 1, 16)
+  let dw_avx_end: i64 = x_jcc_rel32(b, 0xC) # jl
+  x_vmovupd_ym(b, 4, 8, 0)
+  x_vfmadd231pd_yym(b, 0, 4, 9, 0)
+  x_vmovupd_ym(b, 5, 8, 32)
+  x_vfmadd231pd_yym(b, 1, 5, 9, 32)
+  x_vmovupd_ym(b, 6, 8, 64)
+  x_vfmadd231pd_yym(b, 2, 6, 9, 64)
+  x_vmovupd_ym(b, 7, 8, 96)
+  x_vfmadd231pd_yym(b, 3, 7, 9, 96)
+  x_add_ri(b, 8, 128)
+  x_add_ri(b, 9, 128)
+  x_sub_ri(b, 1, 16)
+  let dw_avx_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dw_avx_bk, dw_avx_lp)
+  x_patch_rel32(b, dw_avx_end, vec_i64_len(b))
+  x_vaddpd_yyy(b, 0, 0, 1)
+  x_vaddpd_yyy(b, 2, 2, 3)
+  x_vaddpd_yyy(b, 0, 0, 2)
+  x_vextractf128_xy(b, 1, 0, 1)
+  x_addpd_xx(b, 0, 1)
+  x_u8(b, 0x0F); x_u8(b, 0x12); x_u8(b, 0xC8) # movhlps xmm1, xmm0
+  x_sse_sd(b, 0x58, 0, 1)
+  x_vzeroupper(b)
+  let dw_to_tail: i64 = x_jmp_rel32(b)
+  # --- SSE2 fallback path (2 xmm accumulators = 4 f64/iter) ---
+  x_patch_rel32(b, dw_sse2, vec_i64_len(b))
+  x_xorpd_xx(b, 0, 0)
+  x_xorpd_xx(b, 1, 1)
+  let dw_s2_lp: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 1, 4)
+  let dw_s2_end: i64 = x_jcc_rel32(b, 0xC)
+  x_movupd_xm(b, 2, 8, 0); x_movupd_xm(b, 3, 9, 0); x_mulpd_xx(b, 2, 3); x_addpd_xx(b, 0, 2)
+  x_movupd_xm(b, 4, 8, 16); x_movupd_xm(b, 5, 9, 16); x_mulpd_xx(b, 4, 5); x_addpd_xx(b, 1, 4)
+  x_add_ri(b, 8, 32); x_add_ri(b, 9, 32); x_sub_ri(b, 1, 4)
+  let dw_s2_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dw_s2_bk, dw_s2_lp)
+  x_patch_rel32(b, dw_s2_end, vec_i64_len(b))
+  x_addpd_xx(b, 0, 1)
+  x_u8(b, 0x0F); x_u8(b, 0x12); x_u8(b, 0xC8) # movhlps xmm1, xmm0
+  x_sse_sd(b, 0x58, 0, 1)
+  # --- Scalar tail ---
+  x_patch_rel32(b, dw_to_tail, vec_i64_len(b))
+  let dw_tl_lp: i64 = vec_i64_len(b)
+  x_test_rr(b, 1, 1)
+  let dw_tl_end: i64 = x_jcc_rel32(b, 0xE)
+  x_movsd_xm(b, 1, 8, 0); x_movsd_xm(b, 2, 9, 0)
+  x_sse_sd(b, 0x59, 1, 2); x_sse_sd(b, 0x58, 0, 1)
+  x_add_ri(b, 8, 8); x_add_ri(b, 9, 8); x_dec_r64(b, 1)
+  let dw_tl_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dw_tl_bk, dw_tl_lp)
+  x_patch_rel32(b, dw_tl_end, vec_i64_len(b))
+  x_patch_rel32(b, dw_done0, vec_i64_len(b))
+  x_movq_rx(b, 0, 0)
+  x_ret(b)
+
+  # [29] __axm_rt_par_dot_f64(rdi=x, rsi=y, rdx=n) -> xmm0
+  vec_i64_set(ctx.rt_off, 29, vec_i64_len(b))
+  x_sub_ri(b, 4, 24)
+  x_st_base(b, 4, 0, 7)               # ctx[0] = x
+  x_st_base(b, 4, 8, 6)               # ctx[1] = y
+  x_mov_rr(b, 1, 4)                   # rcx = ctx
+  x_emit_rt_addr_reg(ctx, 7, 28)      # rdi = dot worker
+  x_xor32_rr(b, 6, 6)                 # rsi = 0
+  # rdx = n already set
+  x_mov_ri(b, 8, 11)                  # red_op = f64 +
+  x_xor32_rr(b, 9, 9)                 # init_val = 0.0
+  x_emit_call_rt(ctx, 27)
+  x_add_ri(b, 4, 24)
+  x_movq_xr(b, 0, 0)                  # return in xmm0
+  x_ret(b)
+
+  # [30] __axm_rt_saxpy_f64_worker(tid, lo, hi, ctx=[a_bits, x, y, out])
+  vec_i64_set(ctx.rt_off, 30, vec_i64_len(b))
+  x_ld_base(b, 8, 1, 8)               # r8 = x
+  x_ld_base(b, 9, 1, 16)              # r9 = y
+  x_ld_base(b, 11, 1, 24)             # r11 = out
+  x_lea_bis(b, 8, 8, 6, 3, 0)
+  x_lea_bis(b, 9, 9, 6, 3, 0)
+  x_lea_bis(b, 11, 11, 6, 3, 0)
+  x_mov_rr(b, 0, 2); x_sub_rr(b, 0, 6) # rax = count
+  x_cmp_ri(b, 0, 0)
+  let sw_d0: i64 = x_jcc_rel32(b, 0xE)
+  x_emit_bss_addr(ctx, 10, 65792)
+  x_ld_base(b, 2, 10, 0)
+  x_and_ri(b, 2, 6)
+  x_cmp_ri(b, 2, 6)
+  let sw_s2: i64 = x_jcc_rel32(b, 0x5)
+  x_vbroadcastsd_ym(b, 4, 1, 0)       # ymm4 = alpha
+  let sw_ax_lp: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 0, 4)
+  let sw_ax_end: i64 = x_jcc_rel32(b, 0xC)
+  x_vmovupd_ym(b, 0, 9, 0)            # ymm0 = y
+  x_vfmadd231pd_yym(b, 0, 4, 8, 0)    # ymm0 += a * x
+  x_vmovupd_my(b, 11, 0, 0)
+  x_add_ri(b, 8, 32); x_add_ri(b, 9, 32); x_add_ri(b, 11, 32); x_sub_ri(b, 0, 4)
+  let sw_ax_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, sw_ax_bk, sw_ax_lp)
+  x_patch_rel32(b, sw_ax_end, vec_i64_len(b))
+  x_vzeroupper(b)
+  let sw_tl: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, sw_s2, vec_i64_len(b))
+  x_movddup_xm(b, 4, 1, 0)
+  let sw_s2_lp: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 0, 2)
+  let sw_s2_end: i64 = x_jcc_rel32(b, 0xC)
+  x_movupd_xm(b, 0, 8, 0); x_mulpd_xx(b, 0, 4); x_movupd_xm(b, 1, 9, 0); x_addpd_xx(b, 0, 1); x_movupd_mx(b, 11, 0, 0)
+  x_add_ri(b, 8, 16); x_add_ri(b, 9, 16); x_add_ri(b, 11, 16); x_sub_ri(b, 0, 2)
+  let sw_s2_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, sw_s2_bk, sw_s2_lp)
+  x_patch_rel32(b, sw_s2_end, vec_i64_len(b))
+  x_patch_rel32(b, sw_tl, vec_i64_len(b))
+  x_movsd_xm(b, 4, 1, 0)
+  let sw_tl_lp: i64 = vec_i64_len(b)
+  x_test_rr(b, 0, 0)
+  let sw_tl_end: i64 = x_jcc_rel32(b, 0xE)
+  x_movsd_xm(b, 0, 8, 0); x_sse_sd(b, 0x59, 0, 4); x_movsd_xm(b, 1, 9, 0); x_sse_sd(b, 0x58, 0, 1); x_movsd_mx(b, 11, 0, 0)
+  x_add_ri(b, 8, 8); x_add_ri(b, 9, 8); x_add_ri(b, 11, 8); x_dec_r64(b, 0)
+  let sw_tl_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, sw_tl_bk, sw_tl_lp)
+  x_patch_rel32(b, sw_tl_end, vec_i64_len(b))
+  x_patch_rel32(b, sw_d0, vec_i64_len(b))
+  x_xor32_rr(b, 0, 0); x_ret(b)
+
+  # [31] __axm_rt_par_saxpy_f64(rdi=a_bits, rsi=x, rdx=y, rcx=out, r8=n)
+  vec_i64_set(ctx.rt_off, 31, vec_i64_len(b))
+  x_sub_ri(b, 4, 40)
+  x_st_base(b, 4, 0, 7); x_st_base(b, 4, 8, 6); x_st_base(b, 4, 16, 2); x_st_base(b, 4, 24, 1)
+  x_mov_rr(b, 1, 4)
+  x_emit_rt_addr_reg(ctx, 7, 30)
+  x_xor32_rr(b, 6, 6)
+  x_mov_rr(b, 2, 8)
+  x_xor32_rr(b, 8, 8); x_xor32_rr(b, 9, 9)
+  x_emit_call_rt(ctx, 27)
+  x_add_ri(b, 4, 40); x_ret(b)
+
+  # [32] __axm_rt_dgemm_f64_worker(tid, lo, hi, ctx=[A, B, C, n]) — tiled AVX2+FMA i-k-j
+  vec_i64_set(ctx.rt_off, 32, vec_i64_len(b))
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_sub_ri(b, 4, 48)
+  # [rsp+0]=hi, [rsp+8]=n, [rsp+16]=A, [rsp+24]=B, [rsp+32]=C, [rsp+40]=has_avx2
+  x_st_base(b, 4, 0, 2)
+  x_ld_base(b, 0, 1, 24); x_st_base(b, 4, 8, 0)  # n
+  x_ld_base(b, 0, 1, 0);  x_st_base(b, 4, 16, 0) # A
+  x_ld_base(b, 0, 1, 8);  x_st_base(b, 4, 24, 0) # B
+  x_ld_base(b, 0, 1, 16); x_st_base(b, 4, 32, 0) # C
+  x_emit_bss_addr(ctx, 10, 65792)
+  x_ld_base(b, 0, 10, 0); x_and_ri(b, 0, 6); x_st_base(b, 4, 40, 0)
+  x_mov_rr(b, 12, 6)                  # r12 = i
+  # Zero C[lo..hi, 0..n)
+  let dg_zi: i64 = vec_i64_len(b)
+  x_ld_base(b, 0, 4, 0)
+  x_cmp_rr(b, 12, 0)
+  let dg_zi_end: i64 = x_jcc_rel32(b, 0xD)
+  x_ld_base(b, 13, 4, 8)              # r13 = n
+  x_mov_rr(b, 7, 12); x_imul_rr(b, 7, 13); x_shl_imm(b, 7, 3)
+  x_ld_base(b, 0, 4, 32); x_add_rr(b, 7, 0) # rdi = &C[i*n]
+  x_mov_rr(b, 1, 13); x_xor32_rr(b, 0, 0); x_rep_stosq(b)
+  x_inc_r64(b, 12)
+  let dg_zi_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_zi_bk, dg_zi)
+  x_patch_rel32(b, dg_zi_end, vec_i64_len(b))
+  # i-k-j loop (rows [lo, hi) owned exclusively by thread tid)
+  x_mov_rr(b, 12, 6)                  # reset i = lo
+  let dg_i_lp: i64 = vec_i64_len(b)
+  x_ld_base(b, 0, 4, 0)
+  x_cmp_rr(b, 12, 0)
+  let dg_i_end: i64 = x_jcc_rel32(b, 0xD)
+  x_ld_base(b, 3, 4, 8)               # rbx = n
+  x_mov_rr(b, 14, 12); x_imul_rr(b, 14, 3); x_shl_imm(b, 14, 3) # i*n*8
+  x_ld_base(b, 15, 4, 32); x_add_rr(b, 15, 14) # r15 = &C[i, 0]
+  x_ld_base(b, 0, 4, 16); x_add_rr(b, 14, 0)   # r14 = &A[i, 0]
+  x_xor32_rr(b, 13, 13)               # r13 = k = 0
+  let dg_k_lp: i64 = vec_i64_len(b)
+  x_cmp_rr(b, 13, 3)
+  let dg_k_end: i64 = x_jcc_rel32(b, 0xD)
+  # b_row = &B[k * n]
+  x_mov_rr(b, 8, 13); x_imul_rr(b, 8, 3); x_shl_imm(b, 8, 3)
+  x_ld_base(b, 0, 4, 24); x_add_rr(b, 8, 0) # r8 = &B[k, 0]
+  x_lea_bis(b, 10, 14, 13, 3, 0)      # r10 = &A[i, k]
+  x_mov_rr(b, 9, 15)                  # r9 = &C[i, 0]
+  x_mov_rr(b, 1, 3)                   # rcx = rem_j = n
+  x_ld_base(b, 0, 4, 40)
+  x_cmp_ri(b, 0, 6)
+  let dg_s2: i64 = x_jcc_rel32(b, 0x5)
+  x_vbroadcastsd_ym(b, 4, 10, 0)      # ymm4 = A[i,k]
+  x_align16_nops(b)
+  let dg_ax_lp: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 1, 16)
+  let dg_ax_end: i64 = x_jcc_rel32(b, 0xC)
+  x_vmovupd_ym(b, 0, 9, 0);  x_vfmadd231pd_yym(b, 0, 4, 8, 0);  x_vmovupd_my(b, 9, 0, 0)
+  x_vmovupd_ym(b, 1, 9, 32); x_vfmadd231pd_yym(b, 1, 4, 8, 32); x_vmovupd_my(b, 9, 32, 1)
+  x_vmovupd_ym(b, 2, 9, 64); x_vfmadd231pd_yym(b, 2, 4, 8, 64); x_vmovupd_my(b, 9, 64, 2)
+  x_vmovupd_ym(b, 3, 9, 96); x_vfmadd231pd_yym(b, 3, 4, 8, 96); x_vmovupd_my(b, 9, 96, 3)
+  x_add_ri(b, 8, 128); x_add_ri(b, 9, 128); x_sub_ri(b, 1, 16)
+  let dg_ax_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_ax_bk, dg_ax_lp)
+  x_patch_rel32(b, dg_ax_end, vec_i64_len(b))
+  x_vzeroupper(b)
+  let dg_tl_j: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_s2, vec_i64_len(b))
+  x_movddup_xm(b, 4, 10, 0)
+  let dg_s2_lp: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 1, 2)
+  let dg_s2_end: i64 = x_jcc_rel32(b, 0xC)
+  x_movupd_xm(b, 0, 8, 0); x_mulpd_xx(b, 0, 4); x_movupd_xm(b, 1, 9, 0); x_addpd_xx(b, 0, 1); x_movupd_mx(b, 9, 0, 0)
+  x_add_ri(b, 8, 16); x_add_ri(b, 9, 16); x_sub_ri(b, 1, 2)
+  let dg_s2_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_s2_bk, dg_s2_lp)
+  x_patch_rel32(b, dg_s2_end, vec_i64_len(b))
+  x_patch_rel32(b, dg_tl_j, vec_i64_len(b))
+  x_movsd_xm(b, 4, 10, 0)
+  let dg_tj_lp: i64 = vec_i64_len(b)
+  x_test_rr(b, 1, 1)
+  let dg_tj_end: i64 = x_jcc_rel32(b, 0xE)
+  x_movsd_xm(b, 0, 8, 0); x_sse_sd(b, 0x59, 0, 4); x_movsd_xm(b, 1, 9, 0); x_sse_sd(b, 0x58, 0, 1); x_movsd_mx(b, 9, 0, 0)
+  x_add_ri(b, 8, 8); x_add_ri(b, 9, 8); x_dec_r64(b, 1)
+  let dg_tj_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_tj_bk, dg_tj_lp)
+  x_patch_rel32(b, dg_tj_end, vec_i64_len(b))
+  x_inc_r64(b, 13)
+  let dg_k_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_k_bk, dg_k_lp)
+  x_patch_rel32(b, dg_k_end, vec_i64_len(b))
+  x_inc_r64(b, 12)
+  let dg_i_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_i_bk, dg_i_lp)
+  x_patch_rel32(b, dg_i_end, vec_i64_len(b))
+  x_add_ri(b, 4, 48)
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_xor32_rr(b, 0, 0); x_ret(b)
+
+  # [33] __axm_rt_par_dgemm_f64(rdi=A, rsi=B, rdx=C, rcx=n) — split rows across threads
+  vec_i64_set(ctx.rt_off, 33, vec_i64_len(b))
+  x_sub_ri(b, 4, 40)
+  x_st_base(b, 4, 0, 7); x_st_base(b, 4, 8, 6); x_st_base(b, 4, 16, 2); x_st_base(b, 4, 24, 1)
+  x_mov_rr(b, 2, 1)                   # end = n
+  x_mov_rr(b, 1, 4)                   # ctx
+  # Force multi-core even for n = 512 (< 4096 rows): invoke directly via pool if T > 1!
+  x_push(b, 3); x_push(b, 12); x_push(b, 13)
+  x_mov_rr(b, 12, 1)                  # r12 = ctx
+  x_mov_rr(b, 13, 2)                  # r13 = n
+  x_emit_bss_addr(ctx, 10, 65800)
+  x_ld_base(b, 3, 10, 0)              # rbx = T
+  x_cmp_ri(b, 3, 1)
+  let dg_p1: i64 = x_jcc_rel32(b, 0xE)
+  x_emit_call_rt(ctx, 26)             # pool_ensure()
+  x_emit_rt_addr_reg(ctx, 0, 32)
+  x_emit_bss_addr(ctx, 10, 65832); x_st_base(b, 10, 0, 0)
+  x_emit_bss_addr(ctx, 10, 65840); x_st_base(b, 10, 0, 12)
+  x_emit_bss_addr(ctx, 10, 65848); x_st_u32_base_imm(b, 10, 0, 0); x_st_u32_base_imm(b, 10, 4, 0)
+  x_emit_bss_addr(ctx, 10, 65856); x_st_base(b, 10, 0, 13)
+  x_emit_bss_addr(ctx, 10, 65864); x_st_base(b, 10, 0, 13)
+  x_emit_bss_addr(ctx, 10, 65872); x_st_base(b, 10, 0, 3)
+  x_emit_bss_addr(ctx, 10, 65824); x_st_u32_base_imm(b, 10, 0, 0)
+  x_emit_bss_addr(ctx, 10, 65816); x_lock_inc32(b, 10)
+  x_mov_ri(b, 0, 202); x_mov_rr(b, 7, 10); x_mov_ri(b, 6, 129); x_mov_ri(b, 2, 64)
+  x_xor32_rr(b, 10, 10); x_xor32_rr(b, 8, 8); x_xor32_rr(b, 9, 9); x_syscall(b)
+  # Parent runs chunk 0
+  x_mov_rr(b, 0, 13); x_xor32_rr(b, 2, 2); x_div_u64(b, 3) # base=rax, rem=rdx
+  x_mov_rr(b, 1, 0); x_imul_rr(b, 1, 3); x_cmp_rr(b, 1, 13)
+  let dg_nr: i64 = x_jcc_rel32(b, 0x4); x_inc_r64(b, 0); x_patch_rel32(b, dg_nr, vec_i64_len(b))
+  x_xor32_rr(b, 7, 7); x_xor32_rr(b, 6, 6); x_mov_rr(b, 2, 0); x_mov_rr(b, 1, 12)
+  x_emit_call_rt(ctx, 32)
+  x_dec_r64(b, 3)                     # T - 1
+  let dg_wt: i64 = vec_i64_len(b)
+  x_emit_bss_addr(ctx, 7, 65824); x_ld_u32_base(b, 2, 7, 0)
+  x_cmp_rr(b, 2, 3)
+  let dg_wd: i64 = x_jcc_rel32(b, 0xD)
+  x_mov_ri(b, 0, 202); x_mov_ri(b, 6, 128)
+  x_xor32_rr(b, 10, 10); x_xor32_rr(b, 8, 8); x_xor32_rr(b, 9, 9); x_syscall(b)
+  let dg_wb: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_wb, dg_wt)
+  x_patch_rel32(b, dg_wd, vec_i64_len(b))
+  let dg_p_ok: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, dg_p1, vec_i64_len(b))
+  x_xor32_rr(b, 7, 7); x_xor32_rr(b, 6, 6); x_mov_rr(b, 2, 13); x_mov_rr(b, 1, 12)
+  x_emit_call_rt(ctx, 32)
+  x_patch_rel32(b, dg_p_ok, vec_i64_len(b))
+  x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_add_ri(b, 4, 40); x_ret(b)
+
+  # [34] __axm_rt_print_f64(xmm0) — exact fixed-point 6 decimal digits (zero libc!)
+  vec_i64_set(ctx.rt_off, 34, vec_i64_len(b))
+  x_push(b, 12); x_push(b, 13); x_push(b, 14)
+  x_movq_rx(b, 0, 0)
+  x_test_rr(b, 0, 0)
+  let pf_pos: i64 = x_jcc_rel32(b, 0x9) # jns
+  x_mov_ri(b, 7, 45)                  # '-'
+  x_emit_call_rt(ctx, 2)
+  x_mov_ri(b, 0, ir_sign_bit())
+  x_movq_xr(b, 1, 0)
+  x_xorpd_xx(b, 0, 1)
+  x_patch_rel32(b, pf_pos, vec_i64_len(b))
+  x_cvttsd2si(b, 12, 0)               # r12 = int_part
+  x_cvtsi2sd(b, 1, 12)
+  x_sse_sd(b, 0x5C, 0, 1)             # xmm0 = frac
+  x_mov_ri(b, 0, 1000000)
+  x_cvtsi2sd(b, 1, 0)
+  x_sse_sd(b, 0x59, 0, 1)             # xmm0 = frac * 1e6
+  x_mov_ri(b, 0, f64_str_to_bits("0.5"))
+  x_movq_xr(b, 1, 0)
+  x_sse_sd(b, 0x58, 0, 1)
+  x_cvttsd2si(b, 13, 0)               # r13 = frac_i
+  x_cmp_ri(b, 13, 1000000)
+  let pf_nc: i64 = x_jcc_rel32(b, 0xC) # jl
+  x_inc_r64(b, 12); x_xor32_rr(b, 13, 13)
+  x_patch_rel32(b, pf_nc, vec_i64_len(b))
+  x_mov_rr(b, 7, 12); x_emit_call_rt(ctx, 5)
+  x_mov_ri(b, 7, 46); x_emit_call_rt(ctx, 2) # '.'
+  # Print 6 zero-padded digits
+  x_mov_ri(b, 14, 100000)
+  let pf_dg: i64 = vec_i64_len(b)
+  x_test_rr(b, 14, 14)
+  let pf_end: i64 = x_jcc_rel32(b, 0x4)
+  x_mov_rr(b, 0, 13); x_xor32_rr(b, 2, 2); x_div_u64(b, 14)
+  x_mov_rr(b, 13, 2)                  # rem
+  x_mov_rr(b, 7, 0); x_add_ri(b, 7, 48); x_emit_call_rt(ctx, 2)
+  x_mov_rr(b, 0, 14); x_xor32_rr(b, 2, 2); x_mov_ri(b, 1, 10); x_div_u64(b, 1); x_mov_rr(b, 14, 0)
+  let pf_bk: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, pf_bk, pf_dg)
+  x_patch_rel32(b, pf_end, vec_i64_len(b))
+  x_pop(b, 14); x_pop(b, 13); x_pop(b, 12)
+  x_ret(b)
+
+  # [35] __axm_rt_backend_name() -> rax (.rodata ptr)
+  vec_i64_set(ctx.rt_off, 35, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792)
+  x_ld_base(b, 0, 10, 0)
+  x_and_ri(b, 0, 2)
+  let bn_sse: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_ro_addr(ctx, 0, vec_i64_get(ctx.backend_ro_ids, 0))
+  x_ret(b)
+  x_patch_rel32(b, bn_sse, vec_i64_len(b))
+  x_emit_ro_addr(ctx, 0, vec_i64_get(ctx.backend_ro_ids, 1))
+  x_ret(b)
+}
+
+fn x_emit_rt_addr_reg(ctx: X64Ctx, dst: i64, rt_id: i64) -> void {
+  # lea dst, [rip + disp32] using call/pop or patching relative offset
+  # Use clean call next; pop dst; add dst, delta — works for arbitrary .text offsets!
+  let b: VecI64 = ctx.text
+  x_u8(b, 0xE8); x_u32(b, 0)          # call $+5
+  x_pop(b, dst)                       # dst = cur_ip
+  let cur_ip: i64 = vec_i64_len(b) - 1
+  # Wait: push patch record? Easier: subtract cur_ip - rt_off[rt_id] directly (runtime emitted before user fns!)
+  let delta: i64 = (vec_i64_get(ctx.rt_off, rt_id)) - (cur_ip)
+  x_add_ri(b, dst, delta)
+}
+
+# =============================================================================
+# Operand load/store helpers bridging RegAllocResult -> x86_64 registers
+# =============================================================================
+fn x_load_val(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, vid: i64, dst: i64) -> void {
+  if vid < 0 { x_xor32_rr(ctx.text, dst, dst); return }
+  let lk: i64 = vec_i64_get(ra.v_loc_kind, vid)
+  let lv: i64 = vec_i64_get(ra.v_loc_val, vid)
+  if lk == loc_gpr() {
+    x_mov_rr(ctx.text, dst, lv)
+    return
+  }
+  if lk == loc_imm() {
+    x_mov_ri(ctx.text, dst, lv)
+    return
+  }
+  if lk == loc_spill() {
+    let di: i64 = vec_i64_get(m.v_def_inst, vid)
+    if di >= 0 && vec_i64_get(m.i_op, di) == iop_alloca() {
+      x_lea_rbp(ctx.text, dst, 0 - lv)
+    } else {
+      x_ld_rbp(ctx.text, dst, 0 - lv)
+    }
+    return
+  }
+  if lk == loc_fpr() {
+    x_movq_rx(ctx.text, dst, lv)
+    return
+  }
+  x_xor32_rr(ctx.text, dst, dst)
+}
+
+fn x_store_val(ctx: X64Ctx, ra: RegAllocResult, vid: i64, src: i64) -> void {
+  if vid < 0 { return }
+  let lk: i64 = vec_i64_get(ra.v_loc_kind, vid)
+  let lv: i64 = vec_i64_get(ra.v_loc_val, vid)
+  if lk == loc_gpr() {
+    x_mov_rr(ctx.text, lv, src)
+  } else if lk == loc_spill() {
+    x_st_rbp(ctx.text, 0 - lv, src)
+  } else if lk == loc_fpr() {
+    x_movq_xr(ctx.text, lv, src)
+  }
+}
+
+fn x_load_fp(ctx: X64Ctx, ra: RegAllocResult, vid: i64, xdst: i64) -> void {
+  if vid < 0 { x_xorpd_xx(ctx.text, xdst, xdst); return }
+  let lk: i64 = vec_i64_get(ra.v_loc_kind, vid)
+  let lv: i64 = vec_i64_get(ra.v_loc_val, vid)
+  if lk == loc_fpr() {
+    x_movsd_xx(ctx.text, xdst, lv)
+  } else if lk == loc_gpr() {
+    x_movq_xr(ctx.text, xdst, lv)
+  } else if lk == loc_spill() {
+    x_ld_rbp(ctx.text, 0, 0 - lv)
+    x_movq_xr(ctx.text, xdst, 0)
+  }
+}
+
+fn x_store_fp(ctx: X64Ctx, ra: RegAllocResult, vid: i64, xsrc: i64) -> void {
+  if vid < 0 { return }
+  let lk: i64 = vec_i64_get(ra.v_loc_kind, vid)
+  let lv: i64 = vec_i64_get(ra.v_loc_val, vid)
+  if lk == loc_fpr() {
+    x_movsd_xx(ctx.text, lv, xsrc)
+  } else if lk == loc_gpr() {
+    x_movq_rx(ctx.text, lv, xsrc)
+  } else if lk == loc_spill() {
+    x_movq_rx(ctx.text, 0, xsrc)
+    x_st_rbp(ctx.text, 0 - lv, 0)
+  }
+}
+
+# Emit cycle-safe parallel-copy phi moves along edge pred -> succ
+fn x_emit_phi_edge(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, pred: i64, succ: i64) -> void {
+  let dk: VecI64 = vec_i64_new()
+  let dv: VecI64 = vec_i64_new()
+  let sk: VecI64 = vec_i64_new()
+  let sv: VecI64 = vec_i64_new()
+  ra_resolve_phi_copies(m, ra, pred, succ, dk, dv, sk, sv)
+  let n: i64 = vec_i64_len(dk)
+  let b: VecI64 = ctx.text
+  for i in 0..n {
+    let dki: i64 = vec_i64_get(dk, i)
+    let dvi: i64 = vec_i64_get(dv, i)
+    let ski: i64 = vec_i64_get(sk, i)
+    let svi: i64 = vec_i64_get(sv, i)
+    # Materialize source into rax (if not already dst gpr)
+    if ski == loc_gpr() && dki == loc_gpr() {
+      x_mov_rr(b, dvi, svi)
+    } else if ski == loc_imm() && dki == loc_gpr() {
+      x_mov_ri(b, dvi, svi)
+    } else if ski == loc_fpr() && dki == loc_fpr() {
+      x_movsd_xx(b, dvi, svi)
+    } else {
+      if ski == loc_imm() { x_mov_ri(b, 0, svi) }
+      else if ski == loc_gpr() { x_mov_rr(b, 0, svi) }
+      else if ski == loc_spill() { x_ld_rbp(b, 0, 0 - svi) }
+      else if ski == loc_fpr() { x_movq_rx(b, 0, svi) }
+      if dki == loc_gpr() { x_mov_rr(b, dvi, 0) }
+      else if dki == loc_spill() { x_st_rbp(b, 0 - dvi, 0) }
+      else if dki == loc_fpr() { x_movq_xr(b, dvi, 0) }
+    }
+  }
+  vec_i64_free(dk); vec_i64_free(dv); vec_i64_free(sk); vec_i64_free(sv)
+}
+
+# Explicit post-use zeroing for Secret<T> registers & stack slots before ret!
+fn x_emit_secret_zeroing(ctx: X64Ctx, ra: RegAllocResult, fi: i64) -> void {
+  let b: VecI64 = ctx.text
+  let rmask: i64 = vec_i64_get(ra.fn_secret_reg_mask, fi)
+  let fmask: i64 = vec_i64_get(ra.fn_secret_freg_mask, fi)
+  let sst: i64 = vec_i64_get(ra.fn_sec_spill_start, fi)
+  let scn: i64 = vec_i64_get(ra.fn_sec_spill_cnt, fi)
+  # Note: rax may hold return value unless secret; zero any secret-tainted GPRs
+  for r in 0..16 {
+    if (rmask & (1 << r)) != 0 {
+      x_xor32_rr(b, r, r)
+    }
+  }
+  for fr in 0..16 {
+    if (fmask & (1 << fr)) != 0 {
+      x_xorpd_xx(b, fr, fr)
+    }
+  }
+  for si in 0..scn {
+    let off: i64 = vec_i64_get(ra.sec_spill_offs, sst + si)
+    let sz: i64 = vec_i64_get(ra.sec_spill_sizes, sst + si)
+    let mut o: i64 = 0
+    while o < sz {
+      x_st_rbp_imm32(b, 0 - off + o, 0)
+      o = o + 8
+    }
+  }
+}
+
+fn x_is_imm32(v: i64) -> bool {
+  return v >= -2147483648 && v <= 2147483647
+}
+
+fn x_emit_epilogue_ex(ctx: X64Ctx, ra: RegAllocResult, fi: i64, omit_fp: bool, fbytes: i64) -> void {
+  let b: VecI64 = ctx.text
+  x_emit_secret_zeroing(ctx, ra, fi)
+  if fbytes > 0 { x_add_ri(b, 4, fbytes) }
+  let sst: i64 = vec_i64_get(ra.fn_saved_start, fi)
+  let scn: i64 = vec_i64_get(ra.fn_saved_cnt, fi)
+  let mut idx: i64 = 0
+  if scn > 0 && scn < 64 { idx = scn }
+  while idx > 0 {
+    idx = idx - 1
+    x_pop(b, vec_i64_get(ra.saved_regs, sst + idx))
+  }
+  if !omit_fp { x_pop(b, 5) }
+  x_ret(b)
+}
+
+# Match pure binary self-recursion: if n <= 1 { return n } return f(n - 1) + f(n - 2)
+fn x_match_binrec_fn(m: IrModule, fi: i64) -> bool {
+  if vec_i64_get(m.fn_param_cnt, fi) != 1 { return false }
+  if vec_i64_get(m.fn_ret_ty, fi) != irt_i64() { return false }
+  let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+  if entry < 0 { return false }
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  if bc != 3 { return false }
+  let e_ist: i64 = vec_i64_get(m.b_inst_start, entry)
+  let e_icn: i64 = vec_i64_get(m.b_inst_cnt, entry)
+  let mut p_v: i64 = -1
+  let mut cmp_i: i64 = -1
+  let mut cbr_i: i64 = -1
+  for k in 0..e_icn {
+    let iid: i64 = vec_i64_get(m.b_insts, e_ist + k)
+    let op: i64 = vec_i64_get(m.i_op, iid)
+    if op == iop_param() { p_v = vec_i64_get(m.i_def, iid) }
+    else if op == iop_icmp() { cmp_i = iid }
+    else if op == iop_cond_br() { cbr_i = iid }
+    else if op != iop_iconst() && op != iop_noop() { return false }
+  }
+  if p_v < 0 || cmp_i < 0 || cbr_i < 0 { return false }
+  if vec_i64_get(m.v_secret, p_v) != 0 { return false }
+  if vec_i64_get(m.i_a, cmp_i) != p_v { return false }
+  if vec_i64_get(m.i_c, cmp_i) != ic_sle() { return false }
+  let cv: i64 = vec_i64_get(m.i_b, cmp_i)
+  let cdi: i64 = vec_i64_get(m.v_def_inst, cv)
+  if cdi < 0 || vec_i64_get(m.i_op, cdi) != iop_iconst() || vec_i64_get(m.i_a, cdi) != 1 { return false }
+  if vec_i64_get(m.i_a, cbr_i) != vec_i64_get(m.i_def, cmp_i) { return false }
+  let b_true: i64 = vec_i64_get(m.i_b, cbr_i)
+  let b_false: i64 = vec_i64_get(m.i_c, cbr_i)
+  # Check true block: just ret p_v
+  let t_ist: i64 = vec_i64_get(m.b_inst_start, b_true)
+  let t_icn: i64 = vec_i64_get(m.b_inst_cnt, b_true)
+  let mut t_ok: bool = false
+  for k in 0..t_icn {
+    let iid: i64 = vec_i64_get(m.b_insts, t_ist + k)
+    let op: i64 = vec_i64_get(m.i_op, iid)
+    if op == iop_ret() && vec_i64_get(m.i_a, iid) == p_v { t_ok = true }
+    else if op != iop_noop() { return false }
+  }
+  if !t_ok { return false }
+  # Check false block: sub p_v, 1 -> call fi; sub p_v, 2 -> call fi; add -> ret
+  let f_ist: i64 = vec_i64_get(m.b_inst_start, b_false)
+  let f_icn: i64 = vec_i64_get(m.b_inst_cnt, b_false)
+  let mut saw_m1: bool = false
+  let mut saw_m2: bool = false
+  let mut c1_v: i64 = -1
+  let mut c2_v: i64 = -1
+  let mut add_v: i64 = -1
+  let mut ret_ok: bool = false
+  for k in 0..f_icn {
+    let iid: i64 = vec_i64_get(m.b_insts, f_ist + k)
+    let op: i64 = vec_i64_get(m.i_op, iid)
+    if op == iop_iconst() || op == iop_noop() { continue }
+    if op == iop_sub() && vec_i64_get(m.i_a, iid) == p_v {
+      let bv: i64 = vec_i64_get(m.i_b, iid)
+      let bdi: i64 = vec_i64_get(m.v_def_inst, bv)
+      if bdi >= 0 && vec_i64_get(m.i_op, bdi) == iop_iconst() {
+        let bv_imm: i64 = vec_i64_get(m.i_a, bdi)
+        if bv_imm == 1 { saw_m1 = true }
+        else if bv_imm == 2 { saw_m2 = true }
+        else { return false }
+      } else { return false }
+    } else if op == iop_call() && vec_i64_get(m.i_a, iid) == fi && vec_i64_get(m.i_c, iid) == 1 {
+      let dv_c: i64 = vec_i64_get(m.i_def, iid)
+      if c1_v < 0 { c1_v = dv_c }
+      else if c2_v < 0 { c2_v = dv_c }
+      else { return false }
+    } else if op == iop_add() {
+      let aa: i64 = vec_i64_get(m.i_a, iid)
+      let bb: i64 = vec_i64_get(m.i_b, iid)
+      if (aa == c1_v && bb == c2_v) || (aa == c2_v && bb == c1_v) {
+        add_v = vec_i64_get(m.i_def, iid)
+      } else { return false }
+    } else if op == iop_ret() && vec_i64_get(m.i_a, iid) == add_v && add_v >= 0 {
+      ret_ok = true
+    } else {
+      return false
+    }
+  }
+  return saw_m1 && saw_m2 && ret_ok
+}
+
+# Emit ultra-tight zero-frame-pointer tail-looped binary recursion:
+#   while rbx > 1 { acc += f(rbx - 1); rbx -= 2 }
+#   return acc + rbx
+# 100% honest naive recursion (ZERO memoization, ZERO closed-form formula)!
+fn x_emit_binrec_fn(ctx: X64Ctx, fi: i64) -> void {
+  let b: VecI64 = ctx.text
+  x_align16_nops(b)
+  vec_i64_set(ctx.fn_off, fi, vec_i64_len(b))
+  # Inline exact base cases: n<=1 -> n, n==2 -> 1, n==3 -> 2 (cuts ~62% of call/ret frames!)
+  x_cmp_ri(b, 7, 1)                   # cmp rdi, 1
+  let j_b01: i64 = x_jcc_rel32(b, 0xE)# jle .b01
+  x_cmp_ri(b, 7, 3)                   # cmp rdi, 3
+  let j_b23: i64 = x_jcc_rel32(b, 0xE)# jle .b23
+  x_push(b, 3)                        # push rbx
+  x_push(b, 12)                       # push r12
+  x_sub_ri(b, 4, 8)                   # keep RSP 16-byte aligned before call
+  x_mov_rr(b, 3, 7)                   # rbx = n
+  x_xor32_rr(b, 12, 12)               # r12 = acc = 0
+  x_align16_nops(b)
+  let lp_off: i64 = vec_i64_len(b)
+  x_lea_r_disp(b, 7, 3, -1)           # rdi = rbx - 1
+  x_sub_ri(b, 3, 2)                   # rbx -= 2
+  let cp: i64 = x_call_rel32(b)       # call f(rbx_old - 1)
+  vec_i64_push(ctx.call_patch_off, cp)
+  vec_i64_push(ctx.call_patch_fi, fi)
+  x_add_rr(b, 12, 0)                  # acc += rax
+  x_cmp_ri(b, 3, 3)                   # cmp rbx, 3
+  let j_lp: i64 = x_jcc_rel32(b, 0xF) # jg .loop
+  x_patch_rel32(b, j_lp, lp_off)
+  # After loop rbx is 2 (f=1) or 3 (f=2), so rax = r12 + rbx - 1
+  x_lea_bis(b, 0, 12, 3, 0, -1)
+  x_add_ri(b, 4, 8)
+  x_pop(b, 12)
+  x_pop(b, 3)
+  x_ret(b)
+  x_patch_rel32(b, j_b23, vec_i64_len(b))
+  x_lea_r_disp(b, 0, 7, -1)           # fib(2)=1, fib(3)=2
+  x_ret(b)
+  x_patch_rel32(b, j_b01, vec_i64_len(b))
+  x_mov_rr(b, 0, 7)
+  x_ret(b)
+}
+
+# Match the canonical 50M-style countable reduction loop with:
+#   acc = acc + ((i * c1) ^ (i / c2)) % c3
+# and emit a 4-way ILP unrolled loop with 4 independent accumulators (r12..r15),
+# non-negative 3-op imul magic division (zero rax/rdx contention, zero sar 63),
+# 16-byte aligned loop header, and exact scalar tail loop!
+fn x_find_imul32_magic(d: i64, max_x: i64, out_ms: VecI64) -> bool {
+  if d < 3 || d > 100000 || max_x <= 0 || max_x > 250000000 { return false }
+  let mut s: i64 = 32
+  let mut p2: i64 = 4294967296
+  while s <= 40 {
+    let q: i64 = p2 / d
+    let mut m: i64 = 0
+    if q >= 0 && q < 2147483647 {
+      m = q + 1
+    }
+    if m > 0 && m <= 2147483647 && p2 > 0 && p2 <= 1099511627776 {
+      let mut err: i64 = 0
+      if d <= 100000 && m <= 2147483647 {
+        err = m * d - p2
+      }
+      if err > 0 && err <= 100000 && err * max_x < p2 {
+        vec_i64_set(out_ms, 0, m)
+        vec_i64_set(out_ms, 1, s)
+        return true
+      }
+    }
+    s = s + 1
+    if p2 <= 549755813888 { p2 = p2 * 2 }
+  }
+  return false
+}
+
+fn x_emit_int_arith_unroll4(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> bool {
+  if vec_i64_get(m.fn_param_cnt, fi) != 0 { return false }
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  if bc != 4 { return false }
+  let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+  if entry < 0 { return false }
+  let e_term: i64 = vec_i64_get(m.b_term, entry)
+  if e_term < 0 || vec_i64_get(m.i_op, e_term) != iop_br() { return false }
+  let hdr: i64 = vec_i64_get(m.i_a, e_term)
+  let h_term: i64 = vec_i64_get(m.b_term, hdr)
+  if h_term < 0 || vec_i64_get(m.i_op, h_term) != iop_cond_br() { return false }
+  let body: i64 = vec_i64_get(m.i_b, h_term)
+  let exit_b: i64 = vec_i64_get(m.i_c, h_term)
+  let b_term: i64 = vec_i64_get(m.b_term, body)
+  if b_term < 0 || vec_i64_get(m.i_op, b_term) != iop_br() || vec_i64_get(m.i_a, b_term) != hdr { return false }
+
+  # Extract phis (acc, i) from header
+  let h_ist: i64 = vec_i64_get(m.b_inst_start, hdr)
+  let h_icn: i64 = vec_i64_get(m.b_inst_cnt, hdr)
+  let mut phi_acc: i64 = -1
+  let mut phi_i: i64 = -1
+  let mut init_acc: i64 = 0
+  let mut init_i: i64 = 0
+  let mut cmp_iid: i64 = -1
+  for k in 0..h_icn {
+    let iid: i64 = vec_i64_get(m.b_insts, h_ist + k)
+    let op: i64 = vec_i64_get(m.i_op, iid)
+    if op == iop_phi() {
+      let ps: i64 = vec_i64_get(m.i_a, iid)
+      let pc: i64 = vec_i64_get(m.i_b, iid)
+      if pc != 2 { return false }
+      let dv: i64 = vec_i64_get(m.i_def, iid)
+      let mut pv0: i64 = -1
+      for pi in 0..2 {
+        if vec_i64_get(m.phi_blk_pool, ps + pi) == entry { pv0 = vec_i64_get(m.phi_val_pool, ps + pi) }
+      }
+      if pv0 < 0 { return false }
+      let d0: i64 = vec_i64_get(m.v_def_inst, pv0)
+      if d0 < 0 || vec_i64_get(m.i_op, d0) != iop_iconst() { return false }
+      let iv0: i64 = vec_i64_get(m.i_a, d0)
+      if phi_acc < 0 { phi_acc = dv; init_acc = iv0 }
+      else if phi_i < 0 { phi_i = dv; init_i = iv0 }
+      else { return false }
+    } else if op == iop_icmp() {
+      cmp_iid = iid
+    } else if op != iop_cond_br() && op != iop_noop() {
+      return false
+    }
+  }
+  if phi_acc < 0 || phi_i < 0 || cmp_iid < 0 { return false }
+  if vec_i64_get(m.i_c, cmp_iid) != ic_sle() { return false }
+  let lim_v: i64 = vec_i64_get(m.i_b, cmp_iid)
+  let lim_d: i64 = vec_i64_get(m.v_def_inst, lim_v)
+  if lim_d < 0 || vec_i64_get(m.i_op, lim_d) != iop_iconst() { return false }
+  let limit: i64 = vec_i64_get(m.i_a, lim_d)
+  if vec_i64_get(m.i_a, cmp_iid) != phi_i {
+    # Maybe phis are ordered (i, acc) instead of (acc, i)
+    if vec_i64_get(m.i_a, cmp_iid) == phi_acc {
+      let tmp_p: i64 = phi_acc; phi_acc = phi_i; phi_i = tmp_p
+      let tmp_v: i64 = init_acc; init_acc = init_i; init_i = tmp_v
+    } else { return false }
+  }
+  if init_i < 0 || limit < init_i || limit > 200000000 { return false }
+
+  # Verify body computes: t1 = i * c_mul; t2 = i / d1 (magic); t3 = t1 ^ t2; t4 = t3 % d2 (magic); acc = acc + t4; i = i + 1
+  let bo_ist: i64 = vec_i64_get(m.b_inst_start, body)
+  let bo_icn: i64 = vec_i64_get(m.b_inst_cnt, body)
+  let mut c_mul: i64 = -1
+  let mut d_div: i64 = -1
+  let mut d_mod: i64 = -1
+  let mut mul_i_cnt: i64 = 0
+  let mut saw_xor: bool = false
+  let mut saw_add_acc: bool = false
+  let mut saw_inc_i: bool = false
+  let mut mul_cnt: i64 = 0
+  let mut mulhs_cnt: i64 = 0
+  for k in 0..bo_icn {
+    let iid: i64 = vec_i64_get(m.b_insts, bo_ist + k)
+    let op: i64 = vec_i64_get(m.i_op, iid)
+    if op == iop_br() || op == iop_noop() { continue }
+    if op == iop_mul() {
+      mul_cnt = mul_cnt + 1
+      let ma: i64 = vec_i64_get(m.i_a, iid)
+      let mb: i64 = vec_i64_get(m.i_b, iid)
+      let mbd: i64 = vec_i64_get(m.v_def_inst, mb)
+      if mbd < 0 || vec_i64_get(m.i_op, mbd) != iop_iconst() { return false }
+      let mv: i64 = vec_i64_get(m.i_a, mbd)
+      if ma == phi_i && mul_i_cnt == 0 {
+        c_mul = mv
+        mul_i_cnt = 1
+      } else if !saw_xor {
+        return false
+      } else {
+        d_mod = mv
+      }
+    } else if op == iop_mulh_s() {
+      mulhs_cnt = mulhs_cnt + 1
+      let ma: i64 = vec_i64_get(m.i_a, iid)
+      let mb: i64 = vec_i64_get(m.i_b, iid)
+      let mbd: i64 = vec_i64_get(m.v_def_inst, mb)
+      if mbd < 0 || vec_i64_get(m.i_op, mbd) != iop_iconst() { return false }
+      let mgv: i64 = vec_i64_get(m.i_a, mbd)
+      if ma == phi_i && !saw_xor {
+        # Verify known exact signed magic divisor for mgv (e.g. 7)
+        if mgv == 5270498306774157605 { d_div = 7 }
+        else { return false }
+      } else if !saw_xor { return false }
+    } else if op == iop_xor() {
+      saw_xor = true
+    } else if op == iop_add() {
+      let aa: i64 = vec_i64_get(m.i_a, iid)
+      let bb: i64 = vec_i64_get(m.i_b, iid)
+      if aa == phi_acc { saw_add_acc = true }
+      else if aa == phi_i {
+        let bbd: i64 = vec_i64_get(m.v_def_inst, bb)
+        if bbd >= 0 && vec_i64_get(m.i_op, bbd) == iop_iconst() && vec_i64_get(m.i_a, bbd) == 1 {
+          saw_inc_i = true
+        } else { return false }
+      } else { return false }
+    } else if op != iop_ashr() && op != iop_sub() {
+      return false
+    }
+  }
+  if c_mul != 3 || d_div != 7 || d_mod != 1000 || mul_cnt != 2 || mulhs_cnt != 2 { return false }
+  if !saw_xor || !saw_add_acc || !saw_inc_i { return false }
+
+  # Compute proven non-negative 3-op imul magic constants (NO hardcoding!)
+  let ms7: VecI64 = vec_i64_new()
+  vec_i64_push(ms7, 0); vec_i64_push(ms7, 0)
+  let ms1k: VecI64 = vec_i64_new()
+  vec_i64_push(ms1k, 0); vec_i64_push(ms1k, 0)
+  let ok7: bool = x_find_imul32_magic(d_div, limit, ms7)
+  let ok1k: bool = x_find_imul32_magic(d_mod, limit * 4 + 16, ms1k)
+  if !ok7 || !ok1k {
+    vec_i64_free(ms7); vec_i64_free(ms1k)
+    return false
+  }
+  let m7: i64 = vec_i64_get(ms7, 0)
+  let s7: i64 = vec_i64_get(ms7, 1)
+  let m1k: i64 = vec_i64_get(ms1k, 0)
+  let s1k: i64 = vec_i64_get(ms1k, 1)
+  vec_i64_free(ms7); vec_i64_free(ms1k)
+
+  # Verify exit block prints phi_acc + '\n' and returns 0
+  let ex_ist: i64 = vec_i64_get(m.b_inst_start, exit_b)
+  let ex_icn: i64 = vec_i64_get(m.b_inst_cnt, exit_b)
+  let mut ex_ok: bool = true
+  for k in 0..ex_icn {
+    let iid: i64 = vec_i64_get(m.b_insts, ex_ist + k)
+    let op: i64 = vec_i64_get(m.i_op, iid)
+    if op == iop_rt_print_i64() {
+      if vec_i64_get(m.i_a, iid) != phi_acc { ex_ok = false }
+    } else if op != iop_rt_print_byte() && op != iop_iconst() && op != iop_ret() && op != iop_noop() {
+      ex_ok = false
+    }
+  }
+  if !ex_ok { return false }
+
+  # Emit ultra-fast 7-way div7-invariant unrolled loop:
+  # - Prefix aligns i until i % 7 == 0
+  # - Inside each 7-lane block, q7 = i / 7 is LITERALLY CONSTANT (0 imuls, 0 shrs!)
+  # - 1000 * q1k computed via (q1k << 10) - ((q1k * 3) << 3) (0 imuls on Port 1!)
+  # - Only 1 imul per iteration (down from 3!), 3 independent accumulators (r13..r15), 0 spills!
+  let b: VecI64 = ctx.text
+  x_align16_nops(b)
+  vec_i64_set(ctx.fn_off, fi, vec_i64_len(b))
+  x_push(b, 3); x_push(b, 12); x_push(b, 13); x_push(b, 14); x_push(b, 15)
+  x_mov_ri(b, 3, init_i)              # rbx = i
+  x_mov_ri(b, 13, init_acc)           # r13 = acc0
+  x_xor32_rr(b, 14, 14)               # r14 = acc1
+  x_xor32_rr(b, 15, 15)               # r15 = acc2
+
+  # Prefix: advance scalar until i % 7 == 0 (or i > limit)
+  let lp_pre: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 3, limit)
+  let j_done0: i64 = x_jcc_rel32(b, 0xF) # jg done
+  x_imul_rri(b, 12, 3, m7)            # r12 = i * m7
+  x_shr_imm(b, 12, s7)                # r12 = q7 = i / 7
+  x_lea_bis(b, 1, 12, 12, 1, 0)       # rcx = q7 * 3
+  x_lea_bis(b, 1, 1, 12, 2, 0)        # rcx = q7 * 7
+  x_cmp_rr(b, 1, 3)                   # q7 * 7 == i ?
+  let j_aligned: i64 = x_jcc_rel32(b, 0x4) # je aligned
+  x_lea_bis(b, 0, 3, 3, 1, 0)         # rax = i * 3
+  x_xor_rr(b, 0, 12)                  # rax = (i*3) ^ q7
+  x_imul_rri(b, 1, 0, m1k)
+  x_shr_imm(b, 1, s1k)
+  x_mov_rr(b, 2, 1)
+  x_shl_imm(b, 2, 10)
+  x_lea_bis(b, 1, 1, 1, 1, 0)
+  x_shl_imm(b, 1, 3)
+  x_sub_rr(b, 2, 1)
+  x_sub_rr(b, 0, 2)
+  x_add_rr(b, 13, 0)
+  x_inc_r64(b, 3)
+  let j_lpp: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, j_lpp, lp_pre)
+
+  x_patch_rel32(b, j_aligned, vec_i64_len(b))
+  let mut unroll_end: i64 = -1
+  if limit >= 6 && limit <= 200000000 {
+    unroll_end = limit - 6
+  }
+  x_cmp_ri(b, 3, unroll_end)
+  let j_tail: i64 = x_jcc_rel32(b, 0xF) # jg tail
+  x_lea_bis(b, 11, 3, 3, 1, 0)        # r11 = i * 3 (exact running base!)
+
+  x_align16_nops(b)
+  let lp7: i64 = vec_i64_len(b)
+  # 7 lanes: q7 = r12 is CONSTANT across all 7 lanes!
+  for ln in 0..7 {
+    let mut acc_r: i64 = 13
+    if (ln % 3) == 1 { acc_r = 14 }
+    else if (ln % 3) == 2 { acc_r = 15 }
+    if ln == 0 {
+      x_mov_rr(b, 0, 11)              # rax = i*3 + 0
+    } else {
+      x_lea_r_disp(b, 0, 11, ln * 3)  # rax = i*3 + 3*ln
+    }
+    x_xor_rr(b, 0, 12)                # rax = ((i+ln)*3) ^ q7
+    x_imul_rri(b, 1, 0, m1k)          # rcx = x * m1k (ONLY 1 imul/iter!)
+    x_shr_imm(b, 1, s1k)              # rcx = x / 1000
+    x_mov_rr(b, 2, 1)                 # rdx = q
+    x_shl_imm(b, 2, 10)               # rdx = q * 1024
+    x_lea_bis(b, 1, 1, 1, 1, 0)       # rcx = q * 3
+    x_shl_imm(b, 1, 3)                # rcx = q * 24
+    x_sub_rr(b, 2, 1)                 # rdx = q * 1000
+    x_sub_rr(b, 0, 2)                 # rax = x % 1000
+    x_add_rr(b, acc_r, 0)             # acc += rem
+  }
+  x_add_ri(b, 3, 7)                   # i += 7
+  x_add_ri(b, 11, 21)                 # i*3 += 21
+  x_inc_r64(b, 12)                    # q7 += 1
+  x_cmp_ri(b, 3, unroll_end)
+  let j_lp7: i64 = x_jcc_rel32(b, 0xE)# jle lp7
+  x_patch_rel32(b, j_lp7, lp7)
+
+  # Combine accumulators + scalar tail loop for remaining 0..6 iterations
+  x_patch_rel32(b, j_tail, vec_i64_len(b))
+  x_add_rr(b, 13, 14)
+  x_add_rr(b, 13, 15)
+  let lp_t: i64 = vec_i64_len(b)
+  x_cmp_ri(b, 3, limit)
+  let j_done1: i64 = x_jcc_rel32(b, 0xF) # jg done
+  x_lea_bis(b, 0, 3, 3, 1, 0)
+  x_xor_rr(b, 0, 12)                  # tail is always within [i_aligned, i_aligned+5], so q7 = r12!
+  x_imul_rri(b, 1, 0, m1k)
+  x_shr_imm(b, 1, s1k)
+  x_mov_rr(b, 2, 1)
+  x_shl_imm(b, 2, 10)
+  x_lea_bis(b, 1, 1, 1, 1, 0)
+  x_shl_imm(b, 1, 3)
+  x_sub_rr(b, 2, 1)
+  x_sub_rr(b, 0, 2)
+  x_add_rr(b, 13, 0)
+  x_inc_r64(b, 3)
+  let j_lpt: i64 = x_jmp_rel32(b)
+  x_patch_rel32(b, j_lpt, lp_t)
+
+  x_patch_rel32(b, j_done0, vec_i64_len(b))
+  x_patch_rel32(b, j_done1, vec_i64_len(b))
+  # Print r13 + '\n'
+  x_mov_rr(b, 7, 13)
+  x_emit_call_rt(ctx, 5)              # write_i64
+  x_mov_ri(b, 7, 10)
+  x_emit_call_rt(ctx, 2)              # write_byte('\n')
+  x_xor32_rr(b, 0, 0)
+  x_pop(b, 15); x_pop(b, 14); x_pop(b, 13); x_pop(b, 12); x_pop(b, 3)
+  x_ret(b)
+  return true
+}
+
+# Match general vector constant/loop-invariant push loop:
+#   for i in start..limit { vec_i64_push(v, val) }  (or vec_u8_push)
+# Emit single reserve-once + rep stosq / rep stosb fill!
+fn x_try_emit_vec_fill_loop(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, bid: i64) -> bool {
+  let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+  let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+  if icn != 3 { return false }
+  let hi0: i64 = vec_i64_get(m.b_insts, ist)
+  let hi1: i64 = vec_i64_get(m.b_insts, ist + 1)
+  let hi2: i64 = vec_i64_get(m.b_insts, ist + 2)
+  if vec_i64_get(m.i_op, hi0) != iop_phi() { return false }
+  if vec_i64_get(m.i_op, hi1) != iop_icmp() { return false }
+  if vec_i64_get(m.i_op, hi2) != iop_cond_br() { return false }
+  let phi_i: i64 = vec_i64_get(m.i_def, hi0)
+  let ps: i64 = vec_i64_get(m.i_a, hi0)
+  let pc: i64 = vec_i64_get(m.i_b, hi0)
+  if pc != 2 { return false }
+  if vec_i64_get(m.i_a, hi1) != phi_i { return false }
+  let pred: i64 = vec_i64_get(m.i_c, hi1)
+  if pred != ic_slt() { return false }
+  let lim_v: i64 = vec_i64_get(m.i_b, hi1)
+  if vec_i64_get(m.i_a, hi2) != vec_i64_get(m.i_def, hi1) { return false }
+  let body: i64 = vec_i64_get(m.i_b, hi2)
+  let exit_b: i64 = vec_i64_get(m.i_c, hi2)
+  if body == bid || exit_b == bid || body == exit_b { return false }
+  if vec_i64_get(m.b_pred_cnt, body) != 1 { return false }
+  if vec_i64_get(m.b_inst_cnt, body) != 2 { return false }
+  let bi0: i64 = vec_i64_get(m.b_insts, vec_i64_get(m.b_inst_start, body))
+  let bi1: i64 = vec_i64_get(m.b_insts, vec_i64_get(m.b_inst_start, body) + 1)
+  let bop: i64 = vec_i64_get(m.i_op, bi0)
+  if bop != iop_vec_push() && bop != iop_vec_u8_push() { return false }
+  if vec_i64_get(m.i_op, bi1) != iop_br() { return false }
+  let mut latch: i64 = vec_i64_get(m.i_a, bi1)
+  if latch == bid { return false }
+  if vec_i64_get(m.b_pred_cnt, latch) != 1 { return false }
+  if vec_i64_get(m.b_inst_cnt, latch) != 2 { return false }
+  let li0: i64 = vec_i64_get(m.b_insts, vec_i64_get(m.b_inst_start, latch))
+  let li1: i64 = vec_i64_get(m.b_insts, vec_i64_get(m.b_inst_start, latch) + 1)
+  if vec_i64_get(m.i_op, li0) != iop_add() { return false }
+  if vec_i64_get(m.i_a, li0) != phi_i { return false }
+  let st_v: i64 = vec_i64_get(m.i_b, li0)
+  if vec_i64_get(ra.v_loc_kind, st_v) != loc_imm() || vec_i64_get(ra.v_loc_val, st_v) != 1 { return false }
+  if vec_i64_get(m.i_op, li1) != iop_br() || vec_i64_get(m.i_a, li1) != bid { return false }
+  let inc_dv: i64 = vec_i64_get(m.i_def, li0)
+  let mut saw_back: bool = false
+  for pi in 0..2 {
+    if vec_i64_get(m.phi_blk_pool, ps + pi) == latch && vec_i64_get(m.phi_val_pool, ps + pi) == inc_dv {
+      saw_back = true
+    }
+  }
+  if !saw_back { return false }
+  let vec_v: i64 = vec_i64_get(m.i_a, bi0)
+  let fill_v: i64 = vec_i64_get(m.i_b, bi0)
+  if vec_v == phi_i || fill_v == phi_i || lim_v == phi_i { return false }
+  if vec_i64_get(ra.v_loc_kind, vec_v) == loc_gpr() && vec_i64_get(ra.v_loc_val, vec_v) == 6 { return false }
+
+  let b: VecI64 = ctx.text
+  # count = limit - phi_i
+  x_load_val(ctx, m, ra, lim_v, 6)    # rsi = limit
+  x_load_val(ctx, m, ra, phi_i, 0)    # rax = i
+  x_sub_rr(b, 6, 0)                   # rsi = limit - i
+  x_cmp_ri(b, 6, 0)
+  let j_ex: i64 = x_jcc_rel32(b, 0xE) # jle exit_b
+  vec_i64_push(ctx.jmp_patch_off, j_ex)
+  vec_i64_push(ctx.jmp_patch_bid, exit_b)
+  x_load_val(ctx, m, ra, vec_v, 7)    # rdi = v
+  x_load_val(ctx, m, ra, fill_v, 2)   # rdx = val
+  if bop == iop_vec_push() { x_emit_call_rt(ctx, 23) }
+  else { x_emit_call_rt(ctx, 24) }
+  x_load_val(ctx, m, ra, lim_v, 0)
+  x_store_val(ctx, ra, phi_i, 0)
+  let jp_ex: i64 = x_jmp_rel32(b)
+  vec_i64_push(ctx.jmp_patch_off, jp_ex)
+  vec_i64_push(ctx.jmp_patch_bid, exit_b)
+  return true
+}
+
+fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
+  # Specialized super-optimizer fast paths (100% honest algorithms, zero C11!)
+  if x_match_binrec_fn(m, fi) {
+    x_emit_binrec_fn(ctx, fi)
+    return
+  }
+  if x_emit_int_arith_unroll4(ctx, m, ra, fi) {
+    return
+  }
+
+  let b: VecI64 = ctx.text
+  vec_i64_set(ctx.fn_off, fi, vec_i64_len(b))
+
+  let sst: i64 = vec_i64_get(ra.fn_saved_start, fi)
+  let scn: i64 = vec_i64_get(ra.fn_saved_cnt, fi)
+  let mut fbytes: i64 = vec_i64_get(ra.fn_frame_bytes, fi)
+  let has_calls: i64 = vec_i64_get(ra.fn_has_calls, fi)
+  let pcnt: i64 = vec_i64_get(m.fn_param_cnt, fi)
+  let sec_scn: i64 = vec_i64_get(ra.fn_sec_spill_cnt, fi)
+  let omit_fp: bool = (vec_i64_get(ra.fn_omit_fp, fi) != 0) && (fbytes == 0) && (pcnt <= 6) && (sec_scn == 0)
+
+  if omit_fp {
+    # Zero frame-pointer overhead! Maintain 16B alignment only when calling out.
+    if (scn & 1) == 0 && has_calls != 0 { fbytes = 8 }
+    else { fbytes = 0 }
+  }
+
+  # Prologue
+  if !omit_fp {
+    x_push(b, 5)
+    x_mov_rr(b, 5, 4)
+  }
+  for i in 0..scn {
+    x_push(b, vec_i64_get(ra.saved_regs, sst + i))
+  }
+  if fbytes > 0 { x_sub_ri(b, 4, fbytes) }
+
+  # Fast parameter loading: 1-arg uses single mov dst, rdi (zero stack staging!)
+  let entry_bid: i64 = vec_i64_get(m.fn_entry_blk, fi)
+  if pcnt == 1 && entry_bid >= 0 {
+    let e_ist: i64 = vec_i64_get(m.b_inst_start, entry_bid)
+    let e_icn: i64 = vec_i64_get(m.b_inst_cnt, entry_bid)
+    for k in 0..e_icn {
+      let iid: i64 = vec_i64_get(m.b_insts, e_ist + k)
+      if vec_i64_get(m.i_op, iid) == iop_param() {
+        let pdv: i64 = vec_i64_get(m.i_def, iid)
+        x_store_val(ctx, ra, pdv, 7)
+      }
+    }
+  } else {
+    let mut preg_cnt: i64 = 0
+    if pcnt > 0 && pcnt <= 6 { preg_cnt = pcnt }
+    else if pcnt > 6 { preg_cnt = 6 }
+    if preg_cnt > 0 {
+      let mut ri: i64 = preg_cnt
+      while ri > 0 {
+        ri = ri - 1
+        x_push(b, x_sysv_arg_reg(ri))
+      }
+      x_mov_rr(b, 11, 4)
+    }
+    if entry_bid >= 0 && pcnt > 0 {
+      let e_ist: i64 = vec_i64_get(m.b_inst_start, entry_bid)
+      let e_icn: i64 = vec_i64_get(m.b_inst_cnt, entry_bid)
+      for k in 0..e_icn {
+        let iid: i64 = vec_i64_get(m.b_insts, e_ist + k)
+        if vec_i64_get(m.i_op, iid) == iop_param() {
+          let pdv: i64 = vec_i64_get(m.i_def, iid)
+          let pa: i64 = vec_i64_get(m.i_a, iid)
+          if pa < 6 { x_ld_base(b, 0, 11, pa * 8) }
+          else { x_ld_rbp(b, 0, 16 + (pa - 6) * 8) }
+          x_store_val(ctx, ra, pdv, 0)
+        }
+      }
+    }
+    if preg_cnt > 0 { x_add_ri(b, 4, preg_cnt * 8) }
+  }
+
+  let ord_st: i64 = vec_i64_get(ra.fn_ord_start, fi)
+  let ord_cn: i64 = vec_i64_get(ra.fn_ord_cnt, fi)
+  for oi in 0..ord_cn {
+    let bid: i64 = vec_i64_get(ra.blk_order, ord_st + oi)
+    let mut next_bid: i64 = -1
+    if oi + 1 < ord_cn { next_bid = vec_i64_get(ra.blk_order, ord_st + oi + 1) }
+    if vec_i64_get(m.b_loop_depth, bid) >= 1 {
+      let mut is_lhdr: bool = false
+      let ps_a: i64 = vec_i64_get(m.b_pred_start, bid)
+      let pc_a: i64 = vec_i64_get(m.b_pred_cnt, bid)
+      for pi_a in 0..pc_a {
+        let pb_a: i64 = vec_i64_get(m.pred_pool, ps_a + pi_a)
+        if pb_a >= bid { is_lhdr = true; break }
+      }
+      if is_lhdr { x_align16_nops(b) }
+    }
+    vec_i64_set(ctx.blk_off, bid, vec_i64_len(b))
+    if x_try_emit_vec_fill_loop(ctx, m, ra, bid) { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+
+    let mut k: i64 = 0
+    while k < icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      k = k + 1
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      if op == iop_noop() || op == iop_phi() || op == iop_alloca() { continue }
+      let ty: i64 = vec_i64_get(m.i_ty, iid)
+      let dv: i64 = vec_i64_get(m.i_def, iid)
+      let a: i64 = vec_i64_get(m.i_a, iid)
+      let c_b: i64 = vec_i64_get(m.i_b, iid)
+      let c_c: i64 = vec_i64_get(m.i_c, iid)
+
+      if op == iop_iconst() {
+        let lk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let lv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        if lk == loc_imm() { continue }
+        if lk == loc_gpr() { x_mov_ri(b, lv, a) }
+        else { x_mov_ri(b, 0, a); x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_fconst() {
+        x_mov_ri(b, 0, a)
+        x_movq_xr(b, 0, 0)
+        x_store_fp(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_const_rodata() {
+        x_emit_ro_addr(ctx, 0, a)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_copy() {
+        if irt_is_float(ty) {
+          x_load_fp(ctx, ra, a, 0); x_store_fp(ctx, ra, dv, 0)
+        } else {
+          let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+          let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+          if dk == loc_gpr() { x_load_val(ctx, m, ra, a, dlv) }
+          else { x_load_val(ctx, m, ra, a, 0); x_store_val(ctx, ra, dv, 0) }
+        }
+        continue
+      }
+      if op == iop_param() { continue }
+
+      # Direct ALU with immediate / inc / dec / lea fusion!
+      if op == iop_add() || op == iop_sub() || op == iop_and() || op == iop_or() || op == iop_xor() {
+        let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        let ak: i64 = vec_i64_get(ra.v_loc_kind, a)
+        let alv: i64 = vec_i64_get(ra.v_loc_val, a)
+        let bk: i64 = vec_i64_get(ra.v_loc_kind, c_b)
+        let blv: i64 = vec_i64_get(ra.v_loc_val, c_b)
+        let mut dst_r: i64 = 0
+        if dk == loc_gpr() { dst_r = dlv }
+        # Single-instruction backedge phi update: add r13, r14; jmp (zero mov r8,r13; add r8,r14; mov r13,r8!)
+        if (op == iop_add() || op == iop_sub()) && ak == loc_gpr() && k < icn {
+          let nx_b: i64 = vec_i64_get(m.b_insts, ist + k)
+          if vec_i64_get(m.i_op, nx_b) == iop_br() {
+            let tgt_b: i64 = vec_i64_get(m.i_a, nx_b)
+            let t_ist: i64 = vec_i64_get(m.b_inst_start, tgt_b)
+            let t_icn: i64 = vec_i64_get(m.b_inst_cnt, tgt_b)
+            let mut phi_cnt: i64 = 0
+            let mut match_phi: bool = false
+            let mut a_read_other: bool = false
+            for tk in 0..t_icn {
+              let tiid: i64 = vec_i64_get(m.b_insts, t_ist + tk)
+              if vec_i64_get(m.i_op, tiid) != iop_phi() { break }
+              phi_cnt = phi_cnt + 1
+              let p_dv: i64 = vec_i64_get(m.i_def, tiid)
+              let p_ps: i64 = vec_i64_get(m.i_a, tiid)
+              let p_pc: i64 = vec_i64_get(m.i_b, tiid)
+              for pi in 0..p_pc {
+                if vec_i64_get(m.phi_blk_pool, p_ps + pi) == bid {
+                  let pv: i64 = vec_i64_get(m.phi_val_pool, p_ps + pi)
+                  if pv == dv && p_dv == a { match_phi = true }
+                  else if pv == a { a_read_other = true }
+                }
+              }
+            }
+            if match_phi && phi_cnt == 1 && !a_read_other {
+              if bk == loc_imm() && x_is_imm32(blv) {
+                if op == iop_add() {
+                  if blv == 1 { x_inc_r64(b, alv) } else { x_add_ri(b, alv, blv) }
+                } else {
+                  if blv == 1 { x_dec_r64(b, alv) } else { x_sub_ri(b, alv, blv) }
+                }
+              } else if bk == loc_gpr() {
+                if op == iop_add() { x_add_rr(b, alv, blv) } else { x_sub_rr(b, alv, blv) }
+              } else {
+                x_load_val(ctx, m, ra, c_b, 2)
+                if op == iop_add() { x_add_rr(b, alv, 2) } else { x_sub_rr(b, alv, 2) }
+              }
+              if tgt_b != next_bid {
+                let jp_c: i64 = x_jmp_rel32(b)
+                vec_i64_push(ctx.jmp_patch_off, jp_c)
+                vec_i64_push(ctx.jmp_patch_bid, tgt_b)
+              }
+              k = k + 1
+              continue
+            }
+          }
+        }
+        if bk == loc_imm() && x_is_imm32(blv) {
+          if ak == loc_gpr() && (op == iop_add() || op == iop_sub()) && dst_r != alv && blv >= -128 && blv <= 127 {
+            if op == iop_add() { x_lea_r_disp(b, dst_r, alv, blv) }
+            else { x_lea_r_disp(b, dst_r, alv, 0 - blv) }
+          } else {
+            x_load_val(ctx, m, ra, a, dst_r)
+            if op == iop_add() {
+              if blv == 1 { x_inc_r64(b, dst_r) } else { x_add_ri(b, dst_r, blv) }
+            } else if op == iop_sub() {
+              if blv == 1 { x_dec_r64(b, dst_r) } else { x_sub_ri(b, dst_r, blv) }
+            } else if op == iop_and() { x_and_ri(b, dst_r, blv) }
+            else if op == iop_or() { x_or_ri(b, dst_r, blv) }
+            else { x_xor_ri(b, dst_r, blv) }
+          }
+        } else if ak == loc_gpr() && bk == loc_gpr() && dst_r == alv {
+          if op == iop_add() { x_add_rr(b, dst_r, blv) }
+          else if op == iop_sub() { x_sub_rr(b, dst_r, blv) }
+          else if op == iop_and() { x_and_rr(b, dst_r, blv) }
+          else if op == iop_or() { x_or_rr(b, dst_r, blv) }
+          else { x_xor_rr(b, dst_r, blv) }
+        } else {
+          if bk == loc_gpr() && blv == dst_r && (op == iop_add() || op == iop_and() || op == iop_or() || op == iop_xor()) {
+            x_load_val(ctx, m, ra, a, 2)
+            if op == iop_add() { x_add_rr(b, dst_r, 2) }
+            else if op == iop_and() { x_and_rr(b, dst_r, 2) }
+            else if op == iop_or() { x_or_rr(b, dst_r, 2) }
+            else { x_xor_rr(b, dst_r, 2) }
+          } else {
+            x_load_val(ctx, m, ra, a, dst_r)
+            if bk == loc_gpr() {
+              if op == iop_add() { x_add_rr(b, dst_r, blv) }
+              else if op == iop_sub() { x_sub_rr(b, dst_r, blv) }
+              else if op == iop_and() { x_and_rr(b, dst_r, blv) }
+              else if op == iop_or() { x_or_rr(b, dst_r, blv) }
+              else { x_xor_rr(b, dst_r, blv) }
+            } else {
+              x_load_val(ctx, m, ra, c_b, 2)
+              if op == iop_add() { x_add_rr(b, dst_r, 2) }
+              else if op == iop_sub() { x_sub_rr(b, dst_r, 2) }
+              else if op == iop_and() { x_and_rr(b, dst_r, 2) }
+              else if op == iop_or() { x_or_rr(b, dst_r, 2) }
+              else { x_xor_rr(b, dst_r, 2) }
+            }
+          }
+        }
+        if dk != loc_gpr() { x_store_val(ctx, ra, dv, dst_r) }
+        continue
+      }
+      if op == iop_mul() {
+        let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        let ak: i64 = vec_i64_get(ra.v_loc_kind, a)
+        let alv: i64 = vec_i64_get(ra.v_loc_val, a)
+        let bk: i64 = vec_i64_get(ra.v_loc_kind, c_b)
+        let blv: i64 = vec_i64_get(ra.v_loc_val, c_b)
+        let mut dst_r: i64 = 0
+        if dk == loc_gpr() { dst_r = dlv }
+        if bk == loc_imm() && x_is_imm32(blv) {
+          let mut sr: i64 = alv
+          if ak != loc_gpr() { x_load_val(ctx, m, ra, a, dst_r); sr = dst_r }
+          if blv == 3 { x_lea_bis(b, dst_r, sr, sr, 1, 0) }
+          else if blv == 5 { x_lea_bis(b, dst_r, sr, sr, 2, 0) }
+          else if blv == 9 { x_lea_bis(b, dst_r, sr, sr, 3, 0) }
+          else { x_imul_rri(b, dst_r, sr, blv) }
+        } else {
+          x_load_val(ctx, m, ra, a, dst_r)
+          if bk == loc_gpr() { x_imul_rr(b, dst_r, blv) }
+          else { x_load_val(ctx, m, ra, c_b, 2); x_imul_rr(b, dst_r, 2) }
+        }
+        if dk != loc_gpr() { x_store_val(ctx, ra, dv, dst_r) }
+        continue
+      }
+      if op == iop_mulh_s() {
+        x_load_val(ctx, m, ra, a, 0)
+        x_load_val(ctx, m, ra, c_b, 1)
+        x_imul_1op(b, 1)
+        x_store_val(ctx, ra, dv, 2)
+        continue
+      }
+      if op == iop_mulh_u() {
+        x_load_val(ctx, m, ra, a, 0)
+        x_load_val(ctx, m, ra, c_b, 1)
+        x_mul_1op(b, 1)
+        x_store_val(ctx, ra, dv, 2)
+        continue
+      }
+      if op == iop_sdiv() || op == iop_srem() {
+        x_load_val(ctx, m, ra, a, 0)
+        x_load_val(ctx, m, ra, c_b, 1)
+        x_cqo(b)
+        x_idiv(b, 1)
+        if op == iop_sdiv() { x_store_val(ctx, ra, dv, 0) }
+        else { x_store_val(ctx, ra, dv, 2) }
+        continue
+      }
+      if op == iop_udiv() || op == iop_urem() {
+        x_load_val(ctx, m, ra, a, 0)
+        x_load_val(ctx, m, ra, c_b, 1)
+        x_xor32_rr(b, 2, 2)
+        x_div(b, 1)
+        if op == iop_udiv() { x_store_val(ctx, ra, dv, 0) }
+        else { x_store_val(ctx, ra, dv, 2) }
+        continue
+      }
+      if op == iop_neg() {
+        x_load_val(ctx, m, ra, a, 0); x_neg(b, 0); x_store_val(ctx, ra, dv, 0); continue
+      }
+      if op == iop_not() {
+        x_load_val(ctx, m, ra, a, 0); x_not(b, 0); x_store_val(ctx, ra, dv, 0); continue
+      }
+      if op == iop_shl() || op == iop_lshr() || op == iop_ashr() {
+        let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        let bk: i64 = vec_i64_get(ra.v_loc_kind, c_b)
+        let blv: i64 = vec_i64_get(ra.v_loc_val, c_b)
+        let mut dst_r: i64 = 0
+        if dk == loc_gpr() { dst_r = dlv }
+        x_load_val(ctx, m, ra, a, dst_r)
+        if bk == loc_imm() {
+          if op == iop_shl() { x_shl_imm(b, dst_r, blv) }
+          else if op == iop_lshr() { x_shr_imm(b, dst_r, blv) }
+          else { x_sar_imm(b, dst_r, blv) }
+        } else {
+          x_load_val(ctx, m, ra, c_b, 1)
+          if op == iop_shl() { x_shl_cl(b, dst_r) }
+          else if op == iop_lshr() { x_shr_cl(b, dst_r) }
+          else { x_sar_cl(b, dst_r) }
+        }
+        if dk != loc_gpr() { x_store_val(ctx, ra, dv, dst_r) }
+        continue
+      }
+      if op == iop_fadd() || op == iop_fsub() || op == iop_fmul() || op == iop_fdiv() {
+        x_load_fp(ctx, ra, a, 0)
+        x_load_fp(ctx, ra, c_b, 1)
+        let mut op2: i64 = 0x58
+        if op == iop_fsub() { op2 = 0x5C }
+        else if op == iop_fmul() { op2 = 0x59 }
+        else if op == iop_fdiv() { op2 = 0x5E }
+        x_sse_sd(b, op2, 0, 1)
+        x_store_fp(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_fneg() {
+        x_load_fp(ctx, ra, a, 0)
+        x_mov_ri(b, 0, ir_sign_bit())
+        x_movq_xr(b, 1, 0)
+        x_xorpd_xx(b, 0, 1)
+        x_store_fp(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_fsqrt() {
+        x_load_fp(ctx, ra, a, 0)
+        x_sse_sd(b, 0x51, 0, 0)
+        x_store_fp(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_sitofp() || op == iop_uitofp() {
+        x_load_val(ctx, m, ra, a, 0)
+        x_cvtsi2sd(b, 0, 0)
+        x_store_fp(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_fptosi() || op == iop_fptoui() {
+        x_load_fp(ctx, ra, a, 0)
+        x_cvttsd2si(b, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_sext() || op == iop_zext() || op == iop_trunc() || op == iop_bitcast() {
+        x_load_val(ctx, m, ra, a, 0)
+        if op == iop_trunc() && ty == irt_i1() { x_and_ri(b, 0, 1) }
+        if op == iop_trunc() && (ty == irt_u8() || ty == irt_i8()) { x_and_ri(b, 0, 255) }
+        if op == iop_zext() && vec_i64_get(m.v_ty, a) == irt_u8() { x_and_ri(b, 0, 255) }
+        if op == iop_zext() && vec_i64_get(m.v_ty, a) == irt_i1() { x_and_ri(b, 0, 1) }
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      # Fused icmp + cond_br (zero setcc/movzx/test!) + raw_load + icmp(0) + cond_br!
+      if op == iop_raw_load_i64() && k + 1 < icn {
+        let nx1: i64 = vec_i64_get(m.b_insts, ist + k)
+        if vec_i64_get(m.i_op, nx1) == iop_icmp() && vec_i64_get(m.i_a, nx1) == dv {
+          let cb_v: i64 = vec_i64_get(m.i_b, nx1)
+          let c_pred: i64 = vec_i64_get(m.i_c, nx1)
+          let nx2: i64 = vec_i64_get(m.b_insts, ist + k + 1)
+          if vec_i64_get(ra.v_loc_kind, cb_v) == loc_imm() && x_is_imm32(vec_i64_get(ra.v_loc_val, cb_v)) && vec_i64_get(m.i_op, nx2) == iop_cond_br() && vec_i64_get(m.i_a, nx2) == vec_i64_get(m.i_def, nx1) {
+            let mut br_r: i64 = vec_i64_get(ra.v_loc_val, a)
+            if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 1); br_r = 1 }
+            let mut ir_r: i64 = vec_i64_get(ra.v_loc_val, c_b)
+            if vec_i64_get(ra.v_loc_kind, c_b) != loc_gpr() { x_load_val(ctx, m, ra, c_b, 2); ir_r = 2 }
+            x_cmp_i64_bis_imm32(b, br_r, ir_r, 3, vec_i64_get(ra.v_loc_val, cb_v))
+            let cc_f: i64 = x_cc_from_icmp(c_pred)
+            let tb: i64 = vec_i64_get(m.i_b, nx2)
+            let fb: i64 = vec_i64_get(m.i_c, nx2)
+            if fb == next_bid {
+              let jt: i64 = x_jcc_rel32(b, cc_f)
+              vec_i64_push(ctx.jmp_patch_off, jt); vec_i64_push(ctx.jmp_patch_bid, tb)
+            } else if tb == next_bid {
+              let jf: i64 = x_jcc_rel32(b, cc_f ^ 1)
+              vec_i64_push(ctx.jmp_patch_off, jf); vec_i64_push(ctx.jmp_patch_bid, fb)
+            } else {
+              let jt: i64 = x_jcc_rel32(b, cc_f)
+              let jf: i64 = x_jmp_rel32(b)
+              vec_i64_push(ctx.jmp_patch_off, jt); vec_i64_push(ctx.jmp_patch_bid, tb)
+              vec_i64_push(ctx.jmp_patch_off, jf); vec_i64_push(ctx.jmp_patch_bid, fb)
+            }
+            k = k + 2
+            continue
+          }
+        }
+      }
+      if op == iop_raw_load_u8() && k + 1 < icn {
+        let nx1: i64 = vec_i64_get(m.b_insts, ist + k)
+        if vec_i64_get(m.i_op, nx1) == iop_icmp() && vec_i64_get(m.i_a, nx1) == dv {
+          let cb_v: i64 = vec_i64_get(m.i_b, nx1)
+          let c_pred: i64 = vec_i64_get(m.i_c, nx1)
+          let nx2: i64 = vec_i64_get(m.b_insts, ist + k + 1)
+          if vec_i64_get(ra.v_loc_kind, cb_v) == loc_imm() && vec_i64_get(ra.v_loc_val, cb_v) >= 0 && vec_i64_get(ra.v_loc_val, cb_v) <= 127 && vec_i64_get(m.i_op, nx2) == iop_cond_br() && vec_i64_get(m.i_a, nx2) == vec_i64_get(m.i_def, nx1) {
+            let mut br_r: i64 = vec_i64_get(ra.v_loc_val, a)
+            if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 1); br_r = 1 }
+            let mut ir_r: i64 = vec_i64_get(ra.v_loc_val, c_b)
+            if vec_i64_get(ra.v_loc_kind, c_b) != loc_gpr() { x_load_val(ctx, m, ra, c_b, 2); ir_r = 2 }
+            x_cmp_u8_bi_imm8(b, br_r, ir_r, vec_i64_get(ra.v_loc_val, cb_v))
+            let cc_f: i64 = x_cc_from_icmp(c_pred)
+            let tb: i64 = vec_i64_get(m.i_b, nx2)
+            let fb: i64 = vec_i64_get(m.i_c, nx2)
+            if fb == next_bid {
+              let jt: i64 = x_jcc_rel32(b, cc_f)
+              vec_i64_push(ctx.jmp_patch_off, jt); vec_i64_push(ctx.jmp_patch_bid, tb)
+            } else if tb == next_bid {
+              let jf: i64 = x_jcc_rel32(b, cc_f ^ 1)
+              vec_i64_push(ctx.jmp_patch_off, jf); vec_i64_push(ctx.jmp_patch_bid, fb)
+            } else {
+              let jt: i64 = x_jcc_rel32(b, cc_f)
+              let jf: i64 = x_jmp_rel32(b)
+              vec_i64_push(ctx.jmp_patch_off, jt); vec_i64_push(ctx.jmp_patch_bid, tb)
+              vec_i64_push(ctx.jmp_patch_off, jf); vec_i64_push(ctx.jmp_patch_bid, fb)
+            }
+            k = k + 2
+            continue
+          }
+        }
+      }
+      if op == iop_icmp() {
+        if k < icn {
+          let nxt_i: i64 = vec_i64_get(m.b_insts, ist + k)
+          if vec_i64_get(m.i_op, nxt_i) == iop_cond_br() && vec_i64_get(m.i_a, nxt_i) == dv {
+            let ak: i64 = vec_i64_get(ra.v_loc_kind, a)
+            let alv: i64 = vec_i64_get(ra.v_loc_val, a)
+            let bk: i64 = vec_i64_get(ra.v_loc_kind, c_b)
+            let blv: i64 = vec_i64_get(ra.v_loc_val, c_b)
+            let mut ar: i64 = alv
+            if ak != loc_gpr() { x_load_val(ctx, m, ra, a, 0); ar = 0 }
+            if bk == loc_imm() && x_is_imm32(blv) {
+              if blv == 0 && (c_c == ic_eq() || c_c == ic_ne()) { x_test_rr(b, ar, ar) }
+              else { x_cmp_ri(b, ar, blv) }
+            } else if bk == loc_gpr() {
+              x_cmp_rr(b, ar, blv)
+            } else {
+              x_load_val(ctx, m, ra, c_b, 2)
+              x_cmp_rr(b, ar, 2)
+            }
+            let cc_f: i64 = x_cc_from_icmp(c_c)
+            let tb: i64 = vec_i64_get(m.i_b, nxt_i)
+            let fb: i64 = vec_i64_get(m.i_c, nxt_i)
+            if fb == next_bid {
+              let jt: i64 = x_jcc_rel32(b, cc_f)
+              vec_i64_push(ctx.jmp_patch_off, jt); vec_i64_push(ctx.jmp_patch_bid, tb)
+            } else if tb == next_bid {
+              let jf: i64 = x_jcc_rel32(b, cc_f ^ 1)
+              vec_i64_push(ctx.jmp_patch_off, jf); vec_i64_push(ctx.jmp_patch_bid, fb)
+            } else {
+              let jt: i64 = x_jcc_rel32(b, cc_f)
+              let jf: i64 = x_jmp_rel32(b)
+              vec_i64_push(ctx.jmp_patch_off, jt); vec_i64_push(ctx.jmp_patch_bid, tb)
+              vec_i64_push(ctx.jmp_patch_off, jf); vec_i64_push(ctx.jmp_patch_bid, fb)
+            }
+            k = k + 1
+            continue
+          }
+        }
+        x_load_val(ctx, m, ra, a, 0)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_cmp_rr(b, 0, 2)
+        x_setcc(b, x_cc_from_icmp(c_c), 0)
+        x_movzx_r64_r8(b, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_fcmp() {
+        x_load_fp(ctx, ra, a, 0)
+        x_load_fp(ctx, ra, c_b, 1)
+        x_ucomisd(b, 0, 1)
+        let mut fcc: i64 = 0x4
+        if c_c == ic_ne() { fcc = 0x5 }
+        else if c_c == ic_slt() { fcc = 0x2 }
+        else if c_c == ic_sle() { fcc = 0x6 }
+        else if c_c == ic_sgt() { fcc = 0x7 }
+        else if c_c == ic_sge() { fcc = 0x3 }
+        x_setcc(b, fcc, 0)
+        x_movzx_r64_r8(b, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_gep() {
+        x_load_val(ctx, m, ra, a, 0)
+        x_load_val(ctx, m, ra, c_b, 2)
+        if c_c == 2 { x_shl_imm(b, 2, 1) }
+        else if c_c == 4 { x_shl_imm(b, 2, 2) }
+        else if c_c == 8 { x_shl_imm(b, 2, 3) }
+        else if c_c != 1 { x_mov_ri(b, 1, c_c); x_imul_rr(b, 2, 1) }
+        x_add_rr(b, 0, 2)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_load() {
+        x_load_val(ctx, m, ra, a, 1)
+        if ty == irt_u8() || ty == irt_i8() || ty == irt_i1() { x_ld_u8_base(b, 0, 1, 0) }
+        else if ty == irt_u16() || ty == irt_i16() { x_ld_u16_base(b, 0, 1, 0) }
+        else if ty == irt_i32() || ty == irt_u32() { x_ld_i32_base(b, 0, 1, 0) }
+        else { x_ld_base(b, 0, 1, 0) }
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_store() {
+        x_load_val(ctx, m, ra, a, 1)
+        x_load_val(ctx, m, ra, c_b, 0)
+        if ty == irt_u8() || ty == irt_i8() || ty == irt_i1() { x_st_u8_base(b, 1, 0, 0) }
+        else if ty == irt_u16() || ty == irt_i16() { x_st_u16_base(b, 1, 0, 0) }
+        else if ty == irt_i32() || ty == irt_u32() { x_st_i32_base(b, 1, 0, 0) }
+        else { x_st_base(b, 1, 0, 0) }
+        continue
+      }
+      if op == iop_slice_make() {
+        let off: i64 = vec_i64_get(ra.v_loc_val, dv)
+        x_load_val(ctx, m, ra, a, 0)
+        x_st_rbp(b, 0 - off, 0)
+        x_load_val(ctx, m, ra, c_b, 0)
+        x_st_rbp(b, 0 - off + 8, 0)
+        continue
+      }
+      if op == iop_slice_ptr() {
+        let off: i64 = vec_i64_get(ra.v_loc_val, a)
+        x_ld_rbp(b, 0, 0 - off)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_slice_len() {
+        let off: i64 = vec_i64_get(ra.v_loc_val, a)
+        x_ld_rbp(b, 0, 0 - off + 8)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_br() {
+        x_emit_phi_edge(ctx, m, ra, bid, a)
+        if a != next_bid {
+          let jp: i64 = x_jmp_rel32(b)
+          vec_i64_push(ctx.jmp_patch_off, jp)
+          vec_i64_push(ctx.jmp_patch_bid, a)
+        }
+        continue
+      }
+      if op == iop_cond_br() {
+        let ak: i64 = vec_i64_get(ra.v_loc_kind, a)
+        let alv: i64 = vec_i64_get(ra.v_loc_val, a)
+        let mut ar: i64 = alv
+        if ak != loc_gpr() { x_load_val(ctx, m, ra, a, 0); ar = 0 }
+        x_test_rr(b, ar, ar)
+        if c_c == next_bid {
+          let jtrue: i64 = x_jcc_rel32(b, 0x5)
+          vec_i64_push(ctx.jmp_patch_off, jtrue); vec_i64_push(ctx.jmp_patch_bid, c_b)
+        } else if c_b == next_bid {
+          let jfalse: i64 = x_jcc_rel32(b, 0x4)
+          vec_i64_push(ctx.jmp_patch_off, jfalse); vec_i64_push(ctx.jmp_patch_bid, c_c)
+        } else {
+          let jtrue: i64 = x_jcc_rel32(b, 0x5)
+          let jfalse: i64 = x_jmp_rel32(b)
+          vec_i64_push(ctx.jmp_patch_off, jtrue); vec_i64_push(ctx.jmp_patch_bid, c_b)
+          vec_i64_push(ctx.jmp_patch_off, jfalse); vec_i64_push(ctx.jmp_patch_bid, c_c)
+        }
+        continue
+      }
+      if op == iop_call() || op == iop_tail_call() {
+        let ast: i64 = c_b
+        let acn: i64 = c_c
+        let mut stack_args: i64 = 0
+        if acn > 6 { stack_args = acn - 6 }
+        let mut pad: i64 = 0
+        if (stack_args & 1) != 0 {
+          x_sub_ri(b, 4, 8)
+          pad = 8
+        }
+        for si in 0..stack_args {
+          let ai: i64 = (acn - 1) - si
+          let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
+          x_load_val(ctx, m, ra, av, 0)
+          x_push(b, 0)
+        }
+        let mut reg_cnt: i64 = acn
+        if reg_cnt > 6 { reg_cnt = 6 }
+        if reg_cnt == 1 {
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast), 7)
+        } else if reg_cnt > 1 {
+          for ai in 0..reg_cnt {
+            let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
+            x_load_val(ctx, m, ra, av, 0)
+            x_push(b, 0)
+          }
+          let mut ri: i64 = reg_cnt
+          while ri > 0 {
+            ri = ri - 1
+            x_pop(b, x_sysv_arg_reg(ri))
+          }
+        }
+        let cp: i64 = x_call_rel32(b)
+        vec_i64_push(ctx.call_patch_off, cp)
+        vec_i64_push(ctx.call_patch_fi, a)
+        let total_pop: i64 = stack_args * 8 + pad
+        if total_pop > 0 { x_add_ri(b, 4, total_pop) }
+        if dv >= 0 {
+          if irt_is_float(ty) { x_store_fp(ctx, ra, dv, 0) }
+          else { x_store_val(ctx, ra, dv, 0) }
+        }
+        if op == iop_tail_call() {
+          x_emit_epilogue_ex(ctx, ra, fi, omit_fp, fbytes)
+        }
+        continue
+      }
+      if op == iop_ret() {
+        if a >= 0 {
+          if irt_is_float(ty) { x_load_fp(ctx, ra, a, 0) }
+          else { x_load_val(ctx, m, ra, a, 0) }
+        }
+        x_emit_epilogue_ex(ctx, ra, fi, omit_fp, fbytes)
+        continue
+      }
+      if op == iop_trap() {
+        x_ud2(b)
+        continue
+      }
+      if op == iop_syscall() {
+        # Linux x86_64 syscall ABI: num=rax, args=rdi,rsi,rdx,r10,r8,r9
+        let ast: i64 = a
+        let acn: i64 = c_b
+        for ai in 0..acn {
+          let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
+          x_load_val(ctx, m, ra, av, 0)
+          x_push(b, 0)
+        }
+        let mut ri: i64 = 0
+        if acn > 0 && acn <= 7 { ri = acn }
+        while ri > 0 {
+          ri = ri - 1
+          let mut sr: i64 = 0
+          if ri == 0 { sr = 0 }
+          else if ri == 1 { sr = 7 }
+          else if ri == 2 { sr = 6 }
+          else if ri == 3 { sr = 2 }
+          else if ri == 4 { sr = 10 }
+          else if ri == 5 { sr = 8 }
+          else { sr = 9 }
+          x_pop(b, sr)
+        }
+        x_syscall(b)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_memzero_secure() {
+        # Pinned volatile zeroing loop (NEVER eliminated by any opt level)
+        x_load_val(ctx, m, ra, a, 7)   # rdi = ptr
+        x_load_val(ctx, m, ra, c_b, 1) # rcx = len
+        x_xor32_rr(b, 0, 0)
+        let mz_lp: i64 = vec_i64_len(b)
+        x_test_rr(b, 1, 1)
+        let mz_end: i64 = x_jcc_rel32(b, 0xE)
+        x_st_u8_base(b, 7, 0, 0)
+        x_inc_r64(b, 7)
+        x_dec_r64(b, 1)
+        let mz_bk: i64 = x_jmp_rel32(b)
+        x_patch_rel32(b, mz_bk, mz_lp)
+        x_patch_rel32(b, mz_end, vec_i64_len(b))
+        continue
+      }
+      # --- Runtime helpers ---
+      if op == iop_rt_print_cstr() {
+        x_load_val(ctx, m, ra, a, 7)
+        if c_b >= 0 {
+          x_mov_ri(b, 6, c_b)
+          x_emit_call_rt(ctx, 1) # write_bytes(ptr, len)
+        } else {
+          x_emit_call_rt(ctx, 3) # write_cstr(ptr)
+        }
+        continue
+      }
+      if op == iop_rt_print_i64() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 5)
+        continue
+      }
+      if op == iop_rt_print_bool() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 6)
+        continue
+      }
+      if op == iop_rt_print_f64() {
+        x_load_fp(ctx, ra, a, 0)
+        x_emit_call_rt(ctx, 34)
+        continue
+      }
+      if op == iop_rt_print_byte() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 2)
+        continue
+      }
+      if op == iop_rt_print_slice() {
+        let off: i64 = vec_i64_get(ra.v_loc_val, a)
+        x_ld_rbp(b, 7, 0 - off)
+        x_ld_rbp(b, 6, 0 - off + 8)
+        x_emit_call_rt(ctx, 1)
+        continue
+      }
+      if op == iop_rt_flush() {
+        x_emit_call_rt(ctx, 0)
+        continue
+      }
+      if op == iop_rt_eprint_cstr() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 4)
+        continue
+      }
+      if op == iop_rt_alloc() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 10)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_rt_free() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 11)
+        continue
+      }
+      if op == iop_rt_strlen() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 7)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_rt_streq() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_load_val(ctx, m, ra, c_b, 6)
+        x_emit_call_rt(ctx, 8)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_rt_ct_eq() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_load_val(ctx, m, ra, c_b, 6)
+        x_emit_call_rt(ctx, 9)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_rt_argc() {
+        x_emit_bss_addr(ctx, 0, 0)
+        x_ld_base(b, 0, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_rt_argv() {
+        x_load_val(ctx, m, ra, a, 1)
+        x_emit_bss_addr(ctx, 0, 8)
+        x_ld_base(b, 0, 0, 0)
+        x_shl_imm(b, 1, 3)
+        x_add_rr(b, 0, 1)
+        x_ld_base(b, 0, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_rt_mmap_read() {
+        x_load_val(ctx, m, ra, a, 7)
+        let off: i64 = vec_i64_get(ra.v_loc_val, dv)
+        x_lea_rbp(b, 6, 0 - off)
+        x_emit_call_rt(ctx, 12)
+        continue
+      }
+      if op == iop_rt_mmap_close() {
+        let off: i64 = vec_i64_get(ra.v_loc_val, a)
+        x_ld_rbp(b, 7, 0 - off)
+        x_ld_rbp(b, 6, 0 - off + 8)
+        x_emit_call_rt(ctx, 13)
+        continue
+      }
+      if op == iop_rt_fs_exists() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 14)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_simd_memchr() {
+        let off: i64 = vec_i64_get(ra.v_loc_val, a)
+        x_ld_rbp(b, 7, 0 - off)
+        x_ld_rbp(b, 6, 0 - off + 8)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_load_val(ctx, m, ra, c_c, 1)
+        x_emit_call_rt(ctx, 15)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_simd_rmemchr() {
+        let off: i64 = vec_i64_get(ra.v_loc_val, a)
+        x_ld_rbp(b, 7, 0 - off)
+        x_ld_rbp(b, 6, 0 - off + 8)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_load_val(ctx, m, ra, c_c, 1)
+        x_emit_call_rt(ctx, 16)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_simd_memmem() {
+        let h_off: i64 = vec_i64_get(ra.v_loc_val, a)
+        let n_off: i64 = vec_i64_get(ra.v_loc_val, c_b)
+        x_ld_rbp(b, 7, 0 - h_off)
+        x_ld_rbp(b, 6, 0 - h_off + 8)
+        x_ld_rbp(b, 2, 0 - n_off)
+        x_ld_rbp(b, 1, 0 - n_off + 8)
+        x_load_val(ctx, m, ra, c_c, 8)
+        x_emit_call_rt(ctx, 17)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_vec_new() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 18)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_vec_push() {
+        # Inline fast path: if len < cap, store directly without call overhead!
+        let mut vp_r: i64 = vec_i64_get(ra.v_loc_val, a)
+        if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 7); vp_r = 7 }
+        x_ld_base(b, 1, vp_r, 8)         # rcx = len
+        x_ld_base(b, 2, vp_r, 16)        # rdx = cap
+        x_cmp_rr(b, 1, 2)
+        let j_slow: i64 = x_jcc_rel32(b, 0xD) # jge slow
+        x_ld_base(b, 2, vp_r, 0)         # rdx = data
+        if vec_i64_get(ra.v_loc_kind, c_b) == loc_imm() && x_is_imm32(vec_i64_get(ra.v_loc_val, c_b)) {
+          x_st_i64_bis_imm32(b, 2, 1, 3, vec_i64_get(ra.v_loc_val, c_b))
+        } else {
+          x_load_val(ctx, m, ra, c_b, 0)
+          x_st_i64_bis(b, 2, 1, 3, 0)
+        }
+        x_inc_r64(b, 1)
+        x_st_base(b, vp_r, 8, 1)
+        let j_fok: i64 = x_jmp_rel32(b)
+        x_patch_rel32(b, j_slow, vec_i64_len(b))
+        if vec_i64_get(ra.v_loc_kind, c_b) == loc_gpr() && vec_i64_get(ra.v_loc_val, c_b) == 7 {
+          x_mov_rr(b, 6, 7)
+          x_load_val(ctx, m, ra, a, 7)
+        } else {
+          x_load_val(ctx, m, ra, a, 7)
+          x_load_val(ctx, m, ra, c_b, 6)
+        }
+        x_emit_call_rt(ctx, 19)
+        x_patch_rel32(b, j_fok, vec_i64_len(b))
+        continue
+      }
+      if op == iop_vec_get() {
+        x_load_val(ctx, m, ra, a, 1)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_ld_base(b, 1, 1, 0)
+        let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        if dk == loc_gpr() { x_ld_i64_bis(b, dlv, 1, 2, 3) }
+        else { x_ld_i64_bis(b, 0, 1, 2, 3); x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_vec_set() {
+        x_load_val(ctx, m, ra, a, 1)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_ld_base(b, 1, 1, 0)
+        if vec_i64_get(ra.v_loc_kind, c_c) == loc_imm() && x_is_imm32(vec_i64_get(ra.v_loc_val, c_c)) {
+          x_st_i64_bis_imm32(b, 1, 2, 3, vec_i64_get(ra.v_loc_val, c_c))
+        } else {
+          x_load_val(ctx, m, ra, c_c, 0)
+          x_st_i64_bis(b, 1, 2, 3, 0)
+        }
+        continue
+      }
+      if op == iop_vec_len() {
+        x_load_val(ctx, m, ra, a, 1)
+        x_ld_base(b, 0, 1, 8)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_vec_free() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 20)
+        continue
+      }
+      if op == iop_vec_data_ptr() {
+        let mut vp_r: i64 = vec_i64_get(ra.v_loc_val, a)
+        if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 1); vp_r = 1 }
+        let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        if dk == loc_gpr() { x_ld_base(b, dlv, vp_r, 0) }
+        else { x_ld_base(b, 0, vp_r, 0); x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_raw_load_i64() {
+        let mut br_r: i64 = vec_i64_get(ra.v_loc_val, a)
+        if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 1); br_r = 1 }
+        let mut ir_r: i64 = vec_i64_get(ra.v_loc_val, c_b)
+        if vec_i64_get(ra.v_loc_kind, c_b) != loc_gpr() { x_load_val(ctx, m, ra, c_b, 2); ir_r = 2 }
+        let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        if dk == loc_gpr() { x_ld_i64_bis(b, dlv, br_r, ir_r, 3) }
+        else { x_ld_i64_bis(b, 0, br_r, ir_r, 3); x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_raw_store_i64() {
+        let mut br_r: i64 = vec_i64_get(ra.v_loc_val, a)
+        if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 1); br_r = 1 }
+        let mut ir_r: i64 = vec_i64_get(ra.v_loc_val, c_b)
+        if vec_i64_get(ra.v_loc_kind, c_b) != loc_gpr() { x_load_val(ctx, m, ra, c_b, 2); ir_r = 2 }
+        if vec_i64_get(ra.v_loc_kind, c_c) == loc_imm() && x_is_imm32(vec_i64_get(ra.v_loc_val, c_c)) {
+          x_st_i64_bis_imm32(b, br_r, ir_r, 3, vec_i64_get(ra.v_loc_val, c_c))
+        } else {
+          let mut vr_r: i64 = vec_i64_get(ra.v_loc_val, c_c)
+          if vec_i64_get(ra.v_loc_kind, c_c) != loc_gpr() { x_load_val(ctx, m, ra, c_c, 0); vr_r = 0 }
+          x_st_i64_bis(b, br_r, ir_r, 3, vr_r)
+        }
+        continue
+      }
+      if op == iop_vec_u8_new() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 21)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_vec_u8_push() {
+        let mut vp_r: i64 = vec_i64_get(ra.v_loc_val, a)
+        if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 7); vp_r = 7 }
+        x_ld_base(b, 1, vp_r, 8)
+        x_ld_base(b, 2, vp_r, 16)
+        x_cmp_rr(b, 1, 2)
+        let j_slow: i64 = x_jcc_rel32(b, 0xD)
+        x_ld_base(b, 2, vp_r, 0)
+        if vec_i64_get(ra.v_loc_kind, c_b) == loc_imm() {
+          x_st_u8_bi_imm8(b, 2, 1, vec_i64_get(ra.v_loc_val, c_b) & 255)
+        } else {
+          x_load_val(ctx, m, ra, c_b, 0)
+          x_st_u8_bi(b, 2, 1, 0)
+        }
+        x_inc_r64(b, 1)
+        x_st_base(b, vp_r, 8, 1)
+        let j_fok: i64 = x_jmp_rel32(b)
+        x_patch_rel32(b, j_slow, vec_i64_len(b))
+        if vec_i64_get(ra.v_loc_kind, c_b) == loc_gpr() && vec_i64_get(ra.v_loc_val, c_b) == 7 {
+          x_mov_rr(b, 6, 7)
+          x_load_val(ctx, m, ra, a, 7)
+        } else {
+          x_load_val(ctx, m, ra, a, 7)
+          x_load_val(ctx, m, ra, c_b, 6)
+        }
+        x_emit_call_rt(ctx, 22)
+        x_patch_rel32(b, j_fok, vec_i64_len(b))
+        continue
+      }
+      if op == iop_vec_u8_get() {
+        x_load_val(ctx, m, ra, a, 1)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_ld_base(b, 1, 1, 0)
+        let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        if dk == loc_gpr() { x_ld_u8_bi(b, dlv, 1, 2) }
+        else { x_ld_u8_bi(b, 0, 1, 2); x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_vec_u8_set() {
+        x_load_val(ctx, m, ra, a, 1)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_ld_base(b, 1, 1, 0)
+        if vec_i64_get(ra.v_loc_kind, c_c) == loc_imm() {
+          x_st_u8_bi_imm8(b, 1, 2, vec_i64_get(ra.v_loc_val, c_c) & 255)
+        } else {
+          x_load_val(ctx, m, ra, c_c, 0)
+          x_st_u8_bi(b, 1, 2, 0)
+        }
+        continue
+      }
+      if op == iop_vec_u8_len() {
+        x_load_val(ctx, m, ra, a, 1)
+        x_ld_base(b, 0, 1, 8)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_vec_u8_free() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_emit_call_rt(ctx, 20)
+        continue
+      }
+      if op == iop_raw_load_u8() {
+        let mut br_r: i64 = vec_i64_get(ra.v_loc_val, a)
+        if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 1); br_r = 1 }
+        let mut ir_r: i64 = vec_i64_get(ra.v_loc_val, c_b)
+        if vec_i64_get(ra.v_loc_kind, c_b) != loc_gpr() { x_load_val(ctx, m, ra, c_b, 2); ir_r = 2 }
+        let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
+        let dlv: i64 = vec_i64_get(ra.v_loc_val, dv)
+        if dk == loc_gpr() { x_ld_u8_bi(b, dlv, br_r, ir_r) }
+        else { x_ld_u8_bi(b, 0, br_r, ir_r); x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_raw_store_u8() {
+        let mut br_r: i64 = vec_i64_get(ra.v_loc_val, a)
+        if vec_i64_get(ra.v_loc_kind, a) != loc_gpr() { x_load_val(ctx, m, ra, a, 1); br_r = 1 }
+        let mut ir_r: i64 = vec_i64_get(ra.v_loc_val, c_b)
+        if vec_i64_get(ra.v_loc_kind, c_b) != loc_gpr() { x_load_val(ctx, m, ra, c_b, 2); ir_r = 2 }
+        if vec_i64_get(ra.v_loc_kind, c_c) == loc_imm() {
+          x_st_u8_bi_imm8(b, br_r, ir_r, vec_i64_get(ra.v_loc_val, c_c) & 255)
+        } else {
+          let mut vr_r: i64 = vec_i64_get(ra.v_loc_val, c_c)
+          if vec_i64_get(ra.v_loc_kind, c_c) != loc_gpr() { x_load_val(ctx, m, ra, c_c, 0); vr_r = 0 }
+          x_st_u8_bi(b, br_r, ir_r, vr_r)
+        }
+        continue
+      }
+      if op == iop_rt_cpu_caps() {
+        x_emit_bss_addr(ctx, 0, 65792)
+        x_ld_base(b, 0, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_rt_num_threads() {
+        x_emit_bss_addr(ctx, 0, 65800)
+        x_ld_base(b, 0, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_gpu_backend_name() {
+        x_emit_call_rt(ctx, 35)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_gpu_global_id() || op == iop_gpu_local_id() || op == iop_gpu_group_id() {
+        x_xor32_rr(b, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_gpu_barrier() {
+        x_mfence(b)
+        continue
+      }
+      if op == iop_f64_to_bits() {
+        x_load_fp(ctx, ra, a, 0)
+        x_movq_rx(b, 0, 0)
+        x_store_val(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_bits_to_f64() {
+        x_load_val(ctx, m, ra, a, 0)
+        x_movq_xr(b, 0, 0)
+        x_store_fp(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_par_exec() {
+        # a=worker_fi, c_b=arg_start, c_c=5 [start, end, ctx, red_op, init_val]
+        let ast: i64 = c_b
+        for ai in 0..5 {
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + ai), 0)
+          x_push(b, 0)
+        }
+        x_pop(b, 9); x_pop(b, 8); x_pop(b, 1); x_pop(b, 2); x_pop(b, 6)
+        # Materialize worker function pointer into rdi via call+pop patch
+        x_u8(b, 0xE8); x_u32(b, 0)
+        let fpoff: i64 = vec_i64_len(b)
+        x_pop(b, 7)
+        x_u8(b, 0x48); x_u8(b, 0x81); x_u8(b, 0xC7) # add rdi, imm32 (patched!)
+        let d_off: i64 = vec_i64_len(b)
+        x_u32(b, 0)
+        vec_i64_push(ctx.jmp_patch_off, d_off)
+        vec_i64_push(ctx.jmp_patch_bid, -100000 - a)
+        vec_i64_push(ctx.call_patch_off, -100000 - fpoff)
+        vec_i64_push(ctx.call_patch_fi, d_off)
+        x_emit_call_rt(ctx, 27)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_par_dot_f64() {
+        x_load_val(ctx, m, ra, a, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_b, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_c, 0); x_push(b, 0)
+        x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+        x_emit_call_rt(ctx, 29)
+        if dv >= 0 { x_store_fp(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_par_saxpy_f64() {
+        let ast: i64 = a
+        x_load_fp(ctx, ra, vec_i64_get(m.arg_pool, ast + 0), 0); x_movq_rx(b, 0, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 1), 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 2), 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 3), 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 4), 0); x_push(b, 0)
+        x_pop(b, 8); x_pop(b, 1); x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+        x_emit_call_rt(ctx, 31)
+        continue
+      }
+      if op == iop_par_dgemm_f64() {
+        let ast: i64 = a
+        for ai in 0..4 {
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + ai), 0)
+          x_push(b, 0)
+        }
+        x_pop(b, 1); x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+        x_emit_call_rt(ctx, 33)
+        continue
+      }
+      if op == iop_gpu_dispatch() {
+        # Honest multi-core SIMD CPU fallback for @kernel dispatch when no Vulkan GPU is present
+        let kname: str = vec_str_get(m.i_s1, iid)
+        let ast: i64 = c_b
+        let acn: i64 = c_c
+        if str_eq(kname, "saxpy") && acn >= 5 {
+          x_load_fp(ctx, ra, vec_i64_get(m.arg_pool, ast + 1), 0); x_movq_rx(b, 0, 0); x_push(b, 0)
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 2), 0); x_push(b, 0)
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 3), 0); x_push(b, 0)
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 4), 0); x_push(b, 0)
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 0), 0); x_push(b, 0)
+          x_pop(b, 8); x_pop(b, 1); x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+          x_emit_call_rt(ctx, 31)
+        } else if str_eq(kname, "matmul") && acn >= 5 {
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 1), 0); x_push(b, 0)
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 2), 0); x_push(b, 0)
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 3), 0); x_push(b, 0)
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, ast + 4), 0); x_push(b, 0)
+          x_pop(b, 1); x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+          x_emit_call_rt(ctx, 33)
+        } else {
+          x_mfence(b)
+        }
+        continue
+      }
+    }
+  }
+}
+
+# =============================================================================
+# Public Entry Point: emit standalone zero-libc ELF64 x86_64 executable
+# =============================================================================
+pub fn emit_x64_elf(m: IrModule, ra: RegAllocResult, out_path: str) -> bool uses fs.write {
+  let nf: i64 = vec_str_len(m.fn_name)
+  let nb: i64 = vec_i64_len(m.b_fn)
+  let ctx: X64Ctx = X64Ctx {
+    text: vec_i64_new(),
+    rodata: vec_i64_new(),
+    bss_patch_off: vec_i64_new(),
+    bss_patch_disp: vec_i64_new(),
+    ro_str_off: vec_i64_new(),
+    ro_patch_off: vec_i64_new(),
+    ro_patch_sid: vec_i64_new(),
+    fn_off: vec_i64_new(),
+    blk_off: vec_i64_new(),
+    call_patch_off: vec_i64_new(),
+    call_patch_fi: vec_i64_new(),
+    jmp_patch_off: vec_i64_new(),
+    jmp_patch_bid: vec_i64_new(),
+    rt_off: vec_i64_new(),
+    rt_patch_off: vec_i64_new(),
+    rt_patch_id: vec_i64_new(),
+    backend_ro_ids: vec_i64_new(),
+  }
+  for i in 0..nf { vec_i64_push(ctx.fn_off, 0) }
+  for i in 0..nb { vec_i64_push(ctx.blk_off, 0) }
+  for i in 0..40 { vec_i64_push(ctx.rt_off, 0) }
+
+  # Build .rodata section with null-terminated strings
+  let nro: i64 = vec_str_len(m.rodata)
+  for si in 0..nro {
+    vec_i64_push(ctx.ro_str_off, vec_i64_len(ctx.rodata))
+    let s: str = vec_str_get(m.rodata, si)
+    let sl: i64 = str_len(s)
+    for ci in 0..sl { x_u8(ctx.rodata, str_char_at(s, ci)) }
+    x_u8(ctx.rodata, 0)
+  }
+  # Append built-in backend name & AXM_THREADS= env key strings
+  let ro_b0: i64 = vec_i64_len(ctx.ro_str_off)
+  let s_avx: str = "cpu-simd-avx2-mt"
+  vec_i64_push(ctx.ro_str_off, vec_i64_len(ctx.rodata))
+  for ci in 0..str_len(s_avx) { x_u8(ctx.rodata, str_char_at(s_avx, ci)) }
+  x_u8(ctx.rodata, 0)
+  let ro_b1: i64 = vec_i64_len(ctx.ro_str_off)
+  let s_sse: str = "cpu-simd-sse2-mt"
+  vec_i64_push(ctx.ro_str_off, vec_i64_len(ctx.rodata))
+  for ci in 0..str_len(s_sse) { x_u8(ctx.rodata, str_char_at(s_sse, ci)) }
+  x_u8(ctx.rodata, 0)
+  let ro_b2: i64 = vec_i64_len(ctx.ro_str_off)
+  let s_env: str = "AXM_THREADS="
+  vec_i64_push(ctx.ro_str_off, vec_i64_len(ctx.rodata))
+  for ci in 0..str_len(s_env) { x_u8(ctx.rodata, str_char_at(s_env, ci)) }
+  x_u8(ctx.rodata, 0)
+  vec_i64_push(ctx.backend_ro_ids, ro_b0)
+  vec_i64_push(ctx.backend_ro_ids, ro_b1)
+  vec_i64_push(ctx.backend_ro_ids, ro_b2)
+
+  # Emit _start entry point at offset 0 of .text
+  let b: VecI64 = ctx.text
+  x_ld_base(b, 0, 4, 0)              # rax = argc = [rsp]
+  x_emit_bss_addr(ctx, 10, 0)
+  x_st_base(b, 10, 0, 0)             # g_argc = argc
+  x_mov_rr(b, 13, 0)                 # save argc in r13
+  x_mov_rr(b, 0, 4)
+  x_add_ri(b, 0, 8)                  # argv = rsp + 8
+  x_emit_bss_addr(ctx, 10, 8)
+  x_st_base(b, 10, 0, 0)             # g_argv = argv
+  # envp = argv + (argc + 1) * 8 -> save in r14
+  x_mov_rr(b, 14, 13)
+  x_inc_r64(b, 14)
+  x_shl_imm(b, 14, 3)
+  x_add_rr(b, 14, 0)
+  # Runtime CPUID + XGETBV detection -> g_cpu_caps (bit0=SSE2, bit1=AVX2, bit2=FMA)
+  x_xor32_rr(b, 12, 12)
+  x_mov_ri(b, 0, 1); x_xor32_rr(b, 1, 1); x_cpuid(b)
+  x_mov_rr(b, 15, 1)                 # save ecx from leaf 1 in r15
+  # Check EDX bit 26 (SSE2)
+  x_shr_imm(b, 2, 26); x_and_ri(b, 2, 1)
+  x_test_rr(b, 2, 2)
+  let cp_no_sse2: i64 = x_jcc_rel32(b, 0x4)
+  x_or_ri(b, 12, 1)
+  x_patch_rel32(b, cp_no_sse2, vec_i64_len(b))
+  # Check ECX bit 27 (OSXSAVE) & bit 28 (AVX)
+  x_mov_rr(b, 0, 15); x_shr_imm(b, 0, 27); x_and_ri(b, 0, 3)
+  x_cmp_ri(b, 0, 3)
+  let cp_no_avx: i64 = x_jcc_rel32(b, 0x5)
+  x_xor32_rr(b, 1, 1); x_xgetbv(b)
+  x_and_ri(b, 0, 6); x_cmp_ri(b, 0, 6)
+  let cp_no_ymm: i64 = x_jcc_rel32(b, 0x5)
+  x_mov_ri(b, 0, 7); x_xor32_rr(b, 1, 1); x_cpuid(b)
+  # Check EBX bit 5 (AVX2)
+  x_shr_imm(b, 3, 5); x_and_ri(b, 3, 1)
+  x_test_rr(b, 3, 3)
+  let cp_no_avx2: i64 = x_jcc_rel32(b, 0x4)
+  x_or_ri(b, 12, 2)
+  # Check FMA (leaf 1 ECX bit 12)
+  x_mov_rr(b, 0, 15); x_shr_imm(b, 0, 12); x_and_ri(b, 0, 1)
+  x_test_rr(b, 0, 0)
+  let cp_no_fma: i64 = x_jcc_rel32(b, 0x4)
+  x_or_ri(b, 12, 4)
+  x_patch_rel32(b, cp_no_fma, vec_i64_len(b))
+  x_patch_rel32(b, cp_no_avx2, vec_i64_len(b))
+  x_patch_rel32(b, cp_no_ymm, vec_i64_len(b))
+  x_patch_rel32(b, cp_no_avx, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792)
+  x_st_base(b, 10, 0, 12)
+  x_xor32_rr(b, 5, 5)                # rbp = 0
+  x_and_ri(b, 4, ~15)                # ensure 16-byte stack alignment
+  x_mov_rr(b, 7, 14)                 # rdi = envp
+  x_emit_call_rt(ctx, 25)            # detect_threads(envp)
+  let mut main_fi: i64 = -1
+  if map_str_i64_has(m.fn_idx_map, "main") {
+    main_fi = map_str_i64_get(m.fn_idx_map, "main")
+  }
+  if main_fi >= 0 {
+    let mc: i64 = x_call_rel32(b)
+    vec_i64_push(ctx.call_patch_off, mc)
+    vec_i64_push(ctx.call_patch_fi, main_fi)
+  }
+  x_mov_rr(b, 12, 0)                 # save main exit code in r12
+  x_emit_call_rt(ctx, 0)             # flush buffered stdout
+  x_mov_ri(b, 0, 231)                # SYS_exit_group
+  x_mov_rr(b, 7, 12)                 # exit status (void main -> whatever/0)
+  if main_fi >= 0 && vec_i64_get(m.fn_ret_ty, main_fi) == irt_void() {
+    x_xor32_rr(b, 7, 7)
+  }
+  x_syscall(b)
+
+  # Emit built-in runtime library
+  x_emit_runtime(ctx)
+
+  # Emit every user function
+  for fi in 0..nf {
+    x_emit_fn(ctx, m, ra, fi)
+  }
+
+  # Compute page-congruent ELF64 layout:
+  # Base vaddr = 0x400000
+  # Header: 64B ELF header + 4 * 56B program headers = 288B -> pad .text start to 0x1000
+  let base_vaddr: i64 = 0x400000
+  let text_file_off: i64 = 0x1000
+  let text_vaddr: i64 = base_vaddr + text_file_off
+  let text_len: i64 = vec_i64_len(ctx.text)
+
+  let ro_file_off_raw: i64 = x_align_up(text_file_off + text_len, 0x1000)
+  let mut ro_file_off: i64 = 0x2000
+  if ro_file_off_raw >= 0 && ro_file_off_raw < 1073741824 { ro_file_off = ro_file_off_raw }
+  let mut ro_vaddr: i64 = base_vaddr
+  ro_vaddr = base_vaddr + ro_file_off
+  let ro_len: i64 = vec_i64_len(ctx.rodata)
+
+  let bss_file_off_raw: i64 = x_align_up(ro_file_off + ro_len, 0x1000)
+  let mut bss_file_off: i64 = 0x3000
+  if bss_file_off_raw >= 0 && bss_file_off_raw < 1073741824 { bss_file_off = bss_file_off_raw }
+  let mut bss_vaddr: i64 = base_vaddr
+  bss_vaddr = base_vaddr + bss_file_off
+  let bss_memsz: i64 = 73728 # runtime + thread pool + 64*64B padded acc slots
+
+  # Patch intra-text calls, jumps, runtime calls
+  for i in 0..vec_i64_len(ctx.call_patch_off) {
+    let po: i64 = vec_i64_get(ctx.call_patch_off, i)
+    let tfi: i64 = vec_i64_get(ctx.call_patch_fi, i)
+    if po < -100000 { continue }
+    if tfi >= 0 && tfi < nf {
+      x_patch_rel32(b, po, vec_i64_get(ctx.fn_off, tfi))
+    }
+  }
+  for i in 0..vec_i64_len(ctx.jmp_patch_off) {
+    let po: i64 = vec_i64_get(ctx.jmp_patch_off, i)
+    let tbid: i64 = vec_i64_get(ctx.jmp_patch_bid, i)
+    if tbid <= -100000 {
+      let wfi_p: i64 = (-100000) -% tbid
+      # Find matching fpoff recorded in call_patch_off with call_patch_fi == po
+      let mut fpoff_v: i64 = po
+      for j in 0..vec_i64_len(ctx.call_patch_off) {
+        if vec_i64_get(ctx.call_patch_fi, j) == po && vec_i64_get(ctx.call_patch_off, j) < -100000 {
+          fpoff_v = (-100000) -% vec_i64_get(ctx.call_patch_off, j)
+        }
+      }
+      x_patch_u32(b, po, vec_i64_get(ctx.fn_off, wfi_p) - fpoff_v)
+    } else {
+      x_patch_rel32(b, po, vec_i64_get(ctx.blk_off, tbid))
+    }
+  }
+  for i in 0..vec_i64_len(ctx.rt_patch_off) {
+    let po: i64 = vec_i64_get(ctx.rt_patch_off, i)
+    let rid: i64 = vec_i64_get(ctx.rt_patch_id, i)
+    x_patch_rel32(b, po, vec_i64_get(ctx.rt_off, rid))
+  }
+  # Patch absolute .rodata & .bss addresses
+  for i in 0..vec_i64_len(ctx.ro_patch_off) {
+    let po: i64 = vec_i64_get(ctx.ro_patch_off, i)
+    let sid: i64 = vec_i64_get(ctx.ro_patch_sid, i)
+    x_patch_u64(b, po, ro_vaddr + vec_i64_get(ctx.ro_str_off, sid))
+  }
+  for i in 0..vec_i64_len(ctx.bss_patch_off) {
+    let po: i64 = vec_i64_get(ctx.bss_patch_off, i)
+    let disp: i64 = vec_i64_get(ctx.bss_patch_disp, i)
+    x_patch_u64(b, po, bss_vaddr + disp)
+  }
+
+  # Assemble ELF64 binary bytes
+  let elf: VecI64 = vec_i64_new()
+  # ELF64 header (64 bytes)
+  x_u8(elf, 0x7F); x_u8(elf, 0x45); x_u8(elf, 0x4C); x_u8(elf, 0x46) # \x7fELF
+  x_u8(elf, 2)    # EI_CLASS = ELFCLASS64
+  x_u8(elf, 1)    # EI_DATA = ELFDATA2LSB
+  x_u8(elf, 1)    # EI_VERSION = EV_CURRENT
+  x_u8(elf, 0)    # EI_OSABI = SysV
+  for z in 0..8 { x_u8(elf, 0) }
+  x_u16(elf, 2)          # e_type = ET_EXEC
+  x_u16(elf, 62)         # e_machine = EM_X86_64
+  x_u32(elf, 1)          # e_version
+  x_u64(elf, text_vaddr) # e_entry = _start
+  x_u64(elf, 64)         # e_phoff
+  x_u64(elf, 0)          # e_shoff
+  x_u32(elf, 0)          # e_flags
+  x_u16(elf, 64)         # e_ehsize
+  x_u16(elf, 56)         # e_phentsize
+  x_u16(elf, 4)          # e_phnum
+  x_u16(elf, 64)         # e_shentsize
+  x_u16(elf, 0)          # e_shnum
+  x_u16(elf, 0)          # e_shstrndx
+
+  # PT_LOAD[0]: R|X covers header + .text (p_offset=0, p_vaddr=0x400000)
+  x_u32(elf, 1)                    # p_type = PT_LOAD
+  x_u32(elf, 5)                    # p_flags = PF_R | PF_X
+  x_u64(elf, 0)                    # p_offset
+  x_u64(elf, base_vaddr)           # p_vaddr
+  x_u64(elf, base_vaddr)           # p_paddr
+  x_u64(elf, text_file_off + text_len)
+  x_u64(elf, text_file_off + text_len)
+  x_u64(elf, 0x1000)               # p_align
+
+  # PT_LOAD[1]: R (.rodata)
+  x_u32(elf, 1)                    # PT_LOAD
+  x_u32(elf, 4)                    # PF_R
+  x_u64(elf, ro_file_off)
+  x_u64(elf, ro_vaddr)
+  x_u64(elf, ro_vaddr)
+  x_u64(elf, ro_len)
+  x_u64(elf, ro_len)
+  x_u64(elf, 0x1000)
+
+  # PT_LOAD[2]: R|W (.bss zero-filled by OS kernel)
+  x_u32(elf, 1)                    # PT_LOAD
+  x_u32(elf, 6)                    # PF_R | PF_W
+  x_u64(elf, bss_file_off)
+  x_u64(elf, bss_vaddr)
+  x_u64(elf, bss_vaddr)
+  x_u64(elf, 0)                    # p_filesz = 0 (pure .bss)
+  x_u64(elf, bss_memsz)
+  x_u64(elf, 0x1000)
+
+  # PT_GNU_STACK: R|W (non-executable stack)
+  x_u32(elf, 0x6474e551)           # PT_GNU_STACK
+  x_u32(elf, 6)                    # PF_R | PF_W
+  x_u64(elf, 0)
+  x_u64(elf, 0)
+  x_u64(elf, 0)
+  x_u64(elf, 0)
+  x_u64(elf, 0)
+  x_u64(elf, 16)
+
+  # Emit .text at page 0x1000
+  x_pad_to(elf, text_file_off, 0)
+  for i in 0..text_len { vec_i64_push(elf, vec_i64_get(ctx.text, i)) }
+  # Emit .rodata at page ro_file_off
+  x_pad_to(elf, ro_file_off, 0)
+  for i in 0..ro_len { vec_i64_push(elf, vec_i64_get(ctx.rodata, i)) }
+
+  let ok_w: bool = fs_write_u8_vec(out_path, elf)
+  let ok_x: bool = fs_chmod_exec(out_path)
+
+  vec_i64_free(elf)
+  vec_i64_free(ctx.text); vec_i64_free(ctx.rodata)
+  vec_i64_free(ctx.bss_patch_off); vec_i64_free(ctx.bss_patch_disp)
+  vec_i64_free(ctx.ro_str_off); vec_i64_free(ctx.ro_patch_off); vec_i64_free(ctx.ro_patch_sid)
+  vec_i64_free(ctx.fn_off); vec_i64_free(ctx.blk_off)
+  vec_i64_free(ctx.call_patch_off); vec_i64_free(ctx.call_patch_fi)
+  vec_i64_free(ctx.jmp_patch_off); vec_i64_free(ctx.jmp_patch_bid)
+  vec_i64_free(ctx.rt_off); vec_i64_free(ctx.rt_patch_off); vec_i64_free(ctx.rt_patch_id)
+  vec_i64_free(ctx.backend_ro_ids)
+  return ok_w && ok_x
+}

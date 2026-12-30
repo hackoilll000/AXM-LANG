@@ -1,0 +1,747 @@
+{
+  "meta": {
+    "os": "Linux 4.19.0-gvisor x86_64",
+    "cpu_model": "unknown",
+    "cores": 2,
+    "versions": {
+      "AXM-LANG (native-x64)": "axmc 0.1.0-beta (test-11, zero-C11 direct ELF64 + Wasm/WASI)",
+      "AXM-LANG (c11)": "axmc 0.1.0-beta (test-11, zero-C11 direct ELF64 + Wasm/WASI)",
+      "C (gcc)": "gcc (Debian 12.2.0-14+deb12u1) 12.2.0",
+      "C++ (g++)": "g++ (Debian 12.2.0-14+deb12u1) 12.2.0",
+      "Rust (rustc)": "SKIPPED (not installed)",
+      "Go (go)": "SKIPPED (not installed)",
+      "Zig (zig)": "SKIPPED (not installed)",
+      "Blood": "SKIPPED (not installed)",
+      "Java (OpenJDK)": "SKIPPED (not installed)",
+      "Node.js": "v22.24.0",
+      "Python 3": "Python 3.11.2",
+      "GNU grep": "grep (GNU grep) 3.8",
+      "ripgrep (rg)": "SKIPPED (not installed)",
+      "jq": "SKIPPED (not installed)"
+    }
+  },
+  "workloads": [
+    {
+      "id": "int_arith_50m",
+      "title": "50M Integer Arithmetic Loop",
+      "expected": "24899227161",
+      "rows": [
+        {
+          "language": "AXM (`--target=native-x64`)",
+          "status": "OK",
+          "median_ms": 105.52,
+          "min_ms": 101.56,
+          "runs_ms": [
+            106.43,
+            105.52,
+            101.56,
+            106.12,
+            103.29
+          ],
+          "rss_kb": 17668,
+          "checksum": "24899227161",
+          "parity": true,
+          "compile_ms": 2.9,
+          "bin_bytes": 12335,
+          "ldd": "static (zero libc)"
+        },
+        {
+          "language": "AXM (`--target=c11`)",
+          "status": "OK",
+          "median_ms": 68.84,
+          "min_ms": 67.29,
+          "runs_ms": [
+            68.84,
+            72.68,
+            67.29,
+            67.9,
+            72.11
+          ],
+          "rss_kb": 16568,
+          "checksum": "24899227161",
+          "parity": true,
+          "compile_ms": 134.29,
+          "bin_bytes": 14480,
+          "ldd": "libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "C (gcc)",
+          "status": "OK",
+          "median_ms": 69.07,
+          "min_ms": 68.15,
+          "runs_ms": [
+            69.85,
+            68.56,
+            68.15,
+            69.07,
+            71.17
+          ],
+          "rss_kb": 17196,
+          "checksum": "24899227161",
+          "parity": true,
+          "compile_ms": 120.23,
+          "bin_bytes": 14480,
+          "ldd": "libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "C++ (g++)",
+          "status": "OK",
+          "median_ms": 70.77,
+          "min_ms": 69.86,
+          "runs_ms": [
+            71.01,
+            70.05,
+            69.86,
+            70.77,
+            72.67
+          ],
+          "rss_kb": 17920,
+          "checksum": "24899227161",
+          "parity": true,
+          "compile_ms": 730.18,
+          "bin_bytes": 14504,
+          "ldd": "libstdc++.so.6, libc.so.6, libm.so.6, ld-linux-x86-64.so.2..."
+        },
+        {
+          "language": "Rust (rustc)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Go",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Zig",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Blood",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Java (OpenJDK)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Node.js",
+          "status": "OK",
+          "median_ms": 4158.15,
+          "min_ms": 4057.48,
+          "runs_ms": [
+            4158.15,
+            4078.62,
+            4276.21,
+            4197.24,
+            4057.48
+          ],
+          "rss_kb": 139472,
+          "checksum": "24899227161",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "V8"
+        },
+        {
+          "language": "Python 3",
+          "status": "OK",
+          "median_ms": 12006.12,
+          "min_ms": 12006.12,
+          "runs_ms": [
+            12006.12
+          ],
+          "rss_kb": 17584,
+          "checksum": "24899227161",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "CPython"
+        }
+      ]
+    },
+    {
+      "id": "fib_35",
+      "title": "Naive Recursive fib(35)",
+      "expected": "9227465",
+      "rows": [
+        {
+          "language": "AXM (`--target=native-x64`)",
+          "status": "OK",
+          "median_ms": 15.23,
+          "min_ms": 14.47,
+          "runs_ms": [
+            14.92,
+            15.23,
+            14.47,
+            21.28,
+            16.25
+          ],
+          "rss_kb": 16184,
+          "checksum": "9227465",
+          "parity": true,
+          "compile_ms": 3.2,
+          "bin_bytes": 12335,
+          "ldd": "static (zero libc)"
+        },
+        {
+          "language": "AXM (`--target=c11`)",
+          "status": "OK",
+          "median_ms": 37.94,
+          "min_ms": 34.65,
+          "runs_ms": [
+            38.85,
+            37.94,
+            38.95,
+            36.8,
+            34.65
+          ],
+          "rss_kb": 16404,
+          "checksum": "9227465",
+          "parity": true,
+          "compile_ms": 188.85,
+          "bin_bytes": 14480,
+          "ldd": "libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "C (gcc)",
+          "status": "OK",
+          "median_ms": 35.87,
+          "min_ms": 34.05,
+          "runs_ms": [
+            41.87,
+            35.49,
+            34.05,
+            42.46,
+            35.87
+          ],
+          "rss_kb": 17580,
+          "checksum": "9227465",
+          "parity": true,
+          "compile_ms": 181.2,
+          "bin_bytes": 14480,
+          "ldd": "libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "C++ (g++)",
+          "status": "OK",
+          "median_ms": 38.3,
+          "min_ms": 35.33,
+          "runs_ms": [
+            42.03,
+            38.3,
+            39.82,
+            35.64,
+            35.33
+          ],
+          "rss_kb": 17144,
+          "checksum": "9227465",
+          "parity": true,
+          "compile_ms": 883.32,
+          "bin_bytes": 14504,
+          "ldd": "libstdc++.so.6, libc.so.6, libm.so.6, ld-linux-x86-64.so.2..."
+        },
+        {
+          "language": "Rust (rustc)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Go",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Zig",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Blood",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Java (OpenJDK)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Node.js",
+          "status": "OK",
+          "median_ms": 340.62,
+          "min_ms": 333.62,
+          "runs_ms": [
+            333.62,
+            350.12,
+            352.32,
+            339.71,
+            340.62
+          ],
+          "rss_kb": 129164,
+          "checksum": "9227465",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "V8"
+        },
+        {
+          "language": "Python 3",
+          "status": "OK",
+          "median_ms": 2905.72,
+          "min_ms": 2783.42,
+          "runs_ms": [
+            3012.92,
+            2988.21,
+            2783.42,
+            2881.84,
+            2905.72
+          ],
+          "rss_kb": 16432,
+          "checksum": "9227465",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "CPython"
+        }
+      ]
+    },
+    {
+      "id": "sieve_u8_2m",
+      "title": "Sieve of Eratosthenes u8 (2,000,000)",
+      "expected": "148933",
+      "rows": [
+        {
+          "language": "AXM (`--target=native-x64`)",
+          "status": "OK",
+          "median_ms": 23.03,
+          "min_ms": 19.62,
+          "runs_ms": [
+            31.68,
+            22.09,
+            23.03,
+            23.6,
+            19.62
+          ],
+          "rss_kb": 15888,
+          "checksum": "148933",
+          "parity": true,
+          "compile_ms": 12.21,
+          "bin_bytes": 12335,
+          "ldd": "static (zero libc)"
+        },
+        {
+          "language": "AXM (`--target=c11`)",
+          "status": "OK",
+          "median_ms": 7.0,
+          "min_ms": 6.92,
+          "runs_ms": [
+            7.44,
+            6.92,
+            6.97,
+            7.0,
+            7.82
+          ],
+          "rss_kb": 16264,
+          "checksum": "148933",
+          "parity": true,
+          "compile_ms": 179.61,
+          "bin_bytes": 14512,
+          "ldd": "libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "C (gcc)",
+          "status": "OK",
+          "median_ms": 7.32,
+          "min_ms": 6.58,
+          "runs_ms": [
+            7.47,
+            6.58,
+            7.32,
+            7.07,
+            11.2
+          ],
+          "rss_kb": 17168,
+          "checksum": "148933",
+          "parity": true,
+          "compile_ms": 152.04,
+          "bin_bytes": 14504,
+          "ldd": "libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "C++ (g++)",
+          "status": "OK",
+          "median_ms": 8.71,
+          "min_ms": 8.36,
+          "runs_ms": [
+            8.54,
+            8.71,
+            8.36,
+            10.37,
+            9.33
+          ],
+          "rss_kb": 17036,
+          "checksum": "148933",
+          "parity": true,
+          "compile_ms": 999.49,
+          "bin_bytes": 14624,
+          "ldd": "libstdc++.so.6, libgcc_s.so.1, libc.so.6, libm.so.6..."
+        },
+        {
+          "language": "Rust (rustc)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Go",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Zig",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Blood",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Java (OpenJDK)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Node.js",
+          "status": "OK",
+          "median_ms": 179.21,
+          "min_ms": 173.85,
+          "runs_ms": [
+            178.78,
+            173.85,
+            179.5,
+            179.21,
+            189.07
+          ],
+          "rss_kb": 135720,
+          "checksum": "148933",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "V8"
+        },
+        {
+          "language": "Python 3",
+          "status": "OK",
+          "median_ms": 602.99,
+          "min_ms": 582.49,
+          "runs_ms": [
+            582.49,
+            613.84,
+            602.99,
+            650.19,
+            587.96
+          ],
+          "rss_kb": 16340,
+          "checksum": "148933",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "CPython"
+        }
+      ]
+    },
+    {
+      "id": "log_search_50mb",
+      "title": "50 MB Log Search (55.3 MB)",
+      "expected": "5000",
+      "rows": [
+        {
+          "language": "AXM (`axmgrep -c`)",
+          "status": "OK",
+          "median_ms": 7.85,
+          "min_ms": 7.57,
+          "runs_ms": [
+            7.85,
+            26.54,
+            8.24,
+            7.57,
+            7.79
+          ],
+          "rss_kb": 60972,
+          "checksum": "5000",
+          "parity": true,
+          "compile_ms": 420.39,
+          "bin_bytes": 18728,
+          "ldd": "libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "GNU `grep -Fc`",
+          "status": "OK",
+          "median_ms": 11.01,
+          "min_ms": 10.6,
+          "runs_ms": [
+            11.01,
+            11.64,
+            12.57,
+            10.6,
+            10.9
+          ],
+          "rss_kb": 17108,
+          "checksum": "5000",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "libpcre2-8.so.0, libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "ripgrep (`rg -Fc`)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Rust (BufReader)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Node.js (Buffer)",
+          "status": "OK",
+          "median_ms": 263.83,
+          "min_ms": 241.27,
+          "runs_ms": [
+            286.39,
+            263.83,
+            246.32,
+            241.27,
+            272.9
+          ],
+          "rss_kb": 190340,
+          "checksum": "5000",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "V8"
+        },
+        {
+          "language": "Python 3",
+          "status": "OK",
+          "median_ms": 239.94,
+          "min_ms": 234.61,
+          "runs_ms": [
+            236.05,
+            241.28,
+            272.28,
+            239.94,
+            234.61
+          ],
+          "rss_kb": 16712,
+          "checksum": "5000",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "CPython"
+        }
+      ]
+    },
+    {
+      "id": "json_filter_15mb",
+      "title": "15 MB JSONL Filter (14.7 MB)",
+      "expected": "1800",
+      "rows": [
+        {
+          "language": "AXM (`axmjq -c`)",
+          "status": "OK",
+          "median_ms": 35.53,
+          "min_ms": 34.24,
+          "runs_ms": [
+            36.49,
+            34.47,
+            38.08,
+            35.53,
+            34.24
+          ],
+          "rss_kb": 18272,
+          "checksum": "1800",
+          "parity": true,
+          "compile_ms": 963.45,
+          "bin_bytes": 26920,
+          "ldd": "libc.so.6, ld-linux-x86-64.so.2"
+        },
+        {
+          "language": "`jq` (select + wc)",
+          "status": "SKIPPED (not installed)",
+          "median_ms": null,
+          "min_ms": null,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "rss_kb": null,
+          "ldd": "\u2014",
+          "checksum": null,
+          "parity": null
+        },
+        {
+          "language": "Node.js (JSON.parse)",
+          "status": "OK",
+          "median_ms": 377.25,
+          "min_ms": 356.16,
+          "runs_ms": [
+            369.0,
+            377.98,
+            391.53,
+            356.16,
+            377.25
+          ],
+          "rss_kb": 162656,
+          "checksum": "1800",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "V8"
+        },
+        {
+          "language": "Python 3 (json.loads)",
+          "status": "OK",
+          "median_ms": 785.5,
+          "min_ms": 744.0,
+          "runs_ms": [
+            795.55,
+            777.06,
+            744.0,
+            829.25,
+            785.5
+          ],
+          "rss_kb": 16420,
+          "checksum": "1800",
+          "parity": true,
+          "compile_ms": null,
+          "bin_bytes": null,
+          "ldd": "CPython"
+        }
+      ]
+    }
+  ]
+}

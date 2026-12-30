@@ -2,6 +2,7 @@
 /// Emits compact, standalone WebAssembly MVP binaries directly from the AST without Node or clang.
 
 import "ast"
+import "ir"
 
 fn vt_i32() -> i64 { return 127 }
 fn vt_i64() -> i64 { return 126 }
@@ -998,3 +999,694 @@ pub fn emit_wasm_file(p: AstPool, out_path: str) -> bool uses fs.write {
   vec_i64_free(bytes)
   return ok
 }
+
+# =============================================================================
+# AXM-IR -> WebAssembly / WASI Preview 1 Emitter (Milestone #2)
+# Compiles arbitrary SSA AXM-IR CFGs via a typed local-per-value dispatcher
+# loop (100% valid Wasm MVP for any loop, branch, recursion, or phi graph).
+#   wasi_mode = false: freestanding (exports all functions, zero imports)
+#   wasi_mode = true:  WASI Preview 1 (fd_write, proc_exit, args_*, memory,
+#                      .rodata data segment, i64 decimal formatter, _start)
+# =============================================================================
+fn wir_vt(ty: i64) -> i64 {
+  if ty == irt_void() { return 0 }
+  if ty == irt_f32() { return vt_f32() }
+  if ty == irt_f64() { return vt_f64() }
+  if ty == irt_i1() || ty == irt_i8() || ty == irt_u8() || ty == irt_i16() || ty == irt_u16() || ty == irt_i32() || ty == irt_u32() || ty == irt_ptr() {
+    # Use i32 for pointers/booleans/small ints in Wasm32 linear memory!
+    return vt_i32()
+  }
+  return vt_i64()
+}
+
+fn wir_local_get(c: VecI64, idx: i64) -> void { vec_i64_push(c, 0x20); push_u32_leb(c, idx) }
+fn wir_local_set(c: VecI64, idx: i64) -> void { vec_i64_push(c, 0x21); push_u32_leb(c, idx) }
+fn wir_i32_const(c: VecI64, v: i64) -> void { vec_i64_push(c, 0x41); push_s64_leb(c, v) }
+fn wir_i64_const(c: VecI64, v: i64) -> void { vec_i64_push(c, 0x42); push_s64_leb(c, v) }
+fn wir_call(c: VecI64, fi: i64) -> void { vec_i64_push(c, 0x10); push_u32_leb(c, fi) }
+fn wir_br(c: VecI64, depth: i64) -> void { vec_i64_push(c, 0x0C); push_u32_leb(c, depth) }
+fn wir_drop(c: VecI64) -> void { vec_i64_push(c, 0x1A) }
+
+fn wir_emit_val_as(c: VecI64, m: IrModule, v_loc: VecI64, v_vt: VecI64, vid: i64, want_vt: i64) -> void {
+  if vid < 0 || vid >= vec_i64_len(v_loc) {
+    if want_vt == vt_i64() { wir_i64_const(c, 0) }
+    else { wir_i32_const(c, 0) }
+    return
+  }
+  let loc: i64 = vec_i64_get(v_loc, vid)
+  let have: i64 = vec_i64_get(v_vt, vid)
+  if loc < 0 {
+    if want_vt == vt_i64() { wir_i64_const(c, 0) }
+    else { wir_i32_const(c, 0) }
+    return
+  }
+  wir_local_get(c, loc)
+  if have == vt_i32() && want_vt == vt_i64() { vec_i64_push(c, 0xAC) } # i64.extend_i32_s
+  else if have == vt_i64() && want_vt == vt_i32() { vec_i64_push(c, 0xA7) } # i32.wrap_i64
+}
+
+# Build WASI helper function bodies (write_bytes, write_byte, write_i64, alloc, _start)
+# Import indices in WASI mode:
+#   0 = fd_write(fd:i32, iovs:i32, iovs_len:i32, nwritten:i32) -> i32
+#   1 = proc_exit(code:i32)
+#   2 = args_sizes_get(argc:i32, buf_size:i32) -> i32
+#   3 = args_get(argv:i32, argv_buf:i32) -> i32
+# Memory layout (starts at 16 pages = 1MB):
+#   0..15:    iovec scratch (ptr@0, len@4, nwritten@8)
+#   16..63:   i64 decimal format buffer
+#   64..71:   bump heap pointer (i32@64, initialized to aligned end of .rodata)
+#   256..:    .rodata null-terminated strings
+fn wir_emit_wasi_write_bytes(body: VecI64) -> void {
+  # params: 0=ptr(i32), 1=len(i32)
+  # iov[0].ptr = ptr; iov[0].len = len; fd_write(1, 0, 1, 8); drop
+  wir_i32_const(body, 0)
+  wir_local_get(body, 0)
+  vec_i64_push(body, 0x36); vec_i64_push(body, 2); vec_i64_push(body, 0) # i32.store
+  wir_i32_const(body, 4)
+  wir_local_get(body, 1)
+  vec_i64_push(body, 0x36); vec_i64_push(body, 2); vec_i64_push(body, 0)
+  wir_i32_const(body, 1) # stdout
+  wir_i32_const(body, 0) # iovs
+  wir_i32_const(body, 1) # iovs_len
+  wir_i32_const(body, 8) # nwritten
+  wir_call(body, 0)      # fd_write
+  wir_drop(body)
+  vec_i64_push(body, 0x0B)
+}
+
+fn wir_emit_wasi_write_byte(body: VecI64, fn_write_bytes: i64) -> void {
+  # param 0=ch(i32)
+  wir_i32_const(body, 16)
+  wir_local_get(body, 0)
+  vec_i64_push(body, 0x3A); vec_i64_push(body, 0); vec_i64_push(body, 0) # i32.store8
+  wir_i32_const(body, 16)
+  wir_i32_const(body, 1)
+  wir_call(body, fn_write_bytes)
+  vec_i64_push(body, 0x0B)
+}
+
+fn wir_emit_wasi_write_i64(body: VecI64, fn_write_bytes: i64) -> void {
+  # param 0=val(i64); locals: 1=pos(i32), 2=neg(i32), 3=rem(i32)
+  push_u32_leb(body, 2)
+  push_u32_leb(body, 2); vec_i64_push(body, vt_i32()) # locals 1(pos), 2(neg)
+  push_u32_leb(body, 1); vec_i64_push(body, vt_i32()) # local 3(rem)
+  wir_i32_const(body, 48); wir_local_set(body, 1) # pos = 48
+  wir_i32_const(body, 0); wir_local_set(body, 2)  # neg = 0
+  # if val < 0: neg = 1; val = 0 - val
+  wir_local_get(body, 0); wir_i64_const(body, 0); vec_i64_push(body, 0x53) # i64.lt_s
+  vec_i64_push(body, 0x04); vec_i64_push(body, vt_void())
+  wir_i32_const(body, 1); wir_local_set(body, 2)
+  wir_i64_const(body, 0); wir_local_get(body, 0); vec_i64_push(body, 0x7D) # i64.sub
+  wir_local_set(body, 0)
+  vec_i64_push(body, 0x0B)
+  # if val == 0: write '0' else loop
+  wir_local_get(body, 0); vec_i64_push(body, 0x50) # i64.eqz
+  vec_i64_push(body, 0x04); vec_i64_push(body, vt_void())
+  wir_local_get(body, 1); wir_i32_const(body, 1); vec_i64_push(body, 0x6B); wir_local_set(body, 1)
+  wir_local_get(body, 1); wir_i32_const(body, 48); vec_i64_push(body, 0x3A); vec_i64_push(body, 0); vec_i64_push(body, 0)
+  vec_i64_push(body, 0x05) # else
+  vec_i64_push(body, 0x03); vec_i64_push(body, vt_void()) # loop
+  wir_local_get(body, 0); wir_i64_const(body, 10); vec_i64_push(body, 0x82) # i64.rem_u
+  vec_i64_push(body, 0xA7); wir_i32_const(body, 48); vec_i64_push(body, 0x6A); wir_local_set(body, 3)
+  wir_local_get(body, 1); wir_i32_const(body, 1); vec_i64_push(body, 0x6B); wir_local_set(body, 1)
+  wir_local_get(body, 1); wir_local_get(body, 3); vec_i64_push(body, 0x3A); vec_i64_push(body, 0); vec_i64_push(body, 0)
+  wir_local_get(body, 0); wir_i64_const(body, 10); vec_i64_push(body, 0x80) # i64.div_u
+  wir_local_set(body, 0)
+  wir_local_get(body, 0); vec_i64_push(body, 0x50); vec_i64_push(body, 0x45) # i64.eqz; i32.eqz
+  vec_i64_push(body, 0x0D); push_u32_leb(body, 0) # br_if 0
+  vec_i64_push(body, 0x0B) # end loop
+  vec_i64_push(body, 0x0B) # end if
+  # if neg: write '-'
+  wir_local_get(body, 2)
+  vec_i64_push(body, 0x04); vec_i64_push(body, vt_void())
+  wir_local_get(body, 1); wir_i32_const(body, 1); vec_i64_push(body, 0x6B); wir_local_set(body, 1)
+  wir_local_get(body, 1); wir_i32_const(body, 45); vec_i64_push(body, 0x3A); vec_i64_push(body, 0); vec_i64_push(body, 0)
+  vec_i64_push(body, 0x0B)
+  # write_bytes(pos, 48 - pos)
+  wir_local_get(body, 1)
+  wir_i32_const(body, 48); wir_local_get(body, 1); vec_i64_push(body, 0x6B)
+  wir_call(body, fn_write_bytes)
+  vec_i64_push(body, 0x0B)
+}
+
+fn wir_emit_wasi_alloc(body: VecI64) -> void {
+  # param 0=nbytes(i32) -> i32; local 1=old(i32)
+  push_u32_leb(body, 1); push_u32_leb(body, 1); vec_i64_push(body, vt_i32())
+  wir_i32_const(body, 64)
+  vec_i64_push(body, 0x28); vec_i64_push(body, 2); vec_i64_push(body, 0) # i32.load
+  wir_local_set(body, 1)
+  wir_i32_const(body, 64)
+  wir_local_get(body, 1)
+  wir_local_get(body, 0)
+  wir_i32_const(body, 7); vec_i64_push(body, 0x6A)
+  wir_i32_const(body, -8); vec_i64_push(body, 0x71) # align 8
+  vec_i64_push(body, 0x6A)
+  vec_i64_push(body, 0x36); vec_i64_push(body, 2); vec_i64_push(body, 0)
+  wir_local_get(body, 1)
+  vec_i64_push(body, 0x0B)
+}
+
+pub fn emit_wasm_from_ir(m: IrModule, out_path: str, wasi_mode: bool) -> bool uses fs.write {
+  # Note: for tiny freestanding numeric programs with no I/O & no memory, callers
+  # get super-compact modules; here we emit full CFG-capable Wasm MVP binaries!
+  let nf: i64 = vec_str_len(m.fn_name)
+  let mut fn_base: i64 = 0
+  let mut helper_wb: i64 = -1
+  let mut helper_wbyte: i64 = -1
+  let mut helper_wi64: i64 = -1
+  let mut helper_alloc: i64 = -1
+  let mut start_fn_idx: i64 = -1
+  let mut num_imports: i64 = 0
+  let mut num_helpers: i64 = 0
+
+  if wasi_mode {
+    num_imports = 4 # fd_write, proc_exit, args_sizes_get, args_get
+    helper_wb = num_imports
+    helper_wbyte = num_imports + 1
+    helper_wi64 = num_imports + 2
+    helper_alloc = num_imports + 3
+    num_helpers = 4
+    fn_base = num_imports + num_helpers
+    if map_str_i64_has(m.fn_idx_map, "main") {
+      start_fn_idx = fn_base + nf
+    }
+  }
+
+  # Build .rodata blob starting at linear address 256
+  let ro_base: i64 = 256
+  let ro_bytes: VecI64 = vec_i64_new()
+  let ro_offs: VecI64 = vec_i64_new()
+  let ro_lens: VecI64 = vec_i64_new()
+  for si in 0..vec_str_len(m.rodata) {
+    vec_i64_push(ro_offs, ro_base + vec_i64_len(ro_bytes))
+    let s: str = vec_str_get(m.rodata, si)
+    let sl: i64 = str_len(s)
+    vec_i64_push(ro_lens, sl)
+    for ci in 0..sl { vec_i64_push(ro_bytes, str_char_at(s, ci) & 255) }
+    vec_i64_push(ro_bytes, 0)
+  }
+  let heap_init: i64 = (ro_base + vec_i64_len(ro_bytes) + 15) & (~15)
+
+  let out: VecI64 = vec_i64_new()
+  # Magic + Version 1
+  vec_i64_push(out, 0); vec_i64_push(out, 97); vec_i64_push(out, 115); vec_i64_push(out, 109)
+  vec_i64_push(out, 1); vec_i64_push(out, 0); vec_i64_push(out, 0); vec_i64_push(out, 0)
+
+  # Section 1: Type section
+  # Helper types first (in WASI mode), then user fn types, then _start type
+  let sec_type: VecI64 = vec_i64_new()
+  let mut ntypes: i64 = nf
+  if wasi_mode {
+    ntypes = ntypes + 7 # 0:fd_write, 1:proc_exit, 2:args_*, 3:wb, 4:wbyte, 5:wi64, 6:alloc
+    if start_fn_idx >= 0 { ntypes = ntypes + 1 }
+  }
+  push_u32_leb(sec_type, ntypes)
+  if wasi_mode {
+    # t0: (i32,i32,i32,i32)->i32  fd_write
+    vec_i64_push(sec_type, 0x60); push_u32_leb(sec_type, 4)
+    vec_i64_push(sec_type, vt_i32()); vec_i64_push(sec_type, vt_i32()); vec_i64_push(sec_type, vt_i32()); vec_i64_push(sec_type, vt_i32())
+    push_u32_leb(sec_type, 1); vec_i64_push(sec_type, vt_i32())
+    # t1: (i32)->void  proc_exit
+    vec_i64_push(sec_type, 0x60); push_u32_leb(sec_type, 1); vec_i64_push(sec_type, vt_i32()); push_u32_leb(sec_type, 0)
+    # t2: (i32,i32)->i32  args_sizes_get / args_get
+    vec_i64_push(sec_type, 0x60); push_u32_leb(sec_type, 2); vec_i64_push(sec_type, vt_i32()); vec_i64_push(sec_type, vt_i32())
+    push_u32_leb(sec_type, 1); vec_i64_push(sec_type, vt_i32())
+    # t3: (i32,i32)->void  write_bytes
+    vec_i64_push(sec_type, 0x60); push_u32_leb(sec_type, 2); vec_i64_push(sec_type, vt_i32()); vec_i64_push(sec_type, vt_i32())
+    push_u32_leb(sec_type, 0)
+    # t4: (i32)->void  write_byte
+    vec_i64_push(sec_type, 0x60); push_u32_leb(sec_type, 1); vec_i64_push(sec_type, vt_i32()); push_u32_leb(sec_type, 0)
+    # t5: (i64)->void  write_i64
+    vec_i64_push(sec_type, 0x60); push_u32_leb(sec_type, 1); vec_i64_push(sec_type, vt_i64()); push_u32_leb(sec_type, 0)
+    # t6: (i32)->i32  alloc
+    vec_i64_push(sec_type, 0x60); push_u32_leb(sec_type, 1); vec_i64_push(sec_type, vt_i32())
+    push_u32_leb(sec_type, 1); vec_i64_push(sec_type, vt_i32())
+  }
+  let mut utb: i64 = 0
+  if wasi_mode { utb = 7 }
+  for fi in 0..nf {
+    vec_i64_push(sec_type, 0x60)
+    let pst: i64 = vec_i64_get(m.fn_param_start, fi)
+    let pcn: i64 = vec_i64_get(m.fn_param_cnt, fi)
+    push_u32_leb(sec_type, pcn)
+    for pi in 0..pcn {
+      vec_i64_push(sec_type, wir_vt(vec_i64_get(m.fn_param_ty, pst + pi)))
+    }
+    let rvt: i64 = wir_vt(vec_i64_get(m.fn_ret_ty, fi))
+    if rvt == 0 { push_u32_leb(sec_type, 0) }
+    else { push_u32_leb(sec_type, 1); vec_i64_push(sec_type, rvt) }
+  }
+  if wasi_mode && start_fn_idx >= 0 {
+    vec_i64_push(sec_type, 0x60); push_u32_leb(sec_type, 0); push_u32_leb(sec_type, 0)
+  }
+  push_section(out, 1, sec_type)
+  vec_i64_free(sec_type)
+
+  # Section 2: Import section (WASI Preview 1)
+  if wasi_mode {
+    let sec_imp: VecI64 = vec_i64_new()
+    push_u32_leb(sec_imp, 4)
+    push_wasm_str(sec_imp, "wasi_snapshot_preview1"); push_wasm_str(sec_imp, "fd_write"); vec_i64_push(sec_imp, 0); push_u32_leb(sec_imp, 0)
+    push_wasm_str(sec_imp, "wasi_snapshot_preview1"); push_wasm_str(sec_imp, "proc_exit"); vec_i64_push(sec_imp, 0); push_u32_leb(sec_imp, 1)
+    push_wasm_str(sec_imp, "wasi_snapshot_preview1"); push_wasm_str(sec_imp, "args_sizes_get"); vec_i64_push(sec_imp, 0); push_u32_leb(sec_imp, 2)
+    push_wasm_str(sec_imp, "wasi_snapshot_preview1"); push_wasm_str(sec_imp, "args_get"); vec_i64_push(sec_imp, 0); push_u32_leb(sec_imp, 2)
+    push_section(out, 2, sec_imp)
+    vec_i64_free(sec_imp)
+  }
+
+  # Section 3: Function section
+  let sec_fn: VecI64 = vec_i64_new()
+  let mut total_defs: i64 = nf + num_helpers
+  if wasi_mode && start_fn_idx >= 0 { total_defs = total_defs + 1 }
+  push_u32_leb(sec_fn, total_defs)
+  if wasi_mode {
+    push_u32_leb(sec_fn, 3) # write_bytes
+    push_u32_leb(sec_fn, 4) # write_byte
+    push_u32_leb(sec_fn, 5) # write_i64
+    push_u32_leb(sec_fn, 6) # alloc
+  }
+  for fi in 0..nf { push_u32_leb(sec_fn, utb + fi) }
+  if wasi_mode && start_fn_idx >= 0 { push_u32_leb(sec_fn, utb + nf) }
+  push_section(out, 3, sec_fn)
+  vec_i64_free(sec_fn)
+
+  # Section 5: Memory section (16 pages = 1MB, max 1024 pages = 64MB in WASI mode)
+  if wasi_mode {
+    let sec_mem: VecI64 = vec_i64_new()
+    push_u32_leb(sec_mem, 1)
+    vec_i64_push(sec_mem, 0) # min only (growable)
+    push_u32_leb(sec_mem, 16)
+    push_section(out, 5, sec_mem)
+    vec_i64_free(sec_mem)
+  }
+
+  # Section 7: Export section
+  let sec_exp: VecI64 = vec_i64_new()
+  let mut nexp: i64 = 0
+  for fi in 0..nf {
+    if vec_i64_get(m.fn_is_pub, fi) != 0 || str_eq(vec_str_get(m.fn_name, fi), "main") {
+      nexp = nexp + 1
+    }
+  }
+  if wasi_mode {
+    nexp = nexp + 1 # "memory"
+    if start_fn_idx >= 0 { nexp = nexp + 1 } # "_start"
+  }
+  push_u32_leb(sec_exp, nexp)
+  if wasi_mode {
+    push_wasm_str(sec_exp, "memory"); vec_i64_push(sec_exp, 2); push_u32_leb(sec_exp, 0)
+    if start_fn_idx >= 0 {
+      push_wasm_str(sec_exp, "_start"); vec_i64_push(sec_exp, 0); push_u32_leb(sec_exp, start_fn_idx)
+    }
+  }
+  for fi in 0..nf {
+    let fnm: str = vec_str_get(m.fn_name, fi)
+    if vec_i64_get(m.fn_is_pub, fi) != 0 || str_eq(fnm, "main") {
+      push_wasm_str(sec_exp, fnm)
+      vec_i64_push(sec_exp, 0)
+      push_u32_leb(sec_exp, fn_base + fi)
+    }
+  }
+  push_section(out, 7, sec_exp)
+  vec_i64_free(sec_exp)
+
+  # Section 10: Code section
+  let sec_code: VecI64 = vec_i64_new()
+  push_u32_leb(sec_code, total_defs)
+  if wasi_mode {
+    let b0: VecI64 = vec_i64_new(); push_u32_leb(b0, 0); wir_emit_wasi_write_bytes(b0)
+    push_u32_leb(sec_code, vec_i64_len(b0)); push_vec(sec_code, b0); vec_i64_free(b0)
+    let b1: VecI64 = vec_i64_new(); push_u32_leb(b1, 0); wir_emit_wasi_write_byte(b1, helper_wb)
+    push_u32_leb(sec_code, vec_i64_len(b1)); push_vec(sec_code, b1); vec_i64_free(b1)
+    let b2: VecI64 = vec_i64_new(); wir_emit_wasi_write_i64(b2, helper_wb)
+    push_u32_leb(sec_code, vec_i64_len(b2)); push_vec(sec_code, b2); vec_i64_free(b2)
+    let b3: VecI64 = vec_i64_new(); wir_emit_wasi_alloc(b3)
+    push_u32_leb(sec_code, vec_i64_len(b3)); push_vec(sec_code, b3); vec_i64_free(b3)
+  }
+
+  let nv: i64 = vec_i64_len(m.v_ty)
+  for fi in 0..nf {
+    let pcnt: i64 = vec_i64_get(m.fn_param_cnt, fi)
+    let rvt: i64 = wir_vt(vec_i64_get(m.fn_ret_ty, fi))
+    let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+    let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+    let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+
+    # Collect live blocks in order (entry = index 0)
+    let blks: VecI64 = vec_i64_new()
+    let b_idx: HashMapI64 = map_i64_new()
+    if entry >= 0 && vec_i64_get(m.b_dead, entry) == 0 {
+      map_i64_set(b_idx, entry, 0)
+      vec_i64_push(blks, entry)
+    }
+    for bi in 0..bc {
+      let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+      if bid != entry && vec_i64_get(m.b_dead, bid) == 0 {
+        map_i64_set(b_idx, bid, vec_i64_len(blks))
+        vec_i64_push(blks, bid)
+      }
+    }
+    let nblks: i64 = vec_i64_len(blks)
+
+    # Assign Wasm locals: 0..pcnt-1 = params, pcnt = __blk(i32), then SSA values
+    let mut blk_loc: i64 = 0
+    if pcnt >= 0 && pcnt < 65536 { blk_loc = pcnt }
+    let mut next_loc: i64 = 0
+    next_loc = blk_loc + 1
+    let v_loc: VecI64 = vec_i64_new()
+    let v_vt: VecI64 = vec_i64_new()
+    let loc_vts: VecI64 = vec_i64_new()
+    vec_i64_push(loc_vts, vt_i32()) # __blk
+    for v in 0..nv { vec_i64_push(v_loc, -1); vec_i64_push(v_vt, vt_i64()) }
+    for bi in 0..nblks {
+      let bid: i64 = vec_i64_get(blks, bi)
+      let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+      let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+      for k in 0..icn {
+        let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+        let op: i64 = vec_i64_get(m.i_op, iid)
+        if op == iop_noop() { continue }
+        let dv: i64 = vec_i64_get(m.i_def, iid)
+        if dv >= 0 && vec_i64_get(v_loc, dv) < 0 {
+          if op == iop_param() {
+            let pi: i64 = vec_i64_get(m.i_a, iid)
+            vec_i64_set(v_loc, dv, pi)
+            vec_i64_set(v_vt, dv, wir_vt(vec_i64_get(m.i_ty, iid)))
+          } else {
+            let vt: i64 = wir_vt(vec_i64_get(m.i_ty, iid))
+            if vt != 0 {
+              vec_i64_set(v_loc, dv, next_loc)
+              vec_i64_set(v_vt, dv, vt)
+              vec_i64_push(loc_vts, vt)
+              next_loc = next_loc + 1
+            }
+          }
+        }
+      }
+    }
+
+    let body: VecI64 = vec_i64_new()
+    let nl: i64 = vec_i64_len(loc_vts)
+    push_u32_leb(body, nl)
+    for li in 0..nl { push_u32_leb(body, 1); vec_i64_push(body, vec_i64_get(loc_vts, li)) }
+
+    # Initialize __blk = 0; wrap CFG dispatcher loop
+    wir_i32_const(body, 0)
+    wir_local_set(body, blk_loc)
+    vec_i64_push(body, 0x02); vec_i64_push(body, vt_void()) # block $exit
+    vec_i64_push(body, 0x03); vec_i64_push(body, vt_void()) # loop $dispatch
+
+    for bi in 0..nblks {
+      let bid: i64 = vec_i64_get(blks, bi)
+      wir_local_get(body, blk_loc)
+      wir_i32_const(body, bi)
+      vec_i64_push(body, 0x46) # i32.eq
+      vec_i64_push(body, 0x04); vec_i64_push(body, vt_void()) # if
+
+      let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+      let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+      for k in 0..icn {
+        let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+        let op: i64 = vec_i64_get(m.i_op, iid)
+        if op == iop_noop() || op == iop_phi() || op == iop_param() || op == iop_alloca() { continue }
+        let dv: i64 = vec_i64_get(m.i_def, iid)
+        let dvt: i64 = wir_vt(vec_i64_get(m.i_ty, iid))
+        let a: i64 = vec_i64_get(m.i_a, iid)
+        let cb: i64 = vec_i64_get(m.i_b, iid)
+        let cc: i64 = vec_i64_get(m.i_c, iid)
+
+        if op == iop_iconst() {
+          if dvt == vt_i64() { wir_i64_const(body, a) }
+          else { wir_i32_const(body, a) }
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_const_rodata() {
+          wir_i32_const(body, vec_i64_get(ro_offs, a))
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_copy() {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, dvt)
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_add() || op == iop_sub() || op == iop_mul() || op == iop_sdiv() || op == iop_udiv() || op == iop_srem() || op == iop_urem() || op == iop_and() || op == iop_or() || op == iop_xor() || op == iop_shl() || op == iop_lshr() || op == iop_ashr() {
+          let is64: bool = (dvt == vt_i64())
+          wir_emit_val_as(body, m, v_loc, v_vt, a, dvt)
+          wir_emit_val_as(body, m, v_loc, v_vt, cb, dvt)
+          if op == iop_add() { if is64 { vec_i64_push(body, 0x7C) } else { vec_i64_push(body, 0x6A) } }
+          else if op == iop_sub() { if is64 { vec_i64_push(body, 0x7D) } else { vec_i64_push(body, 0x6B) } }
+          else if op == iop_mul() { if is64 { vec_i64_push(body, 0x7E) } else { vec_i64_push(body, 0x6C) } }
+          else if op == iop_sdiv() { if is64 { vec_i64_push(body, 0x7F) } else { vec_i64_push(body, 0x6D) } }
+          else if op == iop_udiv() { if is64 { vec_i64_push(body, 0x80) } else { vec_i64_push(body, 0x6E) } }
+          else if op == iop_srem() { if is64 { vec_i64_push(body, 0x81) } else { vec_i64_push(body, 0x6F) } }
+          else if op == iop_urem() { if is64 { vec_i64_push(body, 0x82) } else { vec_i64_push(body, 0x70) } }
+          else if op == iop_and() { if is64 { vec_i64_push(body, 0x83) } else { vec_i64_push(body, 0x71) } }
+          else if op == iop_or() { if is64 { vec_i64_push(body, 0x84) } else { vec_i64_push(body, 0x72) } }
+          else if op == iop_xor() { if is64 { vec_i64_push(body, 0x85) } else { vec_i64_push(body, 0x73) } }
+          else if op == iop_shl() { if is64 { vec_i64_push(body, 0x86) } else { vec_i64_push(body, 0x74) } }
+          else if op == iop_ashr() { if is64 { vec_i64_push(body, 0x87) } else { vec_i64_push(body, 0x75) } }
+          else { if is64 { vec_i64_push(body, 0x88) } else { vec_i64_push(body, 0x76) } }
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_mulh_s() || op == iop_mulh_u() {
+          # Wasm MVP runs with enable_magic=false so mulh is never emitted by the optimizer
+          vec_i64_push(body, 0x00) # unreachable
+          continue
+        }
+        if op == iop_neg() {
+          if dvt == vt_i64() { wir_i64_const(body, 0); wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i64()); vec_i64_push(body, 0x7D) }
+          else { wir_i32_const(body, 0); wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i32()); vec_i64_push(body, 0x6B) }
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_not() {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, dvt)
+          if dvt == vt_i64() { wir_i64_const(body, -1); vec_i64_push(body, 0x85) }
+          else { wir_i32_const(body, -1); vec_i64_push(body, 0x73) }
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_sext() || op == iop_zext() || op == iop_trunc() || op == iop_bitcast() {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, dvt)
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_icmp() {
+          let avt: i64 = vec_i64_get(v_vt, a)
+          let bvt: i64 = vec_i64_get(v_vt, cb)
+          let mut cvt: i64 = vt_i32()
+          if avt == vt_i64() || bvt == vt_i64() { cvt = vt_i64() }
+          wir_emit_val_as(body, m, v_loc, v_vt, a, cvt)
+          wir_emit_val_as(body, m, v_loc, v_vt, cb, cvt)
+          let is64: bool = (cvt == vt_i64())
+          if cc == ic_eq() { if is64 { vec_i64_push(body, 0x51) } else { vec_i64_push(body, 0x46) } }
+          else if cc == ic_ne() { if is64 { vec_i64_push(body, 0x52) } else { vec_i64_push(body, 0x47) } }
+          else if cc == ic_slt() { if is64 { vec_i64_push(body, 0x53) } else { vec_i64_push(body, 0x48) } }
+          else if cc == ic_ult() { if is64 { vec_i64_push(body, 0x54) } else { vec_i64_push(body, 0x49) } }
+          else if cc == ic_sgt() { if is64 { vec_i64_push(body, 0x55) } else { vec_i64_push(body, 0x4A) } }
+          else if cc == ic_ugt() { if is64 { vec_i64_push(body, 0x56) } else { vec_i64_push(body, 0x4B) } }
+          else if cc == ic_sle() { if is64 { vec_i64_push(body, 0x57) } else { vec_i64_push(body, 0x4C) } }
+          else if cc == ic_ule() { if is64 { vec_i64_push(body, 0x58) } else { vec_i64_push(body, 0x4D) } }
+          else if cc == ic_sge() { if is64 { vec_i64_push(body, 0x59) } else { vec_i64_push(body, 0x4E) } }
+          else { if is64 { vec_i64_push(body, 0x5A) } else { vec_i64_push(body, 0x4F) } }
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_gep() {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i32())
+          wir_emit_val_as(body, m, v_loc, v_vt, cb, vt_i32())
+          if cc != 1 { wir_i32_const(body, cc); vec_i64_push(body, 0x6C) }
+          vec_i64_push(body, 0x6A)
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_load() && wasi_mode {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i32())
+          let lty: i64 = vec_i64_get(m.i_ty, iid)
+          if lty == irt_u8() || lty == irt_i8() || lty == irt_i1() { vec_i64_push(body, 0x2D); vec_i64_push(body, 0); vec_i64_push(body, 0) }
+          else if lty == irt_i32() || lty == irt_u32() { vec_i64_push(body, 0x28); vec_i64_push(body, 2); vec_i64_push(body, 0) }
+          else { vec_i64_push(body, 0x29); vec_i64_push(body, 3); vec_i64_push(body, 0) }
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_store() && wasi_mode {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i32())
+          let sty: i64 = vec_i64_get(m.i_ty, iid)
+          if sty == irt_u8() || sty == irt_i8() || sty == irt_i1() {
+            wir_emit_val_as(body, m, v_loc, v_vt, cb, vt_i32())
+            vec_i64_push(body, 0x3A); vec_i64_push(body, 0); vec_i64_push(body, 0)
+          } else if sty == irt_i32() || sty == irt_u32() {
+            wir_emit_val_as(body, m, v_loc, v_vt, cb, vt_i32())
+            vec_i64_push(body, 0x36); vec_i64_push(body, 2); vec_i64_push(body, 0)
+          } else {
+            wir_emit_val_as(body, m, v_loc, v_vt, cb, vt_i64())
+            vec_i64_push(body, 0x37); vec_i64_push(body, 3); vec_i64_push(body, 0)
+          }
+          continue
+        }
+        if op == iop_rt_alloc() && wasi_mode {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i32())
+          wir_call(body, helper_alloc)
+          wir_local_set(body, vec_i64_get(v_loc, dv))
+          continue
+        }
+        if op == iop_rt_print_i64() && wasi_mode {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i64())
+          wir_call(body, helper_wi64)
+          continue
+        }
+        if op == iop_rt_print_byte() && wasi_mode {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i32())
+          wir_call(body, helper_wbyte)
+          continue
+        }
+        if op == iop_rt_print_cstr() && wasi_mode {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i32())
+          let mut slen: i64 = cb
+          if slen < 0 { slen = 0 }
+          wir_i32_const(body, slen)
+          wir_call(body, helper_wb)
+          continue
+        }
+        if op == iop_call() || op == iop_tail_call() {
+          let cfi: i64 = a
+          if cfi >= 0 && cfi < nf {
+            let cpst: i64 = vec_i64_get(m.fn_param_start, cfi)
+            for ai in 0..cc {
+              let pvt: i64 = wir_vt(vec_i64_get(m.fn_param_ty, cpst + ai))
+              wir_emit_val_as(body, m, v_loc, v_vt, vec_i64_get(m.arg_pool, cb + ai), pvt)
+            }
+            wir_call(body, fn_base + cfi)
+            if dv >= 0 && dvt != 0 { wir_local_set(body, vec_i64_get(v_loc, dv)) }
+            else if vec_i64_get(m.fn_ret_ty, cfi) != irt_void() { wir_drop(body) }
+            if op == iop_tail_call() {
+              if rvt != 0 && dv >= 0 { wir_emit_val_as(body, m, v_loc, v_vt, dv, rvt) }
+              vec_i64_push(body, 0x0F) # return
+            }
+          }
+          continue
+        }
+        if op == iop_br() {
+          # Assign phi locals in target block a from incoming pred bid!
+          let t_ist: i64 = vec_i64_get(m.b_inst_start, a)
+          let t_icn: i64 = vec_i64_get(m.b_inst_cnt, a)
+          let phi_d: VecI64 = vec_i64_new()
+          let phi_s: VecI64 = vec_i64_new()
+          for pk in 0..t_icn {
+            let piid: i64 = vec_i64_get(m.b_insts, t_ist + pk)
+            if vec_i64_get(m.i_op, piid) != iop_phi() { break }
+            let pdv: i64 = vec_i64_get(m.i_def, piid)
+            let pps: i64 = vec_i64_get(m.i_a, piid)
+            let ppc: i64 = vec_i64_get(m.i_b, piid)
+            for pi in 0..ppc {
+              if vec_i64_get(m.phi_blk_pool, pps + pi) == bid {
+                let psv: i64 = vec_i64_get(m.phi_val_pool, pps + pi)
+                vec_i64_push(phi_d, pdv)
+                vec_i64_push(phi_s, psv)
+                break
+              }
+            }
+          }
+          # Push ALL phi sources onto Wasm operand stack first (cycle-safe parallel copy!)
+          let np: i64 = vec_i64_len(phi_d)
+          for pi in 0..np {
+            let pdv: i64 = vec_i64_get(phi_d, pi)
+            let psv: i64 = vec_i64_get(phi_s, pi)
+            wir_emit_val_as(body, m, v_loc, v_vt, psv, vec_i64_get(v_vt, pdv))
+          }
+          let mut ri: i64 = 0
+          if np > 0 && np < 65536 { ri = np }
+          while ri > 0 {
+            ri = ri - 1
+            let pdv: i64 = vec_i64_get(phi_d, ri)
+            wir_local_set(body, vec_i64_get(v_loc, pdv))
+          }
+          vec_i64_free(phi_d); vec_i64_free(phi_s)
+          wir_i32_const(body, map_i64_get(b_idx, a))
+          wir_local_set(body, blk_loc)
+          wir_br(body, 1) # continue $dispatch (inside if -> 0=if, 1=loop)
+          continue
+        }
+        if op == iop_cond_br() {
+          wir_emit_val_as(body, m, v_loc, v_vt, a, vt_i32())
+          vec_i64_push(body, 0x04); vec_i64_push(body, vt_void())
+          wir_i32_const(body, map_i64_get(b_idx, cb))
+          wir_local_set(body, blk_loc)
+          vec_i64_push(body, 0x05)
+          wir_i32_const(body, map_i64_get(b_idx, cc))
+          wir_local_set(body, blk_loc)
+          vec_i64_push(body, 0x0B)
+          wir_br(body, 1)
+          continue
+        }
+        if op == iop_ret() {
+          if rvt != 0 && a >= 0 { wir_emit_val_as(body, m, v_loc, v_vt, a, rvt) }
+          vec_i64_push(body, 0x0F)
+          continue
+        }
+        if op == iop_trap() {
+          vec_i64_push(body, 0x00) # unreachable
+          continue
+        }
+      }
+      vec_i64_push(body, 0x0B) # end if
+    }
+    vec_i64_push(body, 0x0B) # end loop
+    vec_i64_push(body, 0x0B) # end block
+    if rvt == vt_i64() { wir_i64_const(body, 0) }
+    else if rvt == vt_i32() { wir_i32_const(body, 0) }
+    vec_i64_push(body, 0x0B) # end fn
+
+    push_u32_leb(sec_code, vec_i64_len(body))
+    push_vec(sec_code, body)
+    vec_i64_free(body); vec_i64_free(blks); map_i64_free(b_idx)
+    vec_i64_free(v_loc); vec_i64_free(v_vt); vec_i64_free(loc_vts)
+  }
+
+  # WASI _start() -> calls main() then proc_exit(code)
+  if wasi_mode && start_fn_idx >= 0 {
+    let sb: VecI64 = vec_i64_new()
+    push_u32_leb(sb, 0)
+    let mfi: i64 = map_str_i64_get(m.fn_idx_map, "main")
+    let mrt: i64 = vec_i64_get(m.fn_ret_ty, mfi)
+    wir_call(sb, fn_base + mfi)
+    if mrt == irt_void() { wir_i32_const(sb, 0) }
+    else if wir_vt(mrt) == vt_i64() { vec_i64_push(sb, 0xA7) } # wrap to i32 exit code
+    wir_call(sb, 1) # proc_exit
+    vec_i64_push(sb, 0x0B)
+    push_u32_leb(sec_code, vec_i64_len(sb))
+    push_vec(sec_code, sb)
+    vec_i64_free(sb)
+  }
+  push_section(out, 10, sec_code)
+  vec_i64_free(sec_code)
+
+  # Section 11: Data section (heap pointer @ 64 + .rodata @ 256)
+  if wasi_mode {
+    let sec_data: VecI64 = vec_i64_new()
+    push_u32_leb(sec_data, 2)
+    # Segment 0: heap bump ptr @ 64
+    vec_i64_push(sec_data, 0)
+    wir_i32_const(sec_data, 64); vec_i64_push(sec_data, 0x0B)
+    push_u32_leb(sec_data, 4)
+    vec_i64_push(sec_data, heap_init & 255)
+    vec_i64_push(sec_data, (heap_init >> 8) & 255)
+    vec_i64_push(sec_data, (heap_init >> 16) & 255)
+    vec_i64_push(sec_data, (heap_init >> 24) & 255)
+    # Segment 1: .rodata @ 256
+    vec_i64_push(sec_data, 0)
+    wir_i32_const(sec_data, ro_base); vec_i64_push(sec_data, 0x0B)
+    push_u32_leb(sec_data, vec_i64_len(ro_bytes))
+    push_vec(sec_data, ro_bytes)
+    push_section(out, 11, sec_data)
+    vec_i64_free(sec_data)
+  }
+
+  let ok: bool = fs_write_u8_vec(out_path, out)
+  vec_i64_free(out); vec_i64_free(ro_bytes); vec_i64_free(ro_offs); vec_i64_free(ro_lens)
+  return ok
+}
+

@@ -1,0 +1,1053 @@
+/// AXM-LANG 0.1.0-beta (test-11.2) — Direct Binary SPIR-V 1.5 + WebGPU WGSL GPU Backend
+/// Lowers @kernel functions from AXM-IR inside self-hosted axmc (zero external tools).
+
+import "ir"
+
+# =============================================================================
+# Little-Endian Word Buffer Helpers (SPIR-V 1.5 binary stream)
+# =============================================================================
+fn spv_push_u32(out: VecI64, w: i64) -> void {
+  let u: i64 = w & 4294967295
+  vec_i64_push(out, u & 255)
+  vec_i64_push(out, u64_shr(u, 8) & 255)
+  vec_i64_push(out, u64_shr(u, 16) & 255)
+  vec_i64_push(out, u64_shr(u, 24) & 255)
+}
+
+fn spv_patch_u32(out: VecI64, word_idx: i64, w: i64) -> void {
+  let o: i64 = (word_idx & 67108863) * 4
+  let u: i64 = w & 4294967295
+  vec_i64_set(out, o, u & 255)
+  vec_i64_set(out, o + 1, u64_shr(u, 8) & 255)
+  vec_i64_set(out, o + 2, u64_shr(u, 16) & 255)
+  vec_i64_set(out, o + 3, u64_shr(u, 24) & 255)
+}
+
+fn spv_str_words(s: str) -> i64 {
+  return (str_len(s) + 4) / 4
+}
+
+fn spv_push_str(out: VecI64, s: str) -> void {
+  let n: i64 = str_len(s)
+  let nw: i64 = spv_str_words(s)
+  for wi in 0..nw {
+    let mut w: i64 = 0
+    for bi in 0..4 {
+      let idx: i64 = (wi & 67108863) * 4 + bi
+      if idx < n {
+        let ch: i64 = str_char_at(s, idx) & 255
+        if bi == 0 { w = w | ch }
+        else if bi == 1 { w = w | (ch * 256) }
+        else if bi == 2 { w = w | (ch * 65536) }
+        else { w = w | (ch * 16777216) }
+      }
+    }
+    spv_push_u32(out, w)
+  }
+}
+
+fn spv_op(out: VecI64, wc: i64, op: i64) -> void {
+  spv_push_u32(out, (wc * 65536) | (op & 65535))
+}
+
+fn spv_f64_bits_to_f32_bits(bits: i64) -> i64 {
+  let sign: i64 = u64_shr(bits, 63) & 1
+  let exp64: i64 = u64_shr(bits, 52) & 2047
+  let mant64: i64 = bits & 4503599627370495
+  if exp64 == 0 { return sign * 2147483648 }
+  if exp64 == 2047 {
+    if mant64 != 0 { return (sign * 2147483648) | 2143289344 }
+    return (sign * 2147483648) | 2139095040
+  }
+  let mut exp32: i64 = (exp64 -% 1023) +% 127
+  if exp32 >= 255 { return (sign * 2147483648) | 2139095040 }
+  if exp32 <= 0 { return sign * 2147483648 }
+  let mant32: i64 = u64_shr(mant64, 29) & 8388607
+  let rnd_bit: i64 = u64_shr(mant64, 28) & 1
+  let mut res: i64 = (exp32 * 8388608) | mant32
+  if rnd_bit != 0 { res = res + 1 }
+  return (sign * 2147483648) | (res & 2147483647)
+}
+
+fn spv_is_ptr_param(ty: i64) -> bool {
+  return ty == irt_ptr() || ty == irt_slice() || ty == irt_array()
+}
+
+fn spv_is_float_ty(ty: i64) -> bool {
+  return ty == irt_f32() || ty == irt_f64()
+}
+
+# =============================================================================
+# Direct Binary SPIR-V 1.5 Emitter (from AXM-IR @kernel functions)
+# =============================================================================
+pub fn emit_spirv_file(m: IrModule, out_path: str) -> bool uses fs.write {
+  let nf: i64 = vec_str_len(m.fn_name)
+  let mut kfi: i64 = -1
+  for fi in 0..nf {
+    if vec_i64_get(m.fn_is_kernel, fi) != 0 {
+      if kfi < 0 { kfi = fi }
+    }
+  }
+  if kfi < 0 { return false }
+
+  let kname: str = vec_str_get(m.fn_name, kfi)
+  let mut wg: i64 = vec_i64_get(m.fn_workgroup, kfi)
+  if wg <= 0 { wg = 256 }
+
+  let p0: i64 = vec_i64_get(m.fn_param_start, kfi)
+  let pc: i64 = vec_i64_get(m.fn_param_cnt, kfi)
+  let bs: i64 = vec_i64_get(m.fn_blk_start, kfi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, kfi)
+
+  # Detect optional builtins used inside kernel body
+  let mut use_lid: i64 = 0
+  let mut use_wid: i64 = 0
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icnt: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icnt {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      if op == iop_gpu_local_id() { use_lid = 1 }
+      if op == iop_gpu_group_id() { use_wid = 1 }
+    }
+  }
+
+  # Allocate deterministic SPIR-V IDs (1..bound-1)
+  let mut next_id: i64 = 1
+  let id_main: i64 = next_id
+  next_id = next_id + 1
+  let id_void: i64 = next_id
+  next_id = next_id + 1
+  let id_fn_void: i64 = next_id
+  next_id = next_id + 1
+  let id_bool: i64 = next_id
+  next_id = next_id + 1
+  let id_u32: i64 = next_id
+  next_id = next_id + 1
+  let id_i32: i64 = next_id
+  next_id = next_id + 1
+  let id_f32: i64 = next_id
+  next_id = next_id + 1
+  let id_v3u32: i64 = next_id
+  next_id = next_id + 1
+  let id_ptr_in_v3u32: i64 = next_id
+  next_id = next_id + 1
+  let id_rtarr_f32: i64 = next_id
+  next_id = next_id + 1
+  let id_buf_struct: i64 = next_id
+  next_id = next_id + 1
+  let id_ptr_sb_struct: i64 = next_id
+  next_id = next_id + 1
+  let id_ptr_sb_f32: i64 = next_id
+  next_id = next_id + 1
+  let id_c_u32_0: i64 = next_id
+  next_id = next_id + 1
+  let id_c_u32_1: i64 = next_id
+  next_id = next_id + 1
+  let id_c_u32_2: i64 = next_id
+  next_id = next_id + 1
+  let id_c_u32_264: i64 = next_id
+  next_id = next_id + 1
+  let id_c_i32_0: i64 = next_id
+  next_id = next_id + 1
+  let id_c_f32_0: i64 = next_id
+  next_id = next_id + 1
+
+  let id_gid: i64 = next_id
+  next_id = next_id + 1
+  let mut id_lid: i64 = 0
+  if use_lid != 0 {
+    id_lid = next_id
+    next_id = next_id + 1
+  }
+  let mut id_wid: i64 = 0
+  if use_wid != 0 {
+    id_wid = next_id
+    next_id = next_id + 1
+  }
+
+  # Partition params into storage buffers (ptr) and uniform scalars
+  let buf_var_id: VecI64 = vec_i64_new()
+  let buf_binding: VecI64 = vec_i64_new()
+  let param_kind: VecI64 = vec_i64_new()
+  let param_slot: VecI64 = vec_i64_new()
+  let param_spv_ty: VecI64 = vec_i64_new()
+  let scalar_tys: VecI64 = vec_i64_new()
+  let mut n_bufs: i64 = 0
+  let mut n_scalars: i64 = 0
+  for pi in 0..pc {
+    let pty: i64 = vec_i64_get(m.fn_param_ty, p0 + pi)
+    if spv_is_ptr_param(pty) {
+      vec_i64_push(buf_var_id, next_id)
+      next_id = next_id + 1
+      vec_i64_push(buf_binding, n_bufs)
+      vec_i64_push(param_kind, 1)
+      vec_i64_push(param_slot, n_bufs)
+      vec_i64_push(param_spv_ty, id_ptr_sb_struct)
+      n_bufs = n_bufs + 1
+    } else {
+      let mut sty: i64 = id_u32
+      if spv_is_float_ty(pty) { sty = id_f32 }
+      vec_i64_push(param_kind, 2)
+      vec_i64_push(param_slot, n_scalars)
+      vec_i64_push(param_spv_ty, sty)
+      vec_i64_push(scalar_tys, sty)
+      n_scalars = n_scalars + 1
+    }
+  }
+
+  let mut id_params_struct: i64 = 0
+  let mut id_ptr_u_params: i64 = 0
+  let mut id_params_var: i64 = 0
+  let mut id_ptr_u_f32: i64 = 0
+  let mut id_ptr_u_u32: i64 = 0
+  let mut id_c_u32_idx_base: i64 = 0
+  if n_scalars > 0 {
+    id_params_struct = next_id
+    next_id = next_id + 1
+    id_ptr_u_params = next_id
+    next_id = next_id + 1
+    id_params_var = next_id
+    next_id = next_id + 1
+    id_ptr_u_f32 = next_id
+    next_id = next_id + 1
+    id_ptr_u_u32 = next_id
+    next_id = next_id + 1
+    id_c_u32_idx_base = next_id
+    next_id = next_id + n_scalars
+  }
+
+  # Block label IDs
+  let blk_lbl: VecI64 = vec_i64_new()
+  for bi in 0..bc {
+    vec_i64_push(blk_lbl, next_id)
+    next_id = next_id + 1
+  }
+
+  # Pre-collect IR constants so OpConstant lives in the global section (SPIR-V rule)
+  let nv: i64 = vec_i64_len(m.v_ty)
+  let v_spv: VecI64 = vec_i64_new()
+  let v_is_buf_ptr: VecI64 = vec_i64_new()
+  let v_buf_idx: VecI64 = vec_i64_new()
+  let v_is_elem_ptr: VecI64 = vec_i64_new()
+  let v_elem_idx_v: VecI64 = vec_i64_new()
+  for vi in 0..nv {
+    vec_i64_push(v_spv, 0)
+    vec_i64_push(v_is_buf_ptr, 0)
+    vec_i64_push(v_buf_idx, -1)
+    vec_i64_push(v_is_elem_ptr, 0)
+    vec_i64_push(v_elem_idx_v, -1)
+  }
+
+  let const_ty: VecI64 = vec_i64_new()
+  let const_word: VecI64 = vec_i64_new()
+  let const_id: VecI64 = vec_i64_new()
+
+  # Scan blocks to assign IDs for constants and instructions
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icnt: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icnt {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      let def: i64 = vec_i64_get(m.i_def, iid)
+      let ty: i64 = vec_i64_get(m.i_ty, iid)
+      let a: i64 = vec_i64_get(m.i_a, iid)
+      let b: i64 = vec_i64_get(m.i_b, iid)
+      if def < 0 || def >= nv { continue }
+
+      if op == iop_iconst() {
+        let cw: i64 = a & 4294967295
+        if cw == 0 && !spv_is_float_ty(ty) {
+          vec_i64_set(v_spv, def, id_c_u32_0)
+        } else if cw == 1 && !spv_is_float_ty(ty) {
+          vec_i64_set(v_spv, def, id_c_u32_1)
+        } else if cw == 2 && !spv_is_float_ty(ty) {
+          vec_i64_set(v_spv, def, id_c_u32_2)
+        } else {
+          let cty: i64 = id_u32
+          let mut found: i64 = 0
+          let nc: i64 = vec_i64_len(const_id)
+          for ci in 0..nc {
+            if vec_i64_get(const_ty, ci) == cty && vec_i64_get(const_word, ci) == cw {
+              found = vec_i64_get(const_id, ci)
+              break
+            }
+          }
+          if found == 0 {
+            found = next_id
+            next_id = next_id + 1
+            vec_i64_push(const_ty, cty)
+            vec_i64_push(const_word, cw)
+            vec_i64_push(const_id, found)
+          }
+          vec_i64_set(v_spv, def, found)
+        }
+        continue
+      }
+      if op == iop_fconst() {
+        let cw: i64 = spv_f64_bits_to_f32_bits(a)
+        if cw == 0 {
+          vec_i64_set(v_spv, def, id_c_f32_0)
+        } else {
+          let mut found: i64 = 0
+          let nc: i64 = vec_i64_len(const_id)
+          for ci in 0..nc {
+            if vec_i64_get(const_ty, ci) == id_f32 && vec_i64_get(const_word, ci) == cw {
+              found = vec_i64_get(const_id, ci)
+              break
+            }
+          }
+          if found == 0 {
+            found = next_id
+            next_id = next_id + 1
+            vec_i64_push(const_ty, id_f32)
+            vec_i64_push(const_word, cw)
+            vec_i64_push(const_id, found)
+          }
+          vec_i64_set(v_spv, def, found)
+        }
+        continue
+      }
+      if op == iop_param() {
+        if a >= 0 && a < pc {
+          if vec_i64_get(param_kind, a) == 1 {
+            let slot: i64 = vec_i64_get(param_slot, a)
+            vec_i64_set(v_spv, def, vec_i64_get(buf_var_id, slot))
+            vec_i64_set(v_is_buf_ptr, def, 1)
+            vec_i64_set(v_buf_idx, def, slot)
+          } else {
+            vec_i64_set(v_spv, def, next_id)
+            next_id = next_id + 1
+          }
+        }
+        continue
+      }
+      if op == iop_gep() && a >= 0 && a < nv && vec_i64_get(v_is_buf_ptr, a) != 0 {
+        vec_i64_set(v_spv, def, next_id)
+        next_id = next_id + 1
+        vec_i64_set(v_is_elem_ptr, def, 1)
+        vec_i64_set(v_buf_idx, def, vec_i64_get(v_buf_idx, a))
+        vec_i64_set(v_elem_idx_v, def, b)
+        continue
+      }
+      if op == iop_copy() && a >= 0 && a < nv && vec_i64_get(v_is_buf_ptr, a) != 0 {
+        vec_i64_set(v_spv, def, vec_i64_get(v_spv, a))
+        vec_i64_set(v_is_buf_ptr, def, 1)
+        vec_i64_set(v_buf_idx, def, vec_i64_get(v_buf_idx, a))
+        continue
+      }
+      if iop_has_result(op) {
+        vec_i64_set(v_spv, def, next_id)
+        next_id = next_id + 1
+      }
+    }
+  }
+
+  # Emit binary SPIR-V 1.5 stream
+  let out: VecI64 = vec_i64_with_capacity(4096)
+  spv_push_u32(out, 119734787)   # Magic: 0x07230203
+  spv_push_u32(out, 66816)       # Version: 0x00010500 (SPIR-V 1.5)
+  spv_push_u32(out, 1096305920)  # Generator: 0x41584D00 ("AXM\0")
+  spv_push_u32(out, 0)           # Bound (patched at end)
+  spv_push_u32(out, 0)           # Schema
+
+  # OpCapability Shader
+  spv_op(out, 2, 17)
+  spv_push_u32(out, 1)
+
+  # OpMemoryModel Logical GLSL450
+  spv_op(out, 3, 14)
+  spv_push_u32(out, 0)
+  spv_push_u32(out, 1)
+
+  # OpEntryPoint GLCompute %main "main" %gid [%lid] [%wid]
+  let iface_cnt: i64 = 1 + use_lid + use_wid
+  let ep_wc: i64 = 3 + spv_str_words("main") + iface_cnt
+  spv_op(out, ep_wc, 15)
+  spv_push_u32(out, 5)
+  spv_push_u32(out, id_main)
+  spv_push_str(out, "main")
+  spv_push_u32(out, id_gid)
+  if use_lid != 0 { spv_push_u32(out, id_lid) }
+  if use_wid != 0 { spv_push_u32(out, id_wid) }
+
+  # OpExecutionMode %main LocalSize <wg> 1 1
+  spv_op(out, 6, 16)
+  spv_push_u32(out, id_main)
+  spv_push_u32(out, 17)
+  spv_push_u32(out, wg)
+  spv_push_u32(out, 1)
+  spv_push_u32(out, 1)
+
+  # OpName for entry point & kernel parameters
+  spv_op(out, 2 + spv_str_words(kname), 5)
+  spv_push_u32(out, id_main)
+  spv_push_str(out, kname)
+  for pi in 0..pc {
+    if vec_i64_get(param_kind, pi) == 1 {
+      let slot: i64 = vec_i64_get(param_slot, pi)
+      let pname: str = vec_str_get(m.fn_param_name, p0 + pi)
+      spv_op(out, 2 + spv_str_words(pname), 5)
+      spv_push_u32(out, vec_i64_get(buf_var_id, slot))
+      spv_push_str(out, pname)
+    }
+  }
+
+  # OpDecorate BuiltIns
+  spv_op(out, 4, 71)
+  spv_push_u32(out, id_gid)
+  spv_push_u32(out, 11)
+  spv_push_u32(out, 28) # GlobalInvocationId
+  if use_lid != 0 {
+    spv_op(out, 4, 71)
+    spv_push_u32(out, id_lid)
+    spv_push_u32(out, 11)
+    spv_push_u32(out, 27) # LocalInvocationId
+  }
+  if use_wid != 0 {
+    spv_op(out, 4, 71)
+    spv_push_u32(out, id_wid)
+    spv_push_u32(out, 11)
+    spv_push_u32(out, 26) # WorkgroupId
+  }
+
+  # OpDecorate storage buffer ArrayStride 4, Block, MemberDecorate Offset 0
+  spv_op(out, 4, 71)
+  spv_push_u32(out, id_rtarr_f32)
+  spv_push_u32(out, 6) # ArrayStride
+  spv_push_u32(out, 4)
+  spv_op(out, 3, 71)
+  spv_push_u32(out, id_buf_struct)
+  spv_push_u32(out, 2) # Block
+  spv_op(out, 5, 72)
+  spv_push_u32(out, id_buf_struct)
+  spv_push_u32(out, 0)
+  spv_push_u32(out, 35) # Offset
+  spv_push_u32(out, 0)
+
+  for bidx in 0..n_bufs {
+    let vid: i64 = vec_i64_get(buf_var_id, bidx)
+    spv_op(out, 4, 71)
+    spv_push_u32(out, vid)
+    spv_push_u32(out, 34) # DescriptorSet
+    spv_push_u32(out, 0)
+    spv_op(out, 4, 71)
+    spv_push_u32(out, vid)
+    spv_push_u32(out, 33) # Binding
+    spv_push_u32(out, vec_i64_get(buf_binding, bidx))
+  }
+
+  if n_scalars > 0 {
+    spv_op(out, 3, 71)
+    spv_push_u32(out, id_params_struct)
+    spv_push_u32(out, 2) # Block
+    for si in 0..n_scalars {
+      spv_op(out, 5, 72)
+      spv_push_u32(out, id_params_struct)
+      spv_push_u32(out, si)
+      spv_push_u32(out, 35) # Offset
+      spv_push_u32(out, si * 4)
+    }
+    spv_op(out, 4, 71)
+    spv_push_u32(out, id_params_var)
+    spv_push_u32(out, 34) # DescriptorSet
+    spv_push_u32(out, 0)
+    spv_op(out, 4, 71)
+    spv_push_u32(out, id_params_var)
+    spv_push_u32(out, 33) # Binding
+    spv_push_u32(out, n_bufs)
+  }
+
+  # Types
+  spv_op(out, 2, 19) # OpTypeVoid
+  spv_push_u32(out, id_void)
+  spv_op(out, 3, 33) # OpTypeFunction
+  spv_push_u32(out, id_fn_void)
+  spv_push_u32(out, id_void)
+  spv_op(out, 2, 20) # OpTypeBool
+  spv_push_u32(out, id_bool)
+  spv_op(out, 4, 21) # OpTypeInt u32
+  spv_push_u32(out, id_u32)
+  spv_push_u32(out, 32)
+  spv_push_u32(out, 0)
+  spv_op(out, 4, 21) # OpTypeInt i32
+  spv_push_u32(out, id_i32)
+  spv_push_u32(out, 32)
+  spv_push_u32(out, 1)
+  spv_op(out, 3, 22) # OpTypeFloat f32
+  spv_push_u32(out, id_f32)
+  spv_push_u32(out, 32)
+  spv_op(out, 4, 23) # OpTypeVector v3u32
+  spv_push_u32(out, id_v3u32)
+  spv_push_u32(out, id_u32)
+  spv_push_u32(out, 3)
+  spv_op(out, 4, 32) # OpTypePointer Input v3u32
+  spv_push_u32(out, id_ptr_in_v3u32)
+  spv_push_u32(out, 1) # StorageClass Input
+  spv_push_u32(out, id_v3u32)
+  spv_op(out, 3, 29) # OpTypeRuntimeArray f32
+  spv_push_u32(out, id_rtarr_f32)
+  spv_push_u32(out, id_f32)
+  spv_op(out, 3, 30) # OpTypeStruct BufStruct
+  spv_push_u32(out, id_buf_struct)
+  spv_push_u32(out, id_rtarr_f32)
+  spv_op(out, 4, 32) # OpTypePointer StorageBuffer BufStruct
+  spv_push_u32(out, id_ptr_sb_struct)
+  spv_push_u32(out, 12) # StorageClass StorageBuffer
+  spv_push_u32(out, id_buf_struct)
+  spv_op(out, 4, 32) # OpTypePointer StorageBuffer f32
+  spv_push_u32(out, id_ptr_sb_f32)
+  spv_push_u32(out, 12) # StorageClass StorageBuffer
+  spv_push_u32(out, id_f32)
+
+  if n_scalars > 0 {
+    spv_op(out, 2 + n_scalars, 30) # OpTypeStruct Params
+    spv_push_u32(out, id_params_struct)
+    for si in 0..n_scalars {
+      spv_push_u32(out, vec_i64_get(scalar_tys, si))
+    }
+    spv_op(out, 4, 32) # OpTypePointer Uniform Params
+    spv_push_u32(out, id_ptr_u_params)
+    spv_push_u32(out, 2) # StorageClass Uniform
+    spv_push_u32(out, id_params_struct)
+    spv_op(out, 4, 32) # OpTypePointer Uniform f32
+    spv_push_u32(out, id_ptr_u_f32)
+    spv_push_u32(out, 2)
+    spv_push_u32(out, id_f32)
+    spv_op(out, 4, 32) # OpTypePointer Uniform u32
+    spv_push_u32(out, id_ptr_u_u32)
+    spv_push_u32(out, 2)
+    spv_push_u32(out, id_u32)
+  }
+
+  # Constants
+  spv_op(out, 4, 43)
+  spv_push_u32(out, id_u32)
+  spv_push_u32(out, id_c_u32_0)
+  spv_push_u32(out, 0)
+  spv_op(out, 4, 43)
+  spv_push_u32(out, id_u32)
+  spv_push_u32(out, id_c_u32_1)
+  spv_push_u32(out, 1)
+  spv_op(out, 4, 43)
+  spv_push_u32(out, id_u32)
+  spv_push_u32(out, id_c_u32_2)
+  spv_push_u32(out, 2)
+  spv_op(out, 4, 43)
+  spv_push_u32(out, id_u32)
+  spv_push_u32(out, id_c_u32_264)
+  spv_push_u32(out, 264) # AcquireRelease | WorkgroupMemory
+  spv_op(out, 4, 43)
+  spv_push_u32(out, id_i32)
+  spv_push_u32(out, id_c_i32_0)
+  spv_push_u32(out, 0)
+  spv_op(out, 4, 43)
+  spv_push_u32(out, id_f32)
+  spv_push_u32(out, id_c_f32_0)
+  spv_push_u32(out, 0)
+  if n_scalars > 0 {
+    for si in 0..n_scalars {
+      spv_op(out, 4, 43)
+      spv_push_u32(out, id_u32)
+      spv_push_u32(out, id_c_u32_idx_base + si)
+      spv_push_u32(out, si)
+    }
+  }
+  let nc_emit: i64 = vec_i64_len(const_id)
+  for ci in 0..nc_emit {
+    spv_op(out, 4, 43)
+    spv_push_u32(out, vec_i64_get(const_ty, ci))
+    spv_push_u32(out, vec_i64_get(const_id, ci))
+    spv_push_u32(out, vec_i64_get(const_word, ci))
+  }
+
+  # Global OpVariables (BuiltIns + StorageBuffers + Params Uniform)
+  spv_op(out, 4, 59)
+  spv_push_u32(out, id_ptr_in_v3u32)
+  spv_push_u32(out, id_gid)
+  spv_push_u32(out, 1)
+  if use_lid != 0 {
+    spv_op(out, 4, 59)
+    spv_push_u32(out, id_ptr_in_v3u32)
+    spv_push_u32(out, id_lid)
+    spv_push_u32(out, 1)
+  }
+  if use_wid != 0 {
+    spv_op(out, 4, 59)
+    spv_push_u32(out, id_ptr_in_v3u32)
+    spv_push_u32(out, id_wid)
+    spv_push_u32(out, 1)
+  }
+  for bidx in 0..n_bufs {
+    spv_op(out, 4, 59)
+    spv_push_u32(out, id_ptr_sb_struct)
+    spv_push_u32(out, vec_i64_get(buf_var_id, bidx))
+    spv_push_u32(out, 12)
+  }
+  if n_scalars > 0 {
+    spv_op(out, 4, 59)
+    spv_push_u32(out, id_ptr_u_params)
+    spv_push_u32(out, id_params_var)
+    spv_push_u32(out, 2)
+  }
+
+  # OpFunction %void %main None %fn_void
+  spv_op(out, 5, 54)
+  spv_push_u32(out, id_void)
+  spv_push_u32(out, id_main)
+  spv_push_u32(out, 0)
+  spv_push_u32(out, id_fn_void)
+
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icnt: i64 = vec_i64_get(m.b_inst_cnt, bid)
+
+    spv_op(out, 2, 248) # OpLabel
+    spv_push_u32(out, vec_i64_get(blk_lbl, bi))
+
+    let mut terminated: i64 = 0
+    for k in 0..icnt {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      let ty: i64 = vec_i64_get(m.i_ty, iid)
+      let a: i64 = vec_i64_get(m.i_a, iid)
+      let b: i64 = vec_i64_get(m.i_b, iid)
+      let c: i64 = vec_i64_get(m.i_c, iid)
+      let def: i64 = vec_i64_get(m.i_def, iid)
+      let mut dst: i64 = 0
+      if def >= 0 && def < nv { dst = vec_i64_get(v_spv, def) }
+      let mut sa: i64 = 0
+      if a >= 0 && a < nv { sa = vec_i64_get(v_spv, a) }
+      let mut sb: i64 = 0
+      if b >= 0 && b < nv { sb = vec_i64_get(v_spv, b) }
+      let mut rty: i64 = id_u32
+      if ty == irt_i1() { rty = id_bool }
+      else if spv_is_float_ty(ty) { rty = id_f32 }
+
+      if op == iop_param() && a >= 0 && a < pc && vec_i64_get(param_kind, a) == 2 && dst > 0 {
+        let slot: i64 = vec_i64_get(param_slot, a)
+        let sty: i64 = vec_i64_get(scalar_tys, slot)
+        let mut pty_u: i64 = id_ptr_u_u32
+        if sty == id_f32 { pty_u = id_ptr_u_f32 }
+        let ptr_id: i64 = next_id
+        next_id = next_id + 1
+        spv_op(out, 5, 65) # OpAccessChain
+        spv_push_u32(out, pty_u)
+        spv_push_u32(out, ptr_id)
+        spv_push_u32(out, id_params_var)
+        spv_push_u32(out, id_c_u32_idx_base + slot)
+        spv_op(out, 4, 61) # OpLoad
+        spv_push_u32(out, sty)
+        spv_push_u32(out, dst)
+        spv_push_u32(out, ptr_id)
+        continue
+      }
+      if op == iop_gpu_global_id() || op == iop_gpu_local_id() || op == iop_gpu_group_id() {
+        let mut bvar: i64 = id_gid
+        if op == iop_gpu_local_id() { bvar = id_lid }
+        else if op == iop_gpu_group_id() { bvar = id_wid }
+        let tmp_v: i64 = next_id
+        next_id = next_id + 1
+        spv_op(out, 4, 61) # OpLoad v3u32
+        spv_push_u32(out, id_v3u32)
+        spv_push_u32(out, tmp_v)
+        spv_push_u32(out, bvar)
+        spv_op(out, 5, 81) # OpCompositeExtract x
+        spv_push_u32(out, id_u32)
+        spv_push_u32(out, dst)
+        spv_push_u32(out, tmp_v)
+        spv_push_u32(out, 0)
+        continue
+      }
+      if op == iop_gpu_barrier() {
+        spv_op(out, 4, 224) # OpControlBarrier Workgroup Workgroup AcquireRelease|WorkgroupMemory
+        spv_push_u32(out, id_c_u32_2)
+        spv_push_u32(out, id_c_u32_2)
+        spv_push_u32(out, id_c_u32_264)
+        continue
+      }
+      if op == iop_gep() && def >= 0 && def < nv && vec_i64_get(v_is_elem_ptr, def) != 0 {
+        let bidx: i64 = vec_i64_get(v_buf_idx, def)
+        let idx_v: i64 = vec_i64_get(v_elem_idx_v, def)
+        let mut idx_id: i64 = id_c_u32_0
+        if idx_v >= 0 && idx_v < nv && vec_i64_get(v_spv, idx_v) > 0 { idx_id = vec_i64_get(v_spv, idx_v) }
+        spv_op(out, 6, 65) # OpAccessChain %ptr_sb_f32 %buf %0 %idx
+        spv_push_u32(out, id_ptr_sb_f32)
+        spv_push_u32(out, dst)
+        spv_push_u32(out, vec_i64_get(buf_var_id, bidx))
+        spv_push_u32(out, id_c_u32_0)
+        spv_push_u32(out, idx_id)
+        continue
+      }
+      if op == iop_load() && dst > 0 && sa > 0 {
+        spv_op(out, 4, 61)
+        spv_push_u32(out, id_f32)
+        spv_push_u32(out, dst)
+        spv_push_u32(out, sa)
+        continue
+      }
+      if op == iop_store() && sa > 0 && sb > 0 {
+        spv_op(out, 3, 62)
+        spv_push_u32(out, sa)
+        spv_push_u32(out, sb)
+        continue
+      }
+      if dst > 0 && sa > 0 && sb > 0 {
+        let mut sop: i64 = 0
+        if op == iop_add() { sop = 128 }
+        else if op == iop_sub() { sop = 130 }
+        else if op == iop_mul() { sop = 132 }
+        else if op == iop_sdiv() { sop = 135 }
+        else if op == iop_udiv() { sop = 134 }
+        else if op == iop_srem() { sop = 137 }
+        else if op == iop_and() { sop = 199 }
+        else if op == iop_or() { sop = 197 }
+        else if op == iop_xor() { sop = 198 }
+        else if op == iop_shl() { sop = 196 }
+        else if op == iop_lshr() { sop = 194 }
+        else if op == iop_fadd() { sop = 129 }
+        else if op == iop_fsub() { sop = 131 }
+        else if op == iop_fmul() { sop = 133 }
+        else if op == iop_fdiv() { sop = 136 }
+        else if op == iop_icmp() {
+          if c == ic_eq() { sop = 170 }
+          else if c == ic_ne() { sop = 171 }
+          else if c == ic_slt() { sop = 177 }
+          else if c == ic_sle() { sop = 179 }
+          else if c == ic_sgt() { sop = 173 }
+          else if c == ic_sge() { sop = 175 }
+          else if c == ic_ult() { sop = 176 }
+          else if c == ic_ule() { sop = 178 }
+          else if c == ic_ugt() { sop = 172 }
+          else { sop = 174 }
+        } else if op == iop_fcmp() {
+          if c == ic_eq() { sop = 180 }
+          else if c == ic_ne() { sop = 183 }
+          else if c == ic_slt() || c == ic_ult() { sop = 184 }
+          else if c == ic_sle() || c == ic_ule() { sop = 188 }
+          else if c == ic_sgt() || c == ic_ugt() { sop = 186 }
+          else { sop = 190 }
+        }
+        if sop != 0 {
+          spv_op(out, 5, sop)
+          spv_push_u32(out, rty)
+          spv_push_u32(out, dst)
+          spv_push_u32(out, sa)
+          spv_push_u32(out, sb)
+          continue
+        }
+      }
+      if dst > 0 && sa > 0 {
+        if op == iop_fneg() {
+          spv_op(out, 4, 127)
+          spv_push_u32(out, id_f32)
+          spv_push_u32(out, dst)
+          spv_push_u32(out, sa)
+          continue
+        }
+        if op == iop_sitofp() {
+          spv_op(out, 4, 111)
+          spv_push_u32(out, id_f32)
+          spv_push_u32(out, dst)
+          spv_push_u32(out, sa)
+          continue
+        }
+        if op == iop_uitofp() {
+          spv_op(out, 4, 112)
+          spv_push_u32(out, id_f32)
+          spv_push_u32(out, dst)
+          spv_push_u32(out, sa)
+          continue
+        }
+        if op == iop_fptosi() {
+          spv_op(out, 4, 110)
+          spv_push_u32(out, id_u32)
+          spv_push_u32(out, dst)
+          spv_push_u32(out, sa)
+          continue
+        }
+        if op == iop_copy() || op == iop_sext() || op == iop_zext() || op == iop_trunc() || op == iop_bitcast() {
+          spv_op(out, 4, 83) # OpCopyObject
+          spv_push_u32(out, rty)
+          spv_push_u32(out, dst)
+          spv_push_u32(out, sa)
+          continue
+        }
+      }
+      if op == iop_br() {
+        let mut tlbl: i64 = vec_i64_get(blk_lbl, 0)
+        for bj in 0..bc {
+          if vec_i64_get(m.fn_blks, bs + bj) == a { tlbl = vec_i64_get(blk_lbl, bj) }
+        }
+        spv_op(out, 2, 249) # OpBranch
+        spv_push_u32(out, tlbl)
+        terminated = 1
+        continue
+      }
+      if op == iop_cond_br() && sa > 0 {
+        let mut t_lbl: i64 = vec_i64_get(blk_lbl, 0)
+        let mut f_lbl: i64 = vec_i64_get(blk_lbl, 0)
+        for bj in 0..bc {
+          let bjid: i64 = vec_i64_get(m.fn_blks, bs + bj)
+          if bjid == b { t_lbl = vec_i64_get(blk_lbl, bj) }
+          if bjid == c { f_lbl = vec_i64_get(blk_lbl, bj) }
+        }
+        spv_op(out, 4, 250) # OpBranchConditional
+        spv_push_u32(out, sa)
+        spv_push_u32(out, t_lbl)
+        spv_push_u32(out, f_lbl)
+        terminated = 1
+        continue
+      }
+      if op == iop_ret() || op == iop_trap() {
+        spv_op(out, 1, 253) # OpReturn
+        terminated = 1
+        continue
+      }
+    }
+    if terminated == 0 {
+      spv_op(out, 1, 253) # OpReturn
+    }
+  }
+
+  spv_op(out, 1, 56) # OpFunctionEnd
+
+  # Patch ID bound at word 3
+  spv_patch_u32(out, 3, next_id)
+
+  let ok: bool = fs_write_u8_vec(out_path, out)
+  vec_i64_free(out)
+  vec_i64_free(buf_var_id)
+  vec_i64_free(buf_binding)
+  vec_i64_free(param_kind)
+  vec_i64_free(param_slot)
+  vec_i64_free(param_spv_ty)
+  vec_i64_free(scalar_tys)
+  vec_i64_free(blk_lbl)
+  vec_i64_free(v_spv)
+  vec_i64_free(v_is_buf_ptr)
+  vec_i64_free(v_buf_idx)
+  vec_i64_free(v_is_elem_ptr)
+  vec_i64_free(v_elem_idx_v)
+  vec_i64_free(const_ty)
+  vec_i64_free(const_word)
+  vec_i64_free(const_id)
+  return ok
+}
+
+# =============================================================================
+# WebGPU WGSL Emitter (from AXM-IR @kernel functions)
+# =============================================================================
+fn wgsl_val(v_expr: VecStr, v: i64) -> str {
+  if v >= 0 && v < vec_str_len(v_expr) {
+    let s: str = vec_str_get(v_expr, v)
+    if !str_eq(s, "") { return s }
+  }
+  return "0"
+}
+
+pub fn emit_wgsl_file(m: IrModule, out_path: str) -> bool uses fs.write {
+  let nf: i64 = vec_str_len(m.fn_name)
+  let sb: StrBuf = strbuf_new()
+  strbuf_push(sb, "// Generated by axmc 0.1.0-beta (test-11.2) direct WGSL GPU backend\n")
+
+  let mut emitted: i64 = 0
+  for fi in 0..nf {
+    if vec_i64_get(m.fn_is_kernel, fi) == 0 { continue }
+    let kname: str = vec_str_get(m.fn_name, fi)
+    let mut wg: i64 = vec_i64_get(m.fn_workgroup, fi)
+    if wg <= 0 { wg = 256 }
+    let p0: i64 = vec_i64_get(m.fn_param_start, fi)
+    let pc: i64 = vec_i64_get(m.fn_param_cnt, fi)
+    let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+    let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+
+    if emitted > 0 { strbuf_push(sb, "\n") }
+    emitted = emitted + 1
+    strbuf_push(sb, "// @kernel ")
+    strbuf_push(sb, kname)
+    strbuf_push(sb, "\n")
+
+    let mut binding_idx: i64 = 0
+    let mut n_scalars: i64 = 0
+    let param_is_buf: VecI64 = vec_i64_new()
+    for pi in 0..pc {
+      let pty: i64 = vec_i64_get(m.fn_param_ty, p0 + pi)
+      let pn: str = vec_str_get(m.fn_param_name, p0 + pi)
+      if spv_is_ptr_param(pty) {
+        vec_i64_push(param_is_buf, 1)
+        strbuf_push(sb, "@group(0) @binding(")
+        strbuf_push_i64(sb, binding_idx)
+        strbuf_push(sb, ") var<storage, read_write> ")
+        strbuf_push(sb, pn)
+        strbuf_push(sb, ": array<f32>;\n")
+        binding_idx = binding_idx + 1
+      } else {
+        vec_i64_push(param_is_buf, 0)
+        n_scalars = n_scalars + 1
+      }
+    }
+
+    if n_scalars > 0 {
+      strbuf_push(sb, "struct ")
+      strbuf_push(sb, kname)
+      strbuf_push(sb, "_Params {\n")
+      for pi in 0..pc {
+        if vec_i64_get(param_is_buf, pi) == 0 {
+          let pty: i64 = vec_i64_get(m.fn_param_ty, p0 + pi)
+          let pn: str = vec_str_get(m.fn_param_name, p0 + pi)
+          strbuf_push(sb, "  ")
+          strbuf_push(sb, pn)
+          if spv_is_float_ty(pty) { strbuf_push(sb, ": f32,\n") }
+          else { strbuf_push(sb, ": u32,\n") }
+        }
+      }
+      strbuf_push(sb, "};\n@group(0) @binding(")
+      strbuf_push_i64(sb, binding_idx)
+      strbuf_push(sb, ") var<uniform> params: ")
+      strbuf_push(sb, kname)
+      strbuf_push(sb, "_Params;\n")
+    }
+
+    strbuf_push(sb, "\n@compute @workgroup_size(")
+    strbuf_push_i64(sb, wg)
+    strbuf_push(sb, ", 1, 1)\nfn ")
+    strbuf_push(sb, kname)
+    strbuf_push(sb, "(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {\n")
+
+    let nv: i64 = vec_i64_len(m.v_ty)
+    let v_expr: VecStr = vec_str_new()
+    for vi in 0..nv { vec_str_push(v_expr, "") }
+
+    for bi in 0..bc {
+      let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+      let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+      let icnt: i64 = vec_i64_get(m.b_inst_cnt, bid)
+      for k in 0..icnt {
+        let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+        let op: i64 = vec_i64_get(m.i_op, iid)
+        let a: i64 = vec_i64_get(m.i_a, iid)
+        let b: i64 = vec_i64_get(m.i_b, iid)
+        let c: i64 = vec_i64_get(m.i_c, iid)
+        let def: i64 = vec_i64_get(m.i_def, iid)
+        let s1: str = vec_str_get(m.i_s1, iid)
+
+        if op == iop_param() && a >= 0 && a < pc && def >= 0 && def < nv {
+          let pn: str = vec_str_get(m.fn_param_name, p0 + a)
+          if vec_i64_get(param_is_buf, a) != 0 {
+            vec_str_set(v_expr, def, pn)
+          } else {
+            vec_str_set(v_expr, def, str_concat("params.", pn))
+          }
+          continue
+        }
+        if op == iop_iconst() && def >= 0 && def < nv {
+          vec_str_set(v_expr, def, i64_to_str(a))
+          continue
+        }
+        if op == iop_fconst() && def >= 0 && def < nv {
+          if !str_eq(s1, "") { vec_str_set(v_expr, def, s1) }
+          else { vec_str_set(v_expr, def, "0.0") }
+          continue
+        }
+        if op == iop_gpu_global_id() && def >= 0 && def < nv {
+          vec_str_set(v_expr, def, "gid.x")
+          continue
+        }
+        if op == iop_gpu_local_id() && def >= 0 && def < nv {
+          vec_str_set(v_expr, def, "lid.x")
+          continue
+        }
+        if op == iop_gpu_group_id() && def >= 0 && def < nv {
+          vec_str_set(v_expr, def, "wid.x")
+          continue
+        }
+        if op == iop_gpu_barrier() {
+          strbuf_push(sb, "  workgroupBarrier();\n")
+          continue
+        }
+        if op == iop_gep() && def >= 0 && def < nv {
+          let base_s: str = wgsl_val(v_expr, a)
+          let idx_s: str = wgsl_val(v_expr, b)
+          vec_str_set(v_expr, def, str_concat(base_s, str_concat("[", str_concat(idx_s, "]"))))
+          continue
+        }
+        if op == iop_load() && def >= 0 && def < nv {
+          let ptr_s: str = wgsl_val(v_expr, a)
+          let vn: str = str_concat("_v", i64_to_str(def))
+          strbuf_push(sb, "  let ")
+          strbuf_push(sb, vn)
+          strbuf_push(sb, ": f32 = ")
+          strbuf_push(sb, ptr_s)
+          strbuf_push(sb, ";\n")
+          vec_str_set(v_expr, def, vn)
+          continue
+        }
+        if op == iop_store() {
+          strbuf_push(sb, "  ")
+          strbuf_push(sb, wgsl_val(v_expr, a))
+          strbuf_push(sb, " = ")
+          strbuf_push(sb, wgsl_val(v_expr, b))
+          strbuf_push(sb, ";\n")
+          continue
+        }
+        if op == iop_copy() || op == iop_sext() || op == iop_zext() || op == iop_trunc() || op == iop_bitcast() {
+          if def >= 0 && def < nv { vec_str_set(v_expr, def, wgsl_val(v_expr, a)) }
+          continue
+        }
+        if op == iop_sitofp() || op == iop_uitofp() {
+          if def >= 0 && def < nv { vec_str_set(v_expr, def, str_concat("f32(", str_concat(wgsl_val(v_expr, a), ")"))) }
+          continue
+        }
+        if op == iop_fptosi() || op == iop_fptoui() {
+          if def >= 0 && def < nv { vec_str_set(v_expr, def, str_concat("u32(", str_concat(wgsl_val(v_expr, a), ")"))) }
+          continue
+        }
+        if op == iop_fneg() && def >= 0 && def < nv {
+          vec_str_set(v_expr, def, str_concat("(-", str_concat(wgsl_val(v_expr, a), ")")))
+          continue
+        }
+        if def >= 0 && def < nv {
+          let mut bop: str = ""
+          if op == iop_add() || op == iop_fadd() { bop = " + " }
+          else if op == iop_sub() || op == iop_fsub() { bop = " - " }
+          else if op == iop_mul() || op == iop_fmul() { bop = " * " }
+          else if op == iop_sdiv() || op == iop_udiv() || op == iop_fdiv() { bop = " / " }
+          else if op == iop_srem() || op == iop_urem() { bop = " % " }
+          else if op == iop_and() { bop = " & " }
+          else if op == iop_or() { bop = " | " }
+          else if op == iop_xor() { bop = " ^ " }
+          else if op == iop_shl() { bop = " << " }
+          else if op == iop_lshr() { bop = " >> " }
+          else if op == iop_icmp() || op == iop_fcmp() {
+            if c == ic_eq() { bop = " == " }
+            else if c == ic_ne() { bop = " != " }
+            else if c == ic_slt() || c == ic_ult() { bop = " < " }
+            else if c == ic_sle() || c == ic_ule() { bop = " <= " }
+            else if c == ic_sgt() || c == ic_ugt() { bop = " > " }
+            else { bop = " >= " }
+          }
+          if !str_eq(bop, "") {
+            vec_str_set(v_expr, def, str_concat("(", str_concat(wgsl_val(v_expr, a), str_concat(bop, str_concat(wgsl_val(v_expr, b), ")")))))
+          }
+        }
+      }
+    }
+    strbuf_push(sb, "}\n")
+    vec_i64_free(param_is_buf)
+    vec_str_free(v_expr)
+  }
+
+  if emitted == 0 {
+    strbuf_free(sb)
+    return false
+  }
+  let ok: bool = fs_write_file(out_path, strbuf_finish(sb))
+  strbuf_free(sb)
+  return ok
+}

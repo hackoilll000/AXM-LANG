@@ -48,6 +48,7 @@ pub fn sk_region() -> i64 { return 13 }
 pub fn sk_comptime() -> i64 { return 14 }
 pub fn sk_provide() -> i64 { return 15 }
 pub fn sk_scope() -> i64 { return 16 }
+pub fn sk_par_for() -> i64 { return 17 }
 
 pub fn dk_fn() -> i64 { return 1 }
 pub fn dk_struct() -> i64 { return 2 }

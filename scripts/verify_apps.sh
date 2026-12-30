@@ -187,4 +187,41 @@ set -e
 test "$JQ_MISS_RC" -eq 2
 echo "PASS: axmjq non-matching, empty, CRLF/no-newline, and missing file exit 2"
 
+# Test 12: axmjq -c count mode and standard JSON array ([...]) support
+./build/axmjq -c "$TMP_TEST_DIR/records.jsonl" role admin > "$TMP_TEST_DIR/axm_jq_c.txt"
+test "$(cat "$TMP_TEST_DIR/axm_jq_c.txt")" = "2"
+./build/axmjq -c "$TMP_TEST_DIR/empty.jsonl" role admin > "$TMP_TEST_DIR/axm_jq_empty_c.txt"
+test "$(cat "$TMP_TEST_DIR/axm_jq_empty_c.txt")" = "0"
+
+cat > "$TMP_TEST_DIR/records.json" <<'EOF'
+[
+  {"id": 1, "role": "admin", "active": true},
+  {"id": 2, "role": "user", "active": false},
+  {"id": 3, "role": "admin", "active": true}
+]
+EOF
+./build/axmjq -c "$TMP_TEST_DIR/records.json" role admin > "$TMP_TEST_DIR/axm_arr_c.txt"
+test "$(cat "$TMP_TEST_DIR/axm_arr_c.txt")" = "2"
+./build/axmjq "$TMP_TEST_DIR/records.json" role admin > "$TMP_TEST_DIR/axm_arr_out.txt"
+test "$(wc -l < "$TMP_TEST_DIR/axm_arr_out.txt")" -eq 2
+printf "  []  \n" > "$TMP_TEST_DIR/empty_arr.json"
+./build/axmjq -c "$TMP_TEST_DIR/empty_arr.json" role admin > "$TMP_TEST_DIR/axm_empty_arr_c.txt"
+test "$(cat "$TMP_TEST_DIR/axm_empty_arr_c.txt")" = "0"
+
+printf '[\n  {"id": 1},\n  {bad json}\n]\n' > "$TMP_TEST_DIR/bad_arr.json"
+set +e
+./build/axmjq "$TMP_TEST_DIR/bad_arr.json" id 1 >/dev/null 2>"$TMP_TEST_DIR/bad_arr_err.txt"
+BAD_ARR_RC=$?
+set -e
+test "$BAD_ARR_RC" -eq 2
+grep -qi "malformed JSON on line 3" "$TMP_TEST_DIR/bad_arr_err.txt"
+
+# Test 13: axmgrep multiple matches on same line counted once + empty pattern
+printf "ERROR one ERROR two\nINFO ok\n" > "$TMP_TEST_DIR/multi.log"
+./build/axmgrep -c ERROR "$TMP_TEST_DIR/multi.log" > "$TMP_TEST_DIR/axm_multi_c.txt"
+test "$(cat "$TMP_TEST_DIR/axm_multi_c.txt")" = "1"
+./build/axmgrep -c "" "$TMP_TEST_DIR/multi.log" > "$TMP_TEST_DIR/axm_emptypat_c.txt"
+test "$(cat "$TMP_TEST_DIR/axm_emptypat_c.txt")" = "2"
+echo "PASS: axmjq (-c & JSON arrays) and axmgrep (multi-match/empty pattern)"
+
 echo "ALL APP VERIFICATION TESTS PASSED SUCCESSFULLY."

@@ -1,5 +1,6 @@
-/// Flagship CLI Tool: axmgrep (Pure AXM implementation)
-/// Fast literal line search over files and logs with POSIX exit codes (0=match, 1=no match, 2=error).
+/// Flagship CLI Tool: axmgrep (Pure AXM v10.1 Zero-Overhead implementation)
+/// Zero-copy mmap + SIMD memmem/memchr/memrchr + 64 KB buffered output.
+/// Zero heap allocations in the hot scan loop. POSIX exit codes (0=match, 1=no match, 2=error).
 
 import "std/sys"
 import "std/fs"
@@ -8,7 +9,7 @@ import "std/str"
 pub fn main() -> i32 uses fs.read, sys.proc {
   let n: i64 = argc()
   if n < 3 {
-    sys_eprintln("Usage: axmgrep [-c] [-n] <pattern> <file_path>")
+    sys_eprintln("Usage: axmgrep [-c] [-n] [--] <pattern> <file_path>")
     return 2
   }
 
@@ -51,50 +52,112 @@ pub fn main() -> i32 uses fs.read, sys.proc {
     return 2
   }
 
-  let content: str = read_text_file(filepath)
-  let mut match_count: i64 = 0
-  let mut line_num: i64 = 0
-  let mut line_start: i64 = 0
-  let content_len: i64 = str_len(content)
+  let content: StrSlice = read_file_slice(filepath)
+  let content_len: i64 = str_slice_len(content)
 
   if content_len == 0 {
     if mode_count {
-      io.print("0")
+      io_write_byte(48)
+      io_write_byte(10)
+      io_flush()
     }
     return 1
   }
 
-  let mut i: i64 = 0
-  while i < content_len {
-    let ch: i64 = str_char_at(content, i)
-    if ch == 10 || i == content_len - 1 {
+  let pat: StrSlice = str_slice(pattern)
+  let pat_len: i64 = str_slice_len(pat)
+  let mut match_count: i64 = 0
+
+  if pat_len == 0 {
+    let mut pos: i64 = 0
+    let mut line_num: i64 = 0
+    while pos < content_len {
       line_num = line_num + 1
-      let mut end_idx: i64 = i
-      if ch != 10 {
-        end_idx = i + 1
+      let nl: i64 = str_slice_find_byte_from(content, 10, pos)
+      let mut le: i64 = nl
+      if nl < 0 {
+        le = content_len
       }
-      let mut line_str: str = str_substr(content, line_start, end_idx)
-      if str_ends_with(line_str, "\r") {
-        line_str = str_substr(line_str, 0, str_len(line_str) - 1)
-      }
-      if str_index_of(line_str, pattern, 0) >= 0 {
-        match_count = match_count + 1
-        if !mode_count {
-          if mode_line_num {
-            io.print("{line_num}:{line_str}")
-          } else {
-            io.print(line_str)
-          }
+      match_count = match_count + 1
+      if !mode_count {
+        let mut out_end: i64 = le
+        if out_end > pos && str_slice_byte_at(content, out_end - 1) == 13 {
+          out_end = out_end - 1
         }
+        if mode_line_num {
+          io_write_i64(line_num)
+          io_write_byte(58)
+        }
+        io_write_slice(str_slice_sub(content, pos, out_end))
+        io_write_byte(10)
       }
-      line_start = i + 1
+      if nl < 0 {
+        break
+      }
+      pos = nl + 1
     }
-    i = i + 1
+  } else if mode_count {
+    let mut pos: i64 = 0
+    while pos < content_len {
+      let hit: i64 = str_slice_find_sub_from(content, pat, pos)
+      if hit < 0 {
+        break
+      }
+      match_count = match_count + 1
+      let nl: i64 = str_slice_find_byte_from(content, 10, hit)
+      if nl < 0 {
+        break
+      }
+      pos = nl + 1
+    }
+  } else {
+    let mut pos: i64 = 0
+    let mut last_scan_pos: i64 = 0
+    let mut line_num: i64 = 1
+    while pos < content_len {
+      let hit: i64 = str_slice_find_sub_from(content, pat, pos)
+      if hit < 0 {
+        break
+      }
+      let ls: i64 = str_slice_rfind_byte_before(content, 10, hit) + 1
+      let nl: i64 = str_slice_find_byte_from(content, 10, hit)
+      let mut le: i64 = nl
+      if nl < 0 {
+        le = content_len
+      }
+      if mode_line_num {
+        while last_scan_pos < ls {
+          let npos: i64 = str_slice_find_byte_from(content, 10, last_scan_pos)
+          if npos < 0 || npos >= ls {
+            break
+          }
+          line_num = line_num + 1
+          last_scan_pos = npos + 1
+        }
+        io_write_i64(line_num)
+        io_write_byte(58)
+      }
+      let mut out_end: i64 = le
+      if out_end > ls && str_slice_byte_at(content, out_end - 1) == 13 {
+        out_end = out_end - 1
+      }
+      match_count = match_count + 1
+      io_write_slice(str_slice_sub(content, ls, out_end))
+      io_write_byte(10)
+      if nl < 0 {
+        break
+      }
+      pos = nl + 1
+    }
   }
 
   if mode_count {
-    io.print(i64_to_str(match_count))
+    io_write_i64(match_count)
+    io_write_byte(10)
   }
+
+  io_flush()
+  close_file_slice(content)
 
   if match_count == 0 {
     return 1

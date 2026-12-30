@@ -990,8 +990,10 @@ export function emitC11WithDiagnostics(
       if (name === 'map_i64_get' || name === 'map_i64_len') return 'int64_t';
       if (name === 'map_i64_has') return 'axm_bool';
       if (name === 'fs_read_file' || name === 'net_http_get' || name === 'net_recv' || name === 'json_get_str' || name === 'json_get_val_as_str' || name === 'json_get_path_as_str') return 'const char *';
-      if (name === 'fs_write_file' || name === 'fs_write_u8_vec' || name === 'fs_exists' || name === 'json_has_key' || name === 'json_has_path' || name === 'json_is_valid') return 'axm_bool';
-      if (name === 'fs_file_size' || name === 'json_get_i64') return 'int64_t';
+      if (name === 'fs_write_file' || name === 'fs_write_u8_vec' || name === 'fs_chmod_exec' || name === 'fs_exists' || name === 'json_has_key' || name === 'json_has_path' || name === 'json_is_valid' || name === 'json_slice_is_valid' || name === 'json_slice_match_path') return 'axm_bool';
+      if (name === 'fs_file_size' || name === 'json_get_i64' || name === 'json_slice_scan_record' || name === 'json_slice_find_val_end' || name === 'i64_mulh' || name === 'u64_mulh' || name === 'u64_shr' || name === 'f64_str_to_bits') return 'int64_t';
+      if (name === 'fs_mmap_read') return 'AxmStrSlice';
+      if (name === 'fs_mmap_close' || name === 'io_write_slice' || name === 'io_write_byte' || name === 'io_write_i64' || name === 'io_flush') return 'void';
       if (name === 'net_tcp_listen' || name === 'net_tcp_accept' || name === 'net_tcp_connect' || name === 'net_send' || name === 'net_tcp_close') return 'int32_t';
       if (name === 'result_ok_i64' || name === 'result_err_i64') return 'AxmResultI64';
       if (name === 'result_ok_f64' || name === 'result_err_f64') return 'AxmResultF64';
@@ -1009,7 +1011,7 @@ export function emitC11WithDiagnostics(
       if (name === 'region_alloc_i32') return 'int32_t *';
       if (name === 'region_alloc_u8') return 'uint8_t *';
       if (name === 'str_slice' || name === 'str_slice_sub') return 'AxmStrSlice';
-      if (name === 'str_slice_len' || name === 'str_slice_find_byte' || name === 'str_slice_hash') return 'int64_t';
+      if (name === 'str_slice_len' || name === 'str_slice_byte_at' || name === 'str_slice_find_byte' || name === 'str_slice_find_byte_from' || name === 'str_slice_rfind_byte' || name === 'str_slice_rfind_byte_before' || name === 'str_slice_find_sub' || name === 'str_slice_find_sub_from' || name === 'str_slice_hash') return 'int64_t';
       if (name === 'str_slice_eq') return 'axm_bool';
       if (name === 'bitset_new') return 'AxmBitSet *';
       if (name === 'bitset_get') return 'axm_bool';
@@ -1403,8 +1405,19 @@ export function emitC11WithDiagnostics(
           if (fn === 'map_i64_free') return `axm_map_i64_free(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           // Native FS, POSIX TCP/HTTP, JSON & zero-overhead Result builtins (v5.0)
           if (fn === 'fs_read_file') return `axm_fs_read_file(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'fs_mmap_read') return `axm_fs_mmap_read(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'fs_mmap_close') return `axm_fs_mmap_close(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'io_write_slice') return `axm_io_write_slice(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'io_write_byte') return `axm_io_write_byte((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'io_write_i64') return `axm_io_write_i64((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'io_flush') return 'axm_io_flush()';
           if (fn === 'fs_write_file') return `axm_fs_write_file(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'fs_write_u8_vec') return `axm_fs_write_u8_vec(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'fs_chmod_exec') return `axm_fs_chmod_exec(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'i64_mulh') return `axm_i64_mulh((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'u64_mulh') return `axm_u64_mulh((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'u64_shr') return `axm_u64_shr((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'f64_str_to_bits') return `axm_f64_str_to_bits(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'fs_exists') return `axm_fs_exists(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'fs_file_size') return `axm_fs_file_size(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'net_tcp_listen') return `axm_net_tcp_listen((int)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
@@ -1421,6 +1434,10 @@ export function emitC11WithDiagnostics(
           if (fn === 'json_has_path') return `axm_json_has_path(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'json_get_val_as_str') return `axm_json_get_val_as_str(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'json_get_path_as_str') return `axm_json_get_path_as_str(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'json_slice_is_valid') return `axm_json_slice_is_valid(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'json_slice_match_path') return `axm_json_slice_match_path(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'json_slice_scan_record') return `axm_json_slice_scan_record(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'json_slice_find_val_end') return `axm_json_slice_find_val_end(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'result_ok_i64') return `axm_result_ok_i64((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'result_err_i64') return `axm_result_err_i64(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'result_is_ok_i64') return `axm_result_is_ok_i64(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
@@ -1525,7 +1542,13 @@ export function emitC11WithDiagnostics(
             }
             return `axm_str_slice_len(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           }
+          if (fn === 'str_slice_byte_at') return `axm_str_slice_byte_at(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'str_slice_find_byte') return `axm_str_slice_find_byte(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (unsigned char)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'str_slice_find_byte_from') return `axm_str_slice_find_byte_from(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'str_slice_rfind_byte') return `axm_str_slice_rfind_byte(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'str_slice_rfind_byte_before') return `axm_str_slice_rfind_byte_before(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'str_slice_find_sub') return `axm_str_slice_find_sub(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'str_slice_find_sub_from') return `axm_str_slice_find_sub_from(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'str_slice_hash') return `axm_str_slice_hash(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           // 64-bit word BitSet (v7.0 SINGULARITY — 8x less RAM, hardware popcountll)
           if (fn === 'bitset_new') return `axm_bitset_new((size_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
@@ -1646,7 +1669,11 @@ export function emitC11WithDiagnostics(
     const preStmts: string[] = [];
     if (arg.kind === 'string') {
       if (arg.interpolations.length === 0) {
-        fnLines.push(`${indent}puts(${JSON.stringify(arg.value)});`);
+        if (arg.value.endsWith('\n')) {
+          fnLines.push(`${indent}fputs(${JSON.stringify(arg.value)}, stdout);`);
+        } else {
+          fnLines.push(`${indent}puts(${JSON.stringify(arg.value)});`);
+        }
       } else {
         const fmtArgs: string[] = [];
         const fmtStr = arg.value.replace(/\{([^{}]+)\}/g, (_, k: string) => {
@@ -1667,7 +1694,8 @@ export function emitC11WithDiagnostics(
           fmtArgs.push(`(long long)${name}`);
           return '%lld';
         });
-        fnLines.push(`${indent}printf(${JSON.stringify(fmtStr + '\n')}, ${fmtArgs.join(', ')});`);
+        const finalFmt = fmtStr.endsWith('\n') ? fmtStr : fmtStr + '\n';
+        fnLines.push(`${indent}printf(${JSON.stringify(finalFmt)}, ${fmtArgs.join(', ')});`);
       }
     } else {
       const t = inferExprCType(arg, localTypes, closureMap);
@@ -2257,7 +2285,10 @@ export function emitC11WithDiagnostics(
   const needVecStr = usesAny(['AxmVecStr', 'axm_vec_str_']);
   const needMapStr = usesAny(['AxmMapStrI64', 'axm_map_str_i64_']);
   const needMapI64 = usesAny(['AxmMapI64', 'axm_map_i64_']);
-  const needFs = usesAny(['axm_fs_read_file', 'axm_fs_write_file', 'axm_fs_write_u8_vec', 'axm_fs_exists', 'axm_fs_file_size']);
+  const needFs = usesAny(['axm_fs_read_file', 'axm_fs_write_file', 'axm_fs_write_u8_vec', 'axm_fs_chmod_exec', 'axm_fs_exists', 'axm_fs_file_size', 'axm_fs_mmap_read', 'axm_fs_mmap_close']);
+  const needFsMmap = usesAny(['axm_fs_mmap_read', 'axm_fs_mmap_close', 'axm_fs_chmod_exec']);
+  const needIoBuf = usesAny(['axm_io_write_slice', 'axm_io_write_byte', 'axm_io_write_i64', 'axm_io_flush']);
+  const needJsonSlice = usesAny(['axm_json_slice_is_valid', 'axm_json_slice_match_path', 'axm_json_slice_scan_record', 'axm_json_slice_find_val_end']);
   const needNet = usesAny([
     'axm_net_tcp_listen', 'axm_net_tcp_accept', 'axm_net_tcp_connect',
     'axm_net_send', 'axm_net_recv', 'axm_net_tcp_close', 'axm_net_http_get',
@@ -2270,8 +2301,8 @@ export function emitC11WithDiagnostics(
   const needOmp = uses('#pragma omp') || needParThreads;
   const needIvdep = uses('AXM_IVDEP');
 
-  const needForceInline = usesAny(['AXM_FORCE_INLINE']);
-  const needStrSlice = usesAny(['AxmStrSlice', 'axm_str_slice']);
+  const needForceInline = usesAny(['AXM_FORCE_INLINE']) || needFsMmap || needIoBuf || needJsonSlice;
+  const needStrSlice = usesAny(['AxmStrSlice', 'axm_str_slice']) || needFsMmap || needIoBuf || needJsonSlice;
   const needBitSet = usesAny(['AxmBitSet', 'axm_bitset_']);
   const needChanI64 = usesAny(['AxmChanI64', 'axm_chan_i64_']);
   const needSimd = usesAny(['axm_f64x4', 'axm_f32x8', 'axm_i32x8']);
@@ -2295,8 +2326,14 @@ export function emitC11WithDiagnostics(
   const shimLines: string[] = [];
   const needAlignedAlloc =
     uses('axm_alloc_f64') || uses('axm_alloc_f32') || uses('axm_alloc_i32') || uses('axm_alloc_u8') || uses('axm_alloc_aligned64') || needSoa;
-  if (needNet || needAsyncNet || needParThreads || needAlignedAlloc || needSysTime) {
+  if (needStrSlice || needFsMmap) {
+    headerLines.splice(1, 0, '#if defined(__linux__) && !defined(_GNU_SOURCE)', '#define _GNU_SOURCE', '#endif');
+  }
+  if (needNet || needAsyncNet || needParThreads || needAlignedAlloc || needSysTime || needFsMmap) {
     headerLines.splice(1, 0, '#if !defined(_POSIX_C_SOURCE)', '#define _POSIX_C_SOURCE 200809L', '#endif');
+  }
+  if (needFsMmap) {
+    headerLines.push('#if defined(__unix__) || defined(__APPLE__)', '#include <fcntl.h>', '#include <sys/stat.h>', '#include <sys/mman.h>', '#include <unistd.h>', '#elif defined(_WIN32)', '#include <windows.h>', '#endif');
   }
   if (needAlloc) {
     headerLines.push('#include <stdlib.h>');
@@ -2685,17 +2722,91 @@ export function emitC11WithDiagnostics(
       '    if (a.len == 7) return memcmp(a.ptr, b.ptr, 7) == 0;',
       '    return memcmp(a.ptr, b.ptr, a.len) == 0;',
       '}',
+      'static AXM_FORCE_INLINE int64_t axm_str_slice_byte_at(AxmStrSlice s, int64_t idx) {',
+      '    return (idx >= 0 && (size_t)idx < s.len) ? (int64_t)(unsigned char)s.ptr[idx] : -1;',
+      '}',
       'static AXM_FORCE_INLINE int64_t axm_str_slice_find_byte(AxmStrSlice s, unsigned char ch) {',
       '    if (s.len == 0) return -1;',
       '    const void *p = memchr(s.ptr, (int)ch, s.len);',
       '    return p ? (int64_t)((const char *)p - s.ptr) : -1;',
       '}',
+      'static AXM_FORCE_INLINE int64_t axm_str_slice_find_byte_from(AxmStrSlice s, int64_t ch, int64_t from) {',
+      '    if (from < 0) from = 0;',
+      '    if ((size_t)from >= s.len) return -1;',
+      '    const void *p = memchr(s.ptr + (size_t)from, (int)(unsigned char)ch, s.len - (size_t)from);',
+      '    return p ? (int64_t)((const char *)p - s.ptr) : -1;',
+      '}',
+      'static AXM_FORCE_INLINE int64_t axm_str_slice_rfind_byte(AxmStrSlice s, int64_t ch) {',
+      '    if (s.len == 0) return -1;',
+      '#if defined(__GLIBC__) && defined(_GNU_SOURCE)',
+      '    const void *p = memrchr(s.ptr, (int)(unsigned char)ch, s.len);',
+      '    return p ? (int64_t)((const char *)p - s.ptr) : -1;',
+      '#else',
+      '    unsigned char c = (unsigned char)ch; size_t i = s.len;',
+      '    while (i > 0) { i--; if ((unsigned char)s.ptr[i] == c) return (int64_t)i; }',
+      '    return -1;',
+      '#endif',
+      '}',
+      'static AXM_FORCE_INLINE int64_t axm_str_slice_rfind_byte_before(AxmStrSlice s, int64_t ch, int64_t end_pos) {',
+      '    if (end_pos <= 0 || s.len == 0) return -1;',
+      '    size_t n = (size_t)end_pos > s.len ? s.len : (size_t)end_pos;',
+      '#if defined(__GLIBC__) && defined(_GNU_SOURCE)',
+      '    const void *p = memrchr(s.ptr, (int)(unsigned char)ch, n);',
+      '    return p ? (int64_t)((const char *)p - s.ptr) : -1;',
+      '#else',
+      '    unsigned char c = (unsigned char)ch;',
+      '    while (n > 0) { n--; if ((unsigned char)s.ptr[n] == c) return (int64_t)n; }',
+      '    return -1;',
+      '#endif',
+      '}',
+      'static AXM_FORCE_INLINE int64_t axm_str_slice_find_sub_from(AxmStrSlice hay, AxmStrSlice nd, int64_t from) {',
+      '    if (from < 0) from = 0;',
+      '    if ((size_t)from > hay.len) return -1;',
+      '    if (nd.len == 0) return from;',
+      '    size_t rem = hay.len - (size_t)from;',
+      '    if (nd.len > rem) return -1;',
+      '    const char *base = hay.ptr + (size_t)from;',
+      '    if (nd.len == 1) { const void *p = memchr(base, (int)(unsigned char)nd.ptr[0], rem); return p ? (int64_t)((const char *)p - hay.ptr) : -1; }',
+      '    unsigned char b0 = (unsigned char)nd.ptr[0], bl = (unsigned char)nd.ptr[nd.len - 1];',
+      '    size_t nlen = nd.len, mid = nlen - 2, limit = rem - nlen + 1;',
+      '    const char *cur = base, *end = base + limit;',
+      '    while (cur < end) {',
+      '        const void *hit = memchr(cur, (int)b0, (size_t)(end - cur));',
+      '        if (!hit) return -1;',
+      '        const char *q = (const char *)hit;',
+      '        if ((unsigned char)q[nlen - 1] == bl && (mid == 0 || __builtin_memcmp(q + 1, nd.ptr + 1, mid) == 0)) return (int64_t)(q - hay.ptr);',
+      '        cur = q + 1;',
+      '    }',
+      '    return -1;',
+      '}',
+      'static AXM_FORCE_INLINE int64_t axm_str_slice_find_sub(AxmStrSlice hay, AxmStrSlice nd) { return axm_str_slice_find_sub_from(hay, nd, 0); }',
       'static AXM_FORCE_INLINE int64_t axm_str_slice_hash(AxmStrSlice s) {',
       '    uint64_t h = 1469598103934665603ULL ^ (uint64_t)s.len;',
       '    size_t i = 0;',
       '    for (; i + 8 <= s.len; i += 8) { uint64_t w; memcpy(&w, s.ptr + i, 8); h = (h ^ w) * 1099511628211ULL; }',
       '    for (; i < s.len; i++) { h = (h ^ (uint64_t)(unsigned char)s.ptr[i]) * 1099511628211ULL; }',
       '    return (int64_t)(h ^ (h >> 32));',
+      '}',
+      ''
+    );
+  }
+  if (needIoBuf) {
+    shimLines.push(
+      'static char g_axm_outbuf[65536];',
+      'static size_t g_axm_outpos = 0;',
+      'static inline void axm_io_flush(void) { if (g_axm_outpos > 0) { size_t w = fwrite(g_axm_outbuf, 1, g_axm_outpos, stdout); (void)w; g_axm_outpos = 0; } }',
+      'static AXM_FORCE_INLINE void axm_io_write_slice(AxmStrSlice s) {',
+      '    if (s.len == 0 || !s.ptr) return;',
+      '    if (s.len >= sizeof(g_axm_outbuf)) { axm_io_flush(); size_t w = fwrite(s.ptr, 1, s.len, stdout); (void)w; return; }',
+      '    if (g_axm_outpos + s.len > sizeof(g_axm_outbuf)) axm_io_flush();',
+      '    memcpy(g_axm_outbuf + g_axm_outpos, s.ptr, s.len); g_axm_outpos += s.len;',
+      '}',
+      'static AXM_FORCE_INLINE void axm_io_write_byte(int64_t ch) { if (g_axm_outpos >= sizeof(g_axm_outbuf)) axm_io_flush(); g_axm_outbuf[g_axm_outpos++] = (char)(unsigned char)ch; }',
+      'static inline void axm_io_write_i64(int64_t v) {',
+      '    char tmp[32]; int pos = 32; uint64_t u = v < 0 ? (uint64_t)(-(v + 1)) + 1ULL : (uint64_t)v;',
+      '    do { tmp[--pos] = (char)(\'0\' + (u % 10ULL)); u /= 10ULL; } while (u > 0);',
+      '    if (v < 0) tmp[--pos] = \'-\';',
+      '    AxmStrSlice sl = { tmp + pos, (size_t)(32 - pos) }; axm_io_write_slice(sl);',
       '}',
       ''
     );
@@ -3293,8 +3404,8 @@ export function emitC11WithDiagnostics(
     shimLines.push(
       'static inline int64_t axm_str_char_at(const char *s, int64_t idx) {',
       '    if (!s || idx < 0) return -1;',
-      '    size_t l = strlen(s);',
-      '    return (size_t)idx < l ? (int64_t)(unsigned char)s[idx] : -1;',
+      '    for (int64_t i = 0; i < idx; i++) { if (s[i] == \'\\0\') return -1; }',
+      '    return s[idx] != \'\\0\' ? (int64_t)(unsigned char)s[idx] : -1;',
       '}',
       ''
     );
@@ -3302,15 +3413,16 @@ export function emitC11WithDiagnostics(
   if (uses('axm_str_substr')) {
     shimLines.push(
       'static inline const char *axm_str_substr(const char *s, int64_t start, int64_t end) {',
-      '    if (!s) return "";',
-      '    size_t l = strlen(s);',
-      '    size_t a = start < 0 ? 0 : ((size_t)start > l ? l : (size_t)start);',
-      '    size_t b = end < 0 ? 0 : ((size_t)end > l ? l : (size_t)end);',
-      '    if (b < a) b = a;',
-      '    size_t n = b - a;',
+      '    if (!s || end <= start || end <= 0) return "";',
+      '    size_t a = start < 0 ? 0 : (size_t)start;',
+      '    size_t b = (size_t)end;',
+      '    size_t l = 0;',
+      '    while (l < b && s[l] != \'\\0\') l++;',
+      '    if (a >= l) return "";',
+      '    size_t n = l - a;',
       '    char *out = (char *)malloc(n + 1);',
       '    if (!out) return "";',
-      '    if (n > 0) memcpy(out, s + a, n);',
+      '    memcpy(out, s + a, n);',
       '    out[n] = \'\\0\';',
       '    return out;',
       '}',
@@ -3537,7 +3649,104 @@ export function emitC11WithDiagnostics(
       ...(uses('axm_fs_write_u8_vec')
         ? ['static inline int axm_fs_write_u8_vec(const char *path, const AxmVecI64 *v) { if (!path || !v) return 0; FILE *f = fopen(path, "wb"); if (!f) return 0; for (size_t i = 0; i < v->len; i++) fputc((int)(v->data[i] & 0xFF), f); fclose(f); return 1; }']
         : []),
+      ...(uses('axm_fs_chmod_exec')
+        ? ['static inline int axm_fs_chmod_exec(const char *p) { if (!p) return 0;\n#if defined(__unix__) || defined(__APPLE__)\n    return chmod(p, 0755) == 0 ? 1 : 0;\n#else\n    (void)p; return 1;\n#endif\n}']
+        : []),
+      ...(usesAny(['axm_u64_mulh', 'axm_i64_mulh'])
+        ? [
+            'static inline int64_t axm_u64_mulh(int64_t ai, int64_t bi) { uint64_t a = (uint64_t)ai, b = (uint64_t)bi; uint64_t a0 = (uint32_t)a, a1 = a >> 32, b0 = (uint32_t)b, b1 = b >> 32; uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1; uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10; return (int64_t)(p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)); }',
+            'static inline int64_t axm_i64_mulh(int64_t a, int64_t b) { uint64_t hi = (uint64_t)axm_u64_mulh(a, b); if (a < 0) hi -= (uint64_t)b; if (b < 0) hi -= (uint64_t)a; return (int64_t)hi; }',
+          ]
+        : []),
+      ...(uses('axm_u64_shr')
+        ? ['static inline int64_t axm_u64_shr(int64_t a, int64_t s) { uint64_t sh = (uint64_t)s & 63ULL; return (int64_t)((uint64_t)a >> sh); }']
+        : []),
+      ...(uses('axm_f64_str_to_bits')
+        ? ['static inline int64_t axm_f64_str_to_bits(const char *s) { double v = s ? strtod(s, NULL) : 0.0; uint64_t u = 0; memcpy(&u, &v, 8); return (int64_t)u; }']
+        : []),
       'static inline const char *axm_fs_read_file(const char *path) { if (!path) return ""; FILE *f = fopen(path, "rb"); if (!f) return ""; fseek(f, 0, SEEK_END); long sz = ftell(f); if (sz < 0) { fclose(f); return ""; } fseek(f, 0, SEEK_SET); char *buf = (char *)malloc((size_t)sz + 1); if (!buf) { fclose(f); return ""; } size_t r = fread(buf, 1, (size_t)sz, f); buf[r] = \'\\0\'; fclose(f); return buf; }',
+      ''
+    );
+  }
+  if (needFsMmap) {
+    shimLines.push(
+      'typedef struct AxmMmapEnt { const void *ptr; size_t len; int kind; void *handle; } AxmMmapEnt;',
+      'static AxmMmapEnt g_axm_mmaps[64];',
+      'static inline void axm_mmap_track(const void *ptr, size_t len, int kind, void *h) { for (int i = 0; i < 64; i++) { if (g_axm_mmaps[i].kind == 0) { g_axm_mmaps[i].ptr = ptr; g_axm_mmaps[i].len = len; g_axm_mmaps[i].kind = kind; g_axm_mmaps[i].handle = h; return; } } }',
+      'static inline AxmStrSlice axm_fs_mmap_read(const char *p) {',
+      '    AxmStrSlice empty = { "", 0 };',
+      '    if (!p) return empty;',
+      '#if defined(__unix__) || defined(__APPLE__)',
+      '    int fd = open(p, O_RDONLY);',
+      '    if (fd < 0) return empty;',
+      '    struct stat st;',
+      '    if (fstat(fd, &st) != 0) { close(fd); return empty; }',
+      '    if (S_ISREG(st.st_mode)) {',
+      '        if (st.st_size == 0) { close(fd); return empty; }',
+      '        size_t sz = (size_t)st.st_size;',
+      '        void *mp = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);',
+      '        close(fd);',
+      '        if (mp != MAP_FAILED) {',
+      '#ifdef MADV_SEQUENTIAL',
+      '            madvise(mp, sz, MADV_SEQUENTIAL);',
+      '#endif',
+      '            axm_mmap_track(mp, sz, 1, NULL);',
+      '            AxmStrSlice out = { (const char *)mp, sz }; return out;',
+      '        }',
+      '        fd = open(p, O_RDONLY); if (fd < 0) return empty;',
+      '    }',
+      '    size_t cap = 65536, len = 0;',
+      '    char *buf = (char *)malloc(cap);',
+      '    if (!buf) { close(fd); return empty; }',
+      '    for (;;) {',
+      '        if (len + 32768 > cap) { size_t nc = cap * 2; char *nb = (char *)realloc(buf, nc); if (!nb) { free(buf); close(fd); return empty; } buf = nb; cap = nc; }',
+      '        ssize_t n = read(fd, buf + len, cap - len);',
+      '        if (n <= 0) break;',
+      '        len += (size_t)n;',
+      '    }',
+      '    close(fd);',
+      '    if (len == 0) { free(buf); return empty; }',
+      '    axm_mmap_track(buf, len, 2, NULL);',
+      '    AxmStrSlice out = { buf, len }; return out;',
+      '#elif defined(_WIN32)',
+      '    HANDLE fh = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);',
+      '    if (fh == INVALID_HANDLE_VALUE) return empty;',
+      '    LARGE_INTEGER fsz; if (!GetFileSizeEx(fh, &fsz) || fsz.QuadPart <= 0) { CloseHandle(fh); return empty; }',
+      '    HANDLE mh = CreateFileMappingA(fh, NULL, PAGE_READONLY, 0, 0, NULL); CloseHandle(fh);',
+      '    if (!mh) return empty;',
+      '    void *vp = MapViewOfFile(mh, FILE_MAP_READ, 0, 0, 0);',
+      '    if (!vp) { CloseHandle(mh); return empty; }',
+      '    axm_mmap_track(vp, (size_t)fsz.QuadPart, 3, (void *)mh);',
+      '    AxmStrSlice out = { (const char *)vp, (size_t)fsz.QuadPart }; return out;',
+      '#else',
+      '    FILE *f = fopen(p, "rb"); if (!f) return empty;',
+      '    fseek(f, 0, SEEK_END); long sz = ftell(f); if (sz <= 0) { fclose(f); return empty; } fseek(f, 0, SEEK_SET);',
+      '    char *buf = (char *)malloc((size_t)sz); if (!buf) { fclose(f); return empty; }',
+      '    size_t r = fread(buf, 1, (size_t)sz, f); fclose(f);',
+      '    if (r == 0) { free(buf); return empty; }',
+      '    axm_mmap_track(buf, r, 2, NULL);',
+      '    AxmStrSlice out = { buf, r }; return out;',
+      '#endif',
+      '}',
+      'static inline void axm_fs_mmap_close(AxmStrSlice s) {',
+      '    if (!s.ptr || s.len == 0) return;',
+      '    for (int i = 0; i < 64; i++) {',
+      '        if (g_axm_mmaps[i].kind != 0 && g_axm_mmaps[i].ptr == s.ptr) {',
+      '            int k = g_axm_mmaps[i].kind; size_t l = g_axm_mmaps[i].len;',
+      '            g_axm_mmaps[i].kind = 0; g_axm_mmaps[i].ptr = NULL;',
+      '#if defined(__unix__) || defined(__APPLE__)',
+      '            if (k == 1) munmap((void *)s.ptr, l);',
+      '            else if (k == 2) free((void *)s.ptr);',
+      '#elif defined(_WIN32)',
+      '            if (k == 3) { UnmapViewOfFile((LPCVOID)s.ptr); if (g_axm_mmaps[i].handle) CloseHandle((HANDLE)g_axm_mmaps[i].handle); }',
+      '            else if (k == 2) free((void *)s.ptr);',
+      '#else',
+      '            (void)l; if (k == 2) free((void *)s.ptr);',
+      '#endif',
+      '            return;',
+      '        }',
+      '    }',
+      '}',
       ''
     );
   }
@@ -3772,6 +3981,224 @@ export function emitC11WithDiagnostics(
       '    if (!axm_json_valid_val_s0(&p, 0)) return 0;',
       '    p = axm_json_skip_ws_s0(p);',
       '    return *p == \'\\0\' ? 1 : 0;',
+      '}',
+      ''
+    );
+  }
+  if (needJsonSlice) {
+    shimLines.push(
+      'typedef struct AxmJsonSeg { const char *ptr; size_t len; int64_t idx; int is_idx; } AxmJsonSeg;',
+      'static AXM_FORCE_INLINE const char *axm_js_ws(const char *p, const char *end) {',
+      '    while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; }',
+      '    return p;',
+      '}',
+      'static AXM_FORCE_INLINE int axm_js_parse_path(AxmStrSlice path, AxmJsonSeg segs[16], int *nseg) {',
+      '    const char *p = path.ptr, *end = path.ptr + path.len; int n = 0;',
+      '    while (p < end && n < 16) {',
+      '        if (*p == \'.\') { p++; continue; }',
+      '        if (*p == \'[\') {',
+      '            p++; int64_t idx = 0; int any = 0;',
+      '            while (p < end && *p >= \'0\' && *p <= \'9\') { idx = idx * 10 + (int64_t)(*p - \'0\'); p++; any = 1; }',
+      '            if (!any || p >= end || *p != \']\') return 0;',
+      '            p++; segs[n].ptr = NULL; segs[n].len = 0; segs[n].idx = idx; segs[n].is_idx = 1; n++; continue;',
+      '        }',
+      '        const char *st = p; while (p < end && *p != \'.\' && *p != \'[\') p++;',
+      '        if (p == st) return 0;',
+      '        segs[n].ptr = st; segs[n].len = (size_t)(p - st); segs[n].idx = -1; segs[n].is_idx = 0; n++;',
+      '    }',
+      '    *nseg = n; return n > 0;',
+      '}',
+      'static AXM_FORCE_INLINE int axm_js_skip_str(const char **pp, const char *end, const char **qs_out, const char **qe_out, int *has_esc) {',
+      '    const char *p = *pp; if (p >= end || *p != \'"\') return 0;',
+      '    p++; const char *st = p; int esc = 0;',
+      '    while (p < end) {',
+      '        unsigned char c = (unsigned char)*p;',
+      '        if (c == \'"\') { if (qs_out) *qs_out = st; if (qe_out) *qe_out = p; if (has_esc) *has_esc = esc; *pp = p + 1; return 1; }',
+      '        if (c == \'\\\\\') {',
+      '            esc = 1; p++; if (p >= end) return 0;',
+      '            unsigned char e = (unsigned char)*p;',
+      '            if (e == \'"\' || e == \'\\\\\' || e == \'/\' || e == \'b\' || e == \'f\' || e == \'n\' || e == \'r\' || e == \'t\') { p++; continue; }',
+      '            if (e == \'u\') { if (p + 4 >= end) return 0; p += 5; continue; }',
+      '            return 0;',
+      '        }',
+      '        if (c < 0x20) return 0;',
+      '        p++;',
+      '    }',
+      '    return 0;',
+      '}',
+      'static AXM_FORCE_INLINE int axm_js_str_eq_exp(const char *s, const char *e, int has_esc, AxmStrSlice exp) {',
+      '    size_t sl = (size_t)(e - s);',
+      '    if (!has_esc) return sl == exp.len && (sl == 0 || memcmp(s, exp.ptr, sl) == 0);',
+      '    size_t oi = 0; const char *p = s;',
+      '    while (p < e) {',
+      '        unsigned char c = (unsigned char)*p++;',
+      '        if (c == \'\\\\\' && p < e) {',
+      '            unsigned char ec = (unsigned char)*p++;',
+      '            if (ec == \'n\') c = \'\\n\'; else if (ec == \'r\') c = \'\\r\'; else if (ec == \'t\') c = \'\\t\';',
+      '            else if (ec == \'b\') c = \'\\b\'; else if (ec == \'f\') c = \'\\f\'; else c = ec;',
+      '        }',
+      '        if (oi >= exp.len || (unsigned char)exp.ptr[oi] != c) return 0;',
+      '        oi++;',
+      '    }',
+      '    return oi == exp.len;',
+      '}',
+      'static AXM_FORCE_INLINE int axm_js_skip_num(const char **pp, const char *end) {',
+      '    const char *p = *pp;',
+      '    if (p < end && *p == \'-\') p++;',
+      '    if (p >= end) return 0;',
+      '    if (*p == \'0\') { p++; } else if (*p >= \'1\' && *p <= \'9\') { p++; while (p < end && *p >= \'0\' && *p <= \'9\') p++; } else { return 0; }',
+      '    if (p < end && *p == \'.\') { p++; if (p >= end || *p < \'0\' || *p > \'9\') return 0; while (p < end && *p >= \'0\' && *p <= \'9\') p++; }',
+      '    if (p < end && (*p == \'e\' || *p == \'E\')) { p++; if (p < end && (*p == \'+\' || *p == \'-\')) p++; if (p >= end || *p < \'0\' || *p > \'9\') return 0; while (p < end && *p >= \'0\' && *p <= \'9\') p++; }',
+      '    *pp = p; return 1;',
+      '}',
+      'static inline int axm_js_scan_val(const char **pp, const char *end, const AxmJsonSeg *segs, int nseg, int si, AxmStrSlice exp, int *matched, int depth) {',
+      '    if (depth > 64) return 0;',
+      '    const char *p = axm_js_ws(*pp, end);',
+      '    if (p >= end) return 0;',
+      '    int want_match = (segs != NULL && si >= 0 && si < nseg);',
+      '    unsigned char c = (unsigned char)*p;',
+      '    if (c == \'"\') {',
+      '        const char *st = NULL, *en = NULL; int esc = 0;',
+      '        if (!axm_js_skip_str(&p, end, &st, &en, &esc)) return 0;',
+      '        if (segs != NULL && si == nseg && axm_js_str_eq_exp(st, en, esc, exp)) *matched = 1;',
+      '        *pp = p; return 1;',
+      '    }',
+      '    if (c == \'{\') {',
+      '        p = axm_js_ws(p + 1, end);',
+      '        if (p < end && *p == \'}\') { *pp = p + 1; return 1; }',
+      '        int match_obj = want_match && !segs[si].is_idx;',
+      '        for (;;) {',
+      '            if (p >= end || *p != \'"\') return 0;',
+      '            const char *ks = NULL, *ke = NULL; int kesc = 0;',
+      '            if (!axm_js_skip_str(&p, end, &ks, &ke, &kesc)) return 0;',
+      '            p = axm_js_ws(p, end);',
+      '            if (p >= end || *p != \':\') return 0;',
+      '            p = axm_js_ws(p + 1, end);',
+      '            int next_si = -1;',
+      '            if (match_obj && !kesc && (size_t)(ke - ks) == segs[si].len && memcmp(ks, segs[si].ptr, segs[si].len) == 0) next_si = si + 1;',
+      '            if (!axm_js_scan_val(&p, end, (next_si >= 0) ? segs : NULL, nseg, next_si, exp, matched, depth + 1)) return 0;',
+      '            p = axm_js_ws(p, end);',
+      '            if (p >= end) return 0;',
+      '            if (*p == \'}\') { *pp = p + 1; return 1; }',
+      '            if (*p != \',\') return 0;',
+      '            p = axm_js_ws(p + 1, end);',
+      '        }',
+      '    }',
+      '    if (c == \'[\') {',
+      '        p = axm_js_ws(p + 1, end);',
+      '        if (p < end && *p == \']\') { *pp = p + 1; return 1; }',
+      '        int match_arr = want_match && segs[si].is_idx; int64_t idx = 0;',
+      '        for (;;) {',
+      '            int next_si = (match_arr && idx == segs[si].idx) ? (si + 1) : -1;',
+      '            if (!axm_js_scan_val(&p, end, (next_si >= 0) ? segs : NULL, nseg, next_si, exp, matched, depth + 1)) return 0;',
+      '            idx++;',
+      '            p = axm_js_ws(p, end);',
+      '            if (p >= end) return 0;',
+      '            if (*p == \']\') { *pp = p + 1; return 1; }',
+      '            if (*p != \',\') return 0;',
+      '            p = axm_js_ws(p + 1, end);',
+      '        }',
+      '    }',
+      '    if (c == \'t\') {',
+      '        if ((size_t)(end - p) < 4 || memcmp(p, "true", 4) != 0) return 0;',
+      '        if (segs != NULL && si == nseg && exp.len == 4 && memcmp(exp.ptr, "true", 4) == 0) *matched = 1;',
+      '        *pp = p + 4; return 1;',
+      '    }',
+      '    if (c == \'f\') {',
+      '        if ((size_t)(end - p) < 5 || memcmp(p, "false", 5) != 0) return 0;',
+      '        if (segs != NULL && si == nseg && exp.len == 5 && memcmp(exp.ptr, "false", 5) == 0) *matched = 1;',
+      '        *pp = p + 5; return 1;',
+      '    }',
+      '    if (c == \'n\') {',
+      '        if ((size_t)(end - p) < 4 || memcmp(p, "null", 4) != 0) return 0;',
+      '        if (segs != NULL && si == nseg && exp.len == 4 && memcmp(exp.ptr, "null", 4) == 0) *matched = 1;',
+      '        *pp = p + 4; return 1;',
+      '    }',
+      '    if (c == \'-\' || (c >= \'0\' && c <= \'9\')) {',
+      '        const char *ns = p;',
+      '        if (!axm_js_skip_num(&p, end)) return 0;',
+      '        if (segs != NULL && si == nseg && (size_t)(p - ns) == exp.len && memcmp(ns, exp.ptr, exp.len) == 0) *matched = 1;',
+      '        *pp = p; return 1;',
+      '    }',
+      '    return 0;',
+      '}',
+      'static inline int axm_json_slice_is_valid(AxmStrSlice s) {',
+      '    if (s.len == 0) return 0;',
+      '    const char *p = s.ptr, *end = s.ptr + s.len; int m = 0; AxmStrSlice em = { "", 0 };',
+      '    if (!axm_js_scan_val(&p, end, NULL, 0, -1, em, &m, 0)) return 0;',
+      '    p = axm_js_ws(p, end); return p == end ? 1 : 0;',
+      '}',
+      'static inline int64_t axm_json_slice_scan_record(AxmStrSlice s, AxmStrSlice path, AxmStrSlice exp) {',
+      '    if (s.len == 0) return -1;',
+      '    int simple = (path.len > 0);',
+      '    for (size_t i = 0; i < path.len; i++) { unsigned char ch = (unsigned char)path.ptr[i]; if (ch == \'.\' || ch == \'[\') { simple = 0; break; } }',
+      '    const char *p = s.ptr, *end = s.ptr + s.len;',
+      '    while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; }',
+      '    if (simple && p < end && *p == \'{\') {',
+      '        p++;',
+      '        while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; }',
+      '        if (p < end && *p == \'}\') { p++; while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; } return p == end ? 0 : -1; }',
+      '        int matched = 0;',
+      '        for (;;) {',
+      '            if (p >= end || *p != \'"\') return -1;',
+      '            p++; const char *ks = p; int kesc = 0;',
+      '            while (p < end) { unsigned char c = (unsigned char)*p; if (c >= 0x20 && c != \'"\' && c != \'\\\\\') { p++; continue; } if (c == \'"\') break; if (c == \'\\\\\') { kesc = 1; p++; if (p >= end) return -1; unsigned char e = (unsigned char)*p; if (e == \'u\') { if (p + 4 >= end) return -1; p += 5; continue; } if (e == \'"\' || e == \'\\\\\' || e == \'/\' || e == \'b\' || e == \'f\' || e == \'n\' || e == \'r\' || e == \'t\') { p++; continue; } } return -1; }',
+      '            if (p >= end) return -1;',
+      '            const char *ke = p++;',
+      '            while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; }',
+      '            if (p >= end || *p != \':\') return -1;',
+      '            p++;',
+      '            while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; }',
+      '            if (p >= end) return -1;',
+      '            int is_k = (!kesc && (size_t)(ke - ks) == path.len && __builtin_memcmp(ks, path.ptr, path.len) == 0);',
+      '            unsigned char vc = (unsigned char)*p;',
+      '            if (vc == \'"\') {',
+      '                p++; const char *vs = p; int vesc = 0;',
+      '                while (p < end) { unsigned char c = (unsigned char)*p; if (c >= 0x20 && c != \'"\' && c != \'\\\\\') { p++; continue; } if (c == \'"\') break; if (c == \'\\\\\') { vesc = 1; p++; if (p >= end) return -1; unsigned char e = (unsigned char)*p; if (e == \'u\') { if (p + 4 >= end) return -1; p += 5; continue; } if (e == \'"\' || e == \'\\\\\' || e == \'/\' || e == \'b\' || e == \'f\' || e == \'n\' || e == \'r\' || e == \'t\') { p++; continue; } } return -1; }',
+      '                if (p >= end) return -1;',
+      '                const char *ve = p++;',
+      '                if (is_k && axm_js_str_eq_exp(vs, ve, vesc, exp)) matched = 1;',
+      '            } else if (vc == \'-\' || (vc >= \'0\' && vc <= \'9\')) {',
+      '                const char *ns = p;',
+      '                if (!axm_js_skip_num(&p, end)) return -1;',
+      '                if (is_k && (size_t)(p - ns) == exp.len && __builtin_memcmp(ns, exp.ptr, exp.len) == 0) matched = 1;',
+      '            } else if (vc == \'t\') {',
+      '                if ((size_t)(end - p) < 4 || __builtin_memcmp(p, "true", 4) != 0) return -1;',
+      '                if (is_k && exp.len == 4 && __builtin_memcmp(exp.ptr, "true", 4) == 0) matched = 1;',
+      '                p += 4;',
+      '            } else if (vc == \'f\') {',
+      '                if ((size_t)(end - p) < 5 || __builtin_memcmp(p, "false", 5) != 0) return -1;',
+      '                if (is_k && exp.len == 5 && __builtin_memcmp(exp.ptr, "false", 5) == 0) matched = 1;',
+      '                p += 5;',
+      '            } else if (vc == \'n\') {',
+      '                if ((size_t)(end - p) < 4 || __builtin_memcmp(p, "null", 4) != 0) return -1;',
+      '                if (is_k && exp.len == 4 && __builtin_memcmp(exp.ptr, "null", 4) == 0) matched = 1;',
+      '                p += 4;',
+      '            } else {',
+      '                int sub_m = 0; AxmStrSlice em = { "", 0 };',
+      '                if (!axm_js_scan_val(&p, end, NULL, 0, -1, em, &sub_m, 1)) return -1;',
+      '            }',
+      '            while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; }',
+      '            if (p >= end) return -1;',
+      '            if (*p == \',\') { p++; while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; } continue; }',
+      '            if (*p == \'}\') { p++; while (p < end && (unsigned char)*p <= \' \') { if (*p == \' \' || *p == \'\\t\' || *p == \'\\n\' || *p == \'\\r\') p++; else break; } return (p == end) ? (matched ? 1 : 0) : -1; }',
+      '            return -1;',
+      '        }',
+      '    }',
+      '    AxmJsonSeg segs[16]; int nseg = 0;',
+      '    if (simple) { segs[0].ptr = path.ptr; segs[0].len = path.len; segs[0].idx = -1; segs[0].is_idx = 0; nseg = 1; }',
+      '    else if (!axm_js_parse_path(path, segs, &nseg)) { return -1; }',
+      '    int matched = 0;',
+      '    if (!axm_js_scan_val(&p, end, segs, nseg, 0, exp, &matched, 0)) return -1;',
+      '    p = axm_js_ws(p, end); if (p != end) return -1;',
+      '    return matched ? 1 : 0;',
+      '}',
+      'static inline int axm_json_slice_match_path(AxmStrSlice s, AxmStrSlice path, AxmStrSlice exp) { return axm_json_slice_scan_record(s, path, exp) == 1 ? 1 : 0; }',
+      'static inline int64_t axm_json_slice_find_val_end(AxmStrSlice s, int64_t start) {',
+      '    if (start < 0 || (size_t)start >= s.len) return -1;',
+      '    const char *p = s.ptr + (size_t)start, *end = s.ptr + s.len; int m = 0; AxmStrSlice em = { "", 0 };',
+      '    if (!axm_js_scan_val(&p, end, NULL, 0, -1, em, &m, 0)) return -1;',
+      '    return (int64_t)(p - s.ptr);',
       '}',
       ''
     );

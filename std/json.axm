@@ -1,8 +1,25 @@
-/// AXM Standard Library — json module (Production v10.0)
-/// JSON parsing, RFC-8259 subset validation, and nested/array path extraction.
+/// AXM Standard Library — json module (Production v10.1)
+/// JSON parsing, RFC-8259 subset validation, nested/array path extraction,
+/// and zero-allocation streaming StrSlice validation/matching.
 
 pub fn is_valid(json: str) -> bool {
   return json_is_valid(json)
+}
+
+pub fn slice_is_valid(rec: StrSlice) -> bool {
+  return json_slice_is_valid(rec)
+}
+
+pub fn slice_match_path(rec: StrSlice, path: StrSlice, expected: StrSlice) -> bool {
+  return json_slice_match_path(rec, path, expected)
+}
+
+pub fn slice_scan_record(rec: StrSlice, path: StrSlice, expected: StrSlice) -> i64 {
+  return json_slice_scan_record(rec, path, expected)
+}
+
+pub fn slice_find_val_end(buf: StrSlice, start: i64) -> i64 {
+  return json_slice_find_val_end(buf, start)
 }
 
 pub fn has_key(json: str, key: str) -> bool {

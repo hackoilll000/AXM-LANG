@@ -3,13 +3,21 @@
     "os": "Linux 4.19.0-gvisor x86_64",
     "cpus": 2,
     "cpu_model": "unknown",
-    "axmc": "axmc 10.0.0-alpha (self-hosted native)",
+    "axmc": "axmc 10.1.0 (self-hosted native)",
     "gcc": "gcc (Debian 12.2.0-14+deb12u1) 12.2.0",
     "clang": "not installed",
     "rustc": "not installed",
-    "flags": "-O3 -march=native -flto -std=c11",
-    "warmup": 1,
-    "runs": 5
+    "go": "not installed",
+    "java": "not installed",
+    "node": "v22.24.0",
+    "python3": "Python 3.11.2",
+    "grep": "grep (GNU grep) 3.8",
+    "rg": "not installed",
+    "jq": "not installed",
+    "flags": "-O3 -march=native -flto -fomit-frame-pointer -DNDEBUG -s",
+    "warmup": 2,
+    "runs": 7,
+    "ci_mode": false
   },
   "results": [
     {
@@ -17,36 +25,51 @@
       "parity": true,
       "stdout": "res=24899227161",
       "axm": {
-        "median_ms": 72.58,
-        "min_ms": 69.82,
+        "median_ms": 109.06,
+        "min_ms": 104.95,
         "runs_ms": [
-          72.49,
-          73.12,
-          72.58,
-          69.82,
-          80.93
+          171.12,
+          106.84,
+          108.83,
+          112.22,
+          109.06,
+          135.83,
+          104.95
         ],
-        "rss_kb": 38516,
+        "rss_kb": null,
         "stdout": "res=24899227161",
-        "cold_compile_ms": 96.6,
-        "warm_compile_ms": 92.6,
+        "cold_compile_ms": 152.0,
+        "warm_compile_ms": 170.0,
         "stripped_kb": 14.14
       },
       "gcc": {
-        "median_ms": 71.8,
-        "min_ms": 71.3,
+        "median_ms": 109.05,
+        "min_ms": 79.92,
         "runs_ms": [
-          71.3,
-          72.12,
-          73.37,
-          71.8,
-          71.61
+          105.04,
+          109.05,
+          114.16,
+          110.17,
+          100.9,
+          133.49,
+          79.92
         ],
-        "rss_kb": 38516,
+        "rss_kb": null,
         "stdout": "res=24899227161",
-        "cold_compile_ms": 134.6,
-        "warm_compile_ms": 134.0,
+        "cold_compile_ms": 195.9,
+        "warm_compile_ms": 203.6,
         "stripped_kb": 14.14
+      },
+      "node": {
+        "median_ms": 4450.29,
+        "min_ms": 4333.51,
+        "runs_ms": [
+          4493.72,
+          4450.29,
+          4333.51
+        ],
+        "rss_kb": null,
+        "stdout": "res=24899227161"
       }
     },
     {
@@ -54,35 +77,39 @@
       "parity": true,
       "stdout": "res=396940",
       "axm": {
-        "median_ms": 77.75,
-        "min_ms": 76.09,
+        "median_ms": 79.01,
+        "min_ms": 73.77,
         "runs_ms": [
-          77.75,
-          78.33,
-          76.12,
-          85.13,
-          76.09
+          73.77,
+          77.61,
+          76.95,
+          81.92,
+          80.99,
+          79.01,
+          79.6
         ],
-        "rss_kb": 39684,
+        "rss_kb": null,
         "stdout": "res=396940",
-        "cold_compile_ms": 114.9,
-        "warm_compile_ms": 116.2,
+        "cold_compile_ms": 205.8,
+        "warm_compile_ms": 186.1,
         "stripped_kb": 14.14
       },
       "gcc": {
-        "median_ms": 81.79,
-        "min_ms": 77.62,
+        "median_ms": 83.5,
+        "min_ms": 77.13,
         "runs_ms": [
-          84.77,
-          84.61,
-          81.79,
-          77.62,
-          80.28
+          79.38,
+          77.13,
+          92.55,
+          83.5,
+          84.09,
+          84.5,
+          83.17
         ],
-        "rss_kb": 39684,
+        "rss_kb": null,
         "stdout": "res=396940",
-        "cold_compile_ms": 149.6,
-        "warm_compile_ms": 166.9,
+        "cold_compile_ms": 154.3,
+        "warm_compile_ms": 143.0,
         "stripped_kb": 14.14
       }
     },
@@ -91,35 +118,39 @@
       "parity": true,
       "stdout": "res=73196038",
       "axm": {
-        "median_ms": 253.07,
-        "min_ms": 250.79,
+        "median_ms": 264.83,
+        "min_ms": 245.29,
         "runs_ms": [
-          250.79,
-          253.07,
-          261.59,
-          282.66,
-          252.03
+          270.74,
+          264.83,
+          261.69,
+          281.1,
+          267.32,
+          245.29,
+          252.34
         ],
-        "rss_kb": 42160,
+        "rss_kb": null,
         "stdout": "res=73196038",
-        "cold_compile_ms": 135.9,
-        "warm_compile_ms": 129.5,
+        "cold_compile_ms": 192.5,
+        "warm_compile_ms": 205.3,
         "stripped_kb": 14.15
       },
       "gcc": {
-        "median_ms": 261.03,
-        "min_ms": 256.9,
+        "median_ms": 247.43,
+        "min_ms": 239.45,
         "runs_ms": [
-          269.89,
-          263.44,
-          256.9,
-          261.03,
-          257.14
+          241.05,
+          239.45,
+          239.58,
+          255.5,
+          269.48,
+          254.66,
+          247.43
         ],
-        "rss_kb": 42160,
+        "rss_kb": null,
         "stdout": "res=73196038",
-        "cold_compile_ms": 181.7,
-        "warm_compile_ms": 190.4,
+        "cold_compile_ms": 167.9,
+        "warm_compile_ms": 188.8,
         "stripped_kb": 14.15
       }
     },
@@ -128,35 +159,39 @@
       "parity": true,
       "stdout": "res=-169083133",
       "axm": {
-        "median_ms": 418.3,
-        "min_ms": 409.55,
+        "median_ms": 415.36,
+        "min_ms": 404.28,
         "runs_ms": [
-          439.86,
-          418.3,
-          425.81,
-          409.55,
-          410.53
+          441.52,
+          404.66,
+          435.61,
+          413.2,
+          439.2,
+          404.28,
+          415.36
         ],
-        "rss_kb": 44724,
+        "rss_kb": null,
         "stdout": "res=-169083133",
-        "cold_compile_ms": 190.1,
-        "warm_compile_ms": 197.4,
+        "cold_compile_ms": 300.4,
+        "warm_compile_ms": 298.3,
         "stripped_kb": 14.15
       },
       "gcc": {
-        "median_ms": 442.26,
-        "min_ms": 435.01,
+        "median_ms": 466.08,
+        "min_ms": 455.3,
         "runs_ms": [
-          442.23,
-          451.19,
-          435.01,
-          449.34,
-          442.26
+          480.17,
+          486.31,
+          466.08,
+          458.98,
+          461.0,
+          455.3,
+          468.14
         ],
-        "rss_kb": 44724,
+        "rss_kb": null,
         "stdout": "res=-169083133",
-        "cold_compile_ms": 227.6,
-        "warm_compile_ms": 227.0,
+        "cold_compile_ms": 230.7,
+        "warm_compile_ms": 244.6,
         "stripped_kb": 18.15
       }
     },
@@ -165,36 +200,151 @@
       "parity": true,
       "stdout": "res=2227500",
       "axm": {
-        "median_ms": 350.38,
-        "min_ms": 334.71,
+        "median_ms": 371.73,
+        "min_ms": 351.16,
         "runs_ms": [
-          362.0,
-          374.75,
-          350.38,
-          347.67,
-          334.71
+          371.73,
+          351.16,
+          385.59,
+          368.32,
+          368.52,
+          376.88,
+          431.11
         ],
-        "rss_kb": 191180,
+        "rss_kb": null,
         "stdout": "res=2227500",
-        "cold_compile_ms": 142.2,
-        "warm_compile_ms": 142.8,
+        "cold_compile_ms": 211.8,
+        "warm_compile_ms": 210.2,
         "stripped_kb": 14.17
       },
       "gcc": {
-        "median_ms": 365.23,
-        "min_ms": 339.97,
+        "median_ms": 417.45,
+        "min_ms": 372.57,
         "runs_ms": [
-          339.97,
-          364.26,
-          365.32,
-          365.23,
-          380.1
+          434.95,
+          442.48,
+          417.45,
+          436.86,
+          413.53,
+          414.33,
+          372.57
         ],
-        "rss_kb": 191180,
+        "rss_kb": null,
         "stdout": "res=2227500",
-        "cold_compile_ms": 156.0,
-        "warm_compile_ms": 157.0,
+        "cold_compile_ms": 193.3,
+        "warm_compile_ms": 178.9,
         "stripped_kb": 14.16
+      }
+    },
+    {
+      "workload": "log_search_55.3mb",
+      "bytes": 58000000,
+      "expected": "5000",
+      "tools": {
+        "axmgrep": {
+          "median_ms": 6.63,
+          "min_ms": 5.63,
+          "runs_ms": [
+            5.75,
+            5.63,
+            7.13,
+            6.47,
+            7.91,
+            6.63,
+            7.26
+          ],
+          "rss_kb": null,
+          "stdout": "5000",
+          "stripped_kb": 18.29
+        },
+        "grep_Fc": {
+          "median_ms": 10.12,
+          "min_ms": 8.97,
+          "runs_ms": [
+            9.21,
+            10.61,
+            13.19,
+            9.61,
+            11.06,
+            8.97,
+            10.12
+          ],
+          "rss_kb": null,
+          "stdout": "5000"
+        },
+        "node": {
+          "median_ms": 258.88,
+          "min_ms": 239.9,
+          "runs_ms": [
+            273.34,
+            261.84,
+            258.88,
+            247.14,
+            239.9
+          ],
+          "rss_kb": null,
+          "stdout": "5000"
+        },
+        "python3": {
+          "median_ms": 234.98,
+          "min_ms": 228.9,
+          "runs_ms": [
+            237.94,
+            237.9,
+            234.98,
+            228.9,
+            229.12
+          ],
+          "rss_kb": null,
+          "stdout": "5000"
+        }
+      }
+    },
+    {
+      "workload": "jsonl_filter_11.6mb",
+      "bytes": 12202690,
+      "expected": "1800",
+      "tools": {
+        "axmjq": {
+          "median_ms": 29.28,
+          "min_ms": 28.75,
+          "runs_ms": [
+            33.54,
+            29.23,
+            28.75,
+            29.28,
+            30.92,
+            29.09,
+            30.17
+          ],
+          "rss_kb": null,
+          "stdout": "1800",
+          "stripped_kb": 26.29
+        },
+        "node": {
+          "median_ms": 356.47,
+          "min_ms": 345.72,
+          "runs_ms": [
+            358.81,
+            352.31,
+            345.72,
+            357.85,
+            356.47
+          ],
+          "rss_kb": null,
+          "stdout": "1800"
+        },
+        "python3": {
+          "median_ms": 785.12,
+          "min_ms": 769.72,
+          "runs_ms": [
+            769.72,
+            846.35,
+            785.12
+          ],
+          "rss_kb": null,
+          "stdout": "1800"
+        }
       }
     }
   ]

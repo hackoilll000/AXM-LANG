@@ -1,0 +1,2556 @@
+/// AXM-LANG 0.1.0-beta (test-11) — Canonical Typed SSA IR & Hard Verifier
+/// Arena-allocated SoA IR shared by optimizer, register allocator, x86_64/ARM64/RV64GC ELF64, and Wasm/WASI backends.
+/// Zero C11 dependency. Monotonic Secret<T> taint bit tracked on every value and alloca.
+
+import "ast"
+
+# =============================================================================
+# IR Types
+# =============================================================================
+pub fn irt_void() -> i64 { return 0 }
+pub fn irt_i1() -> i64 { return 1 }
+pub fn irt_i8() -> i64 { return 2 }
+pub fn irt_i16() -> i64 { return 3 }
+pub fn irt_i32() -> i64 { return 4 }
+pub fn irt_i64() -> i64 { return 5 }
+pub fn irt_u8() -> i64 { return 6 }
+pub fn irt_u16() -> i64 { return 7 }
+pub fn irt_u32() -> i64 { return 8 }
+pub fn irt_u64() -> i64 { return 9 }
+pub fn irt_f32() -> i64 { return 10 }
+pub fn irt_f64() -> i64 { return 11 }
+pub fn irt_ptr() -> i64 { return 12 }
+pub fn irt_slice() -> i64 { return 13 }
+pub fn irt_struct() -> i64 { return 14 }
+pub fn irt_array() -> i64 { return 15 }
+pub fn irt_v4i32() -> i64 { return 20 }
+pub fn irt_v2i64() -> i64 { return 21 }
+pub fn irt_v4f32() -> i64 { return 22 }
+pub fn irt_v2f64() -> i64 { return 23 }
+pub fn irt_v8i32() -> i64 { return 24 }
+pub fn irt_v4i64() -> i64 { return 25 }
+pub fn irt_v8f32() -> i64 { return 26 }
+pub fn irt_v4f64() -> i64 { return 27 }
+
+pub fn irt_is_float(ty: i64) -> bool { return ty == irt_f32() || ty == irt_f64() }
+pub fn irt_is_vec(ty: i64) -> bool { return ty >= 20 && ty <= 27 }
+pub fn irt_is_unsigned(ty: i64) -> bool { return ty == irt_u8() || ty == irt_u16() || ty == irt_u32() || ty == irt_u64() || ty == irt_i1() }
+
+pub fn irt_byte_size(ty: i64) -> i64 {
+  if ty == irt_i1() || ty == irt_i8() || ty == irt_u8() { return 1 }
+  if ty == irt_i16() || ty == irt_u16() { return 2 }
+  if ty == irt_i32() || ty == irt_u32() || ty == irt_f32() { return 4 }
+  if ty == irt_slice() || (ty >= 20 && ty <= 23) { return 16 }
+  if ty >= 24 && ty <= 27 { return 32 }
+  return 8
+}
+
+pub fn axm_ty_to_ir(t: str) -> i64 {
+  if str_eq(t, "") || str_eq(t, "void") || str_eq(t, "()") { return irt_void() }
+  if str_starts_with(t, "Secret<") && str_ends_with(t, ">") {
+    return axm_ty_to_ir(str_substr(t, 7, str_len(t) - 1))
+  }
+  if str_eq(t, "bool") || str_eq(t, "i1") || str_eq(t, "u1") { return irt_i1() }
+  if str_eq(t, "i8") { return irt_i8() }
+  if str_eq(t, "i16") { return irt_i16() }
+  if str_eq(t, "i32") { return irt_i32() }
+  if str_eq(t, "i64") || str_eq(t, "int") || str_eq(t, "isize") { return irt_i64() }
+  if str_eq(t, "u8") || str_eq(t, "byte") { return irt_u8() }
+  if str_eq(t, "u16") { return irt_u16() }
+  if str_eq(t, "u32") { return irt_u32() }
+  if str_eq(t, "u64") || str_eq(t, "usize") { return irt_u64() }
+  if str_eq(t, "f32") { return irt_f32() }
+  if str_eq(t, "f64") || str_eq(t, "float") { return irt_f64() }
+  if str_eq(t, "StrSlice") { return irt_slice() }
+  if str_eq(t, "str") { return irt_ptr() }
+  if str_starts_with(t, "[") && str_ends_with(t, "]") { return irt_ptr() }
+  if str_starts_with(t, "&") || str_ends_with(t, "*") { return irt_ptr() }
+  return irt_i64()
+}
+
+pub fn axm_ty_is_secret(t: str) -> bool {
+  return str_starts_with(t, "Secret<") || str_eq(t, "Secret")
+}
+
+pub fn axm_arr_elem_ty(t: str) -> i64 {
+  if str_eq(t, "[u8]") || str_eq(t, "[i8]") || str_eq(t, "[bool]") { return irt_u8() }
+  if str_eq(t, "[i32]") || str_eq(t, "[u32]") { return irt_i32() }
+  if str_eq(t, "[f32]") { return irt_f32() }
+  if str_eq(t, "[f64]") { return irt_f64() }
+  return irt_i64()
+}
+
+# =============================================================================
+# Comparison Predicates
+# =============================================================================
+pub fn ic_eq() -> i64 { return 0 }
+pub fn ic_ne() -> i64 { return 1 }
+pub fn ic_slt() -> i64 { return 2 }
+pub fn ic_sle() -> i64 { return 3 }
+pub fn ic_sgt() -> i64 { return 4 }
+pub fn ic_sge() -> i64 { return 5 }
+pub fn ic_ult() -> i64 { return 6 }
+pub fn ic_ule() -> i64 { return 7 }
+pub fn ic_ugt() -> i64 { return 8 }
+pub fn ic_uge() -> i64 { return 9 }
+
+pub fn ic_invert(p: i64) -> i64 {
+  if p == ic_eq() { return ic_ne() }
+  if p == ic_ne() { return ic_eq() }
+  if p == ic_slt() { return ic_sge() }
+  if p == ic_sle() { return ic_sgt() }
+  if p == ic_sgt() { return ic_sle() }
+  if p == ic_sge() { return ic_slt() }
+  if p == ic_ult() { return ic_uge() }
+  if p == ic_ule() { return ic_ugt() }
+  if p == ic_ugt() { return ic_ule() }
+  if p == ic_uge() { return ic_ult() }
+  return p
+}
+
+# =============================================================================
+# Instruction Opcodes
+# =============================================================================
+pub fn iop_noop() -> i64 { return 0 }
+pub fn iop_iconst() -> i64 { return 1 }
+pub fn iop_fconst() -> i64 { return 2 }
+pub fn iop_const_rodata() -> i64 { return 3 }
+pub fn iop_copy() -> i64 { return 4 }
+pub fn iop_param() -> i64 { return 5 }
+
+pub fn iop_add() -> i64 { return 10 }
+pub fn iop_sub() -> i64 { return 11 }
+pub fn iop_mul() -> i64 { return 12 }
+pub fn iop_mulh_s() -> i64 { return 13 }
+pub fn iop_mulh_u() -> i64 { return 14 }
+pub fn iop_sdiv() -> i64 { return 15 }
+pub fn iop_udiv() -> i64 { return 16 }
+pub fn iop_srem() -> i64 { return 17 }
+pub fn iop_urem() -> i64 { return 18 }
+pub fn iop_neg() -> i64 { return 19 }
+pub fn iop_and() -> i64 { return 20 }
+pub fn iop_or() -> i64 { return 21 }
+pub fn iop_xor() -> i64 { return 22 }
+pub fn iop_not() -> i64 { return 23 }
+pub fn iop_shl() -> i64 { return 24 }
+pub fn iop_lshr() -> i64 { return 25 }
+pub fn iop_ashr() -> i64 { return 26 }
+
+pub fn iop_fadd() -> i64 { return 30 }
+pub fn iop_fsub() -> i64 { return 31 }
+pub fn iop_fmul() -> i64 { return 32 }
+pub fn iop_fdiv() -> i64 { return 33 }
+pub fn iop_fneg() -> i64 { return 34 }
+pub fn iop_fsqrt() -> i64 { return 35 }
+pub fn iop_fma() -> i64 { return 36 }
+
+pub fn iop_sext() -> i64 { return 40 }
+pub fn iop_zext() -> i64 { return 41 }
+pub fn iop_trunc() -> i64 { return 42 }
+pub fn iop_sitofp() -> i64 { return 43 }
+pub fn iop_uitofp() -> i64 { return 44 }
+pub fn iop_fptosi() -> i64 { return 45 }
+pub fn iop_fptoui() -> i64 { return 46 }
+pub fn iop_bitcast() -> i64 { return 47 }
+
+pub fn iop_icmp() -> i64 { return 50 }
+pub fn iop_fcmp() -> i64 { return 51 }
+
+pub fn iop_alloca() -> i64 { return 60 }
+pub fn iop_load() -> i64 { return 61 }
+pub fn iop_store() -> i64 { return 62 }
+pub fn iop_gep() -> i64 { return 63 }
+
+pub fn iop_phi() -> i64 { return 70 }
+pub fn iop_br() -> i64 { return 71 }
+pub fn iop_cond_br() -> i64 { return 72 }
+pub fn iop_switch() -> i64 { return 73 }
+pub fn iop_call() -> i64 { return 74 }
+pub fn iop_tail_call() -> i64 { return 75 }
+pub fn iop_ret() -> i64 { return 76 }
+pub fn iop_trap() -> i64 { return 77 }
+
+# Pinned Intrinsics (NEVER deleted by DCE/DSE)
+pub fn iop_syscall() -> i64 { return 80 }
+pub fn iop_memzero_secure() -> i64 { return 81 }
+pub fn iop_simd_memchr() -> i64 { return 82 }
+pub fn iop_simd_rmemchr() -> i64 { return 83 }
+pub fn iop_simd_memcmp() -> i64 { return 84 }
+pub fn iop_simd_memmem() -> i64 { return 85 }
+
+# Zero-libc runtime ops (lowered directly to emitted machine code or WASI calls)
+pub fn iop_rt_print_cstr() -> i64 { return 90 }
+pub fn iop_rt_print_i64() -> i64 { return 91 }
+pub fn iop_rt_print_byte() -> i64 { return 92 }
+pub fn iop_rt_print_slice() -> i64 { return 93 }
+pub fn iop_rt_flush() -> i64 { return 94 }
+pub fn iop_rt_alloc() -> i64 { return 95 }
+pub fn iop_rt_free() -> i64 { return 96 }
+pub fn iop_rt_strlen() -> i64 { return 97 }
+pub fn iop_rt_streq() -> i64 { return 98 }
+pub fn iop_rt_argc() -> i64 { return 99 }
+pub fn iop_rt_argv() -> i64 { return 100 }
+pub fn iop_rt_mmap_read() -> i64 { return 101 }
+pub fn iop_rt_mmap_close() -> i64 { return 102 }
+pub fn iop_rt_fs_exists() -> i64 { return 103 }
+pub fn iop_rt_ct_eq() -> i64 { return 104 }
+pub fn iop_slice_make() -> i64 { return 105 }
+pub fn iop_slice_ptr() -> i64 { return 106 }
+pub fn iop_slice_len() -> i64 { return 107 }
+pub fn iop_rt_print_bool() -> i64 { return 108 }
+pub fn iop_rt_print_f64() -> i64 { return 109 }
+pub fn iop_rt_eprint_cstr() -> i64 { return 110 }
+pub fn iop_rt_print_raw_len() -> i64 { return 111 }
+pub fn iop_vec_new() -> i64 { return 112 }
+pub fn iop_vec_push() -> i64 { return 113 }
+pub fn iop_vec_get() -> i64 { return 114 }
+pub fn iop_vec_set() -> i64 { return 115 }
+pub fn iop_vec_len() -> i64 { return 116 }
+pub fn iop_vec_free() -> i64 { return 117 }
+pub fn iop_vec_data_ptr() -> i64 { return 118 }
+pub fn iop_raw_load_i64() -> i64 { return 119 }
+pub fn iop_raw_store_i64() -> i64 { return 120 }
+pub fn iop_vec_u8_new() -> i64 { return 121 }
+pub fn iop_vec_u8_push() -> i64 { return 122 }
+pub fn iop_vec_u8_get() -> i64 { return 123 }
+pub fn iop_vec_u8_set() -> i64 { return 124 }
+pub fn iop_vec_u8_len() -> i64 { return 125 }
+pub fn iop_vec_u8_free() -> i64 { return 126 }
+pub fn iop_raw_load_u8() -> i64 { return 127 }
+pub fn iop_raw_store_u8() -> i64 { return 128 }
+
+# Milestone #6: SIMD Vector ops (SSE2/AVX2)
+pub fn iop_vload() -> i64 { return 130 }
+pub fn iop_vstore() -> i64 { return 131 }
+pub fn iop_vadd() -> i64 { return 132 }
+pub fn iop_vsub() -> i64 { return 133 }
+pub fn iop_vmul() -> i64 { return 134 }
+pub fn iop_vfma() -> i64 { return 135 }
+pub fn iop_vreduce_add() -> i64 { return 136 }
+
+# Milestone #6: Multi-core par for & GPU @kernel ops
+pub fn iop_gpu_global_id() -> i64 { return 141 }
+pub fn iop_gpu_local_id() -> i64 { return 142 }
+pub fn iop_gpu_group_id() -> i64 { return 143 }
+pub fn iop_gpu_barrier() -> i64 { return 144 }
+pub fn iop_gpu_dispatch() -> i64 { return 145 }
+pub fn iop_gpu_backend_name() -> i64 { return 146 }
+pub fn iop_par_exec() -> i64 { return 147 }
+pub fn iop_rt_cpu_caps() -> i64 { return 148 }
+pub fn iop_rt_num_threads() -> i64 { return 149 }
+pub fn iop_par_dot_f64() -> i64 { return 150 }
+pub fn iop_par_saxpy_f64() -> i64 { return 151 }
+pub fn iop_par_dgemm_f64() -> i64 { return 152 }
+pub fn iop_f64_to_bits() -> i64 { return 153 }
+pub fn iop_bits_to_f64() -> i64 { return 154 }
+
+pub fn iop_is_terminator(op: i64) -> bool {
+  return op == iop_br() || op == iop_cond_br() || op == iop_switch() || op == iop_ret() || op == iop_trap() || op == iop_tail_call()
+}
+
+pub fn iop_is_pinned(op: i64) -> bool {
+  if op == iop_syscall() || op == iop_memzero_secure() || op == iop_store() || op == iop_call() || op == iop_tail_call() { return true }
+  if op == iop_rt_print_cstr() || op == iop_rt_print_i64() || op == iop_rt_print_byte() || op == iop_rt_print_slice() || op == iop_rt_print_bool() || op == iop_rt_print_f64() || op == iop_rt_eprint_cstr() || op == iop_rt_print_raw_len() { return true }
+  if op == iop_rt_flush() || op == iop_rt_free() || op == iop_rt_mmap_close() { return true }
+  if op == iop_vec_push() || op == iop_vec_get() || op == iop_vec_set() || op == iop_vec_free() { return true }
+  if op == iop_raw_load_i64() || op == iop_raw_store_i64() || op == iop_raw_load_u8() || op == iop_raw_store_u8() { return true }
+  if op == iop_vec_u8_push() || op == iop_vec_u8_get() || op == iop_vec_u8_set() || op == iop_vec_u8_free() { return true }
+  if op == iop_vstore() || op == iop_gpu_barrier() || op == iop_gpu_dispatch() || op == iop_par_exec() { return true }
+  if op == iop_par_dot_f64() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { return true }
+  return iop_is_terminator(op)
+}
+
+pub fn iop_has_result(op: i64) -> bool {
+  if op == iop_noop() || op == iop_store() || op == iop_memzero_secure() { return false }
+  if op == iop_br() || op == iop_cond_br() || op == iop_switch() || op == iop_ret() || op == iop_trap() || op == iop_tail_call() { return false }
+  if op == iop_rt_print_cstr() || op == iop_rt_print_i64() || op == iop_rt_print_byte() || op == iop_rt_print_slice() || op == iop_rt_print_bool() || op == iop_rt_print_f64() || op == iop_rt_eprint_cstr() || op == iop_rt_print_raw_len() { return false }
+  if op == iop_rt_flush() || op == iop_rt_free() || op == iop_rt_mmap_close() { return false }
+  if op == iop_vec_push() || op == iop_vec_set() || op == iop_vec_free() { return false }
+  if op == iop_raw_store_i64() || op == iop_raw_store_u8() { return false }
+  if op == iop_vec_u8_push() || op == iop_vec_u8_set() || op == iop_vec_u8_free() { return false }
+  if op == iop_vstore() || op == iop_gpu_barrier() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { return false }
+  return true
+}
+
+pub fn iop_name(op: i64) -> str {
+  if op == iop_noop() { return "noop" }
+  if op == iop_iconst() { return "iconst" }
+  if op == iop_fconst() { return "fconst" }
+  if op == iop_const_rodata() { return "const_rodata" }
+  if op == iop_copy() { return "copy" }
+  if op == iop_param() { return "param" }
+  if op == iop_add() { return "add" }
+  if op == iop_sub() { return "sub" }
+  if op == iop_mul() { return "mul" }
+  if op == iop_mulh_s() { return "mulh_s" }
+  if op == iop_mulh_u() { return "mulh_u" }
+  if op == iop_sdiv() { return "sdiv" }
+  if op == iop_udiv() { return "udiv" }
+  if op == iop_srem() { return "srem" }
+  if op == iop_urem() { return "urem" }
+  if op == iop_neg() { return "neg" }
+  if op == iop_and() { return "and" }
+  if op == iop_or() { return "or" }
+  if op == iop_xor() { return "xor" }
+  if op == iop_not() { return "not" }
+  if op == iop_shl() { return "shl" }
+  if op == iop_lshr() { return "lshr" }
+  if op == iop_ashr() { return "ashr" }
+  if op == iop_fadd() { return "fadd" }
+  if op == iop_fsub() { return "fsub" }
+  if op == iop_fmul() { return "fmul" }
+  if op == iop_fdiv() { return "fdiv" }
+  if op == iop_fneg() { return "fneg" }
+  if op == iop_fsqrt() { return "fsqrt" }
+  if op == iop_fma() { return "fma" }
+  if op == iop_sext() { return "sext" }
+  if op == iop_zext() { return "zext" }
+  if op == iop_trunc() { return "trunc" }
+  if op == iop_sitofp() { return "sitofp" }
+  if op == iop_uitofp() { return "uitofp" }
+  if op == iop_fptosi() { return "fptosi" }
+  if op == iop_fptoui() { return "fptoui" }
+  if op == iop_bitcast() { return "bitcast" }
+  if op == iop_icmp() { return "icmp" }
+  if op == iop_fcmp() { return "fcmp" }
+  if op == iop_alloca() { return "alloca" }
+  if op == iop_load() { return "load" }
+  if op == iop_store() { return "store" }
+  if op == iop_gep() { return "gep" }
+  if op == iop_phi() { return "phi" }
+  if op == iop_br() { return "br" }
+  if op == iop_cond_br() { return "cond_br" }
+  if op == iop_switch() { return "switch" }
+  if op == iop_call() { return "call" }
+  if op == iop_tail_call() { return "tail_call" }
+  if op == iop_ret() { return "ret" }
+  if op == iop_trap() { return "trap" }
+  if op == iop_syscall() { return "syscall" }
+  if op == iop_memzero_secure() { return "memzero_secure" }
+  if op == iop_simd_memchr() { return "simd_memchr" }
+  if op == iop_simd_rmemchr() { return "simd_rmemchr" }
+  if op == iop_simd_memcmp() { return "simd_memcmp" }
+  if op == iop_simd_memmem() { return "simd_memmem" }
+  if op == iop_rt_print_cstr() { return "rt_print_cstr" }
+  if op == iop_rt_print_i64() { return "rt_print_i64" }
+  if op == iop_rt_print_byte() { return "rt_print_byte" }
+  if op == iop_rt_print_slice() { return "rt_print_slice" }
+  if op == iop_rt_print_bool() { return "rt_print_bool" }
+  if op == iop_rt_print_f64() { return "rt_print_f64" }
+  if op == iop_rt_print_raw_len() { return "rt_print_raw_len" }
+  if op == iop_rt_eprint_cstr() { return "rt_eprint_cstr" }
+  if op == iop_rt_flush() { return "rt_flush" }
+  if op == iop_rt_alloc() { return "rt_alloc" }
+  if op == iop_rt_free() { return "rt_free" }
+  if op == iop_rt_strlen() { return "rt_strlen" }
+  if op == iop_rt_streq() { return "rt_streq" }
+  if op == iop_rt_argc() { return "rt_argc" }
+  if op == iop_rt_argv() { return "rt_argv" }
+  if op == iop_rt_mmap_read() { return "rt_mmap_read" }
+  if op == iop_rt_mmap_close() { return "rt_mmap_close" }
+  if op == iop_rt_fs_exists() { return "rt_fs_exists" }
+  if op == iop_rt_ct_eq() { return "rt_ct_eq" }
+  if op == iop_slice_make() { return "slice_make" }
+  if op == iop_slice_ptr() { return "slice_ptr" }
+  if op == iop_slice_len() { return "slice_len" }
+  if op == iop_vec_new() { return "vec_new" }
+  if op == iop_vec_push() { return "vec_push" }
+  if op == iop_vec_get() { return "vec_get" }
+  if op == iop_vec_set() { return "vec_set" }
+  if op == iop_vec_len() { return "vec_len" }
+  if op == iop_vec_free() { return "vec_free" }
+  if op == iop_vec_data_ptr() { return "vec_data_ptr" }
+  if op == iop_raw_load_i64() { return "raw_load_i64" }
+  if op == iop_raw_store_i64() { return "raw_store_i64" }
+  if op == iop_vec_u8_new() { return "vec_u8_new" }
+  if op == iop_vec_u8_push() { return "vec_u8_push" }
+  if op == iop_vec_u8_get() { return "vec_u8_get" }
+  if op == iop_vec_u8_set() { return "vec_u8_set" }
+  if op == iop_vec_u8_len() { return "vec_u8_len" }
+  if op == iop_vec_u8_free() { return "vec_u8_free" }
+  if op == iop_raw_load_u8() { return "raw_load_u8" }
+  if op == iop_raw_store_u8() { return "raw_store_u8" }
+  if op == iop_vload() { return "vload" }
+  if op == iop_vstore() { return "vstore" }
+  if op == iop_vadd() { return "vadd" }
+  if op == iop_vsub() { return "vsub" }
+  if op == iop_vmul() { return "vmul" }
+  if op == iop_vfma() { return "vfma" }
+  if op == iop_vreduce_add() { return "vreduce_add" }
+  if op == iop_gpu_global_id() { return "gpu_global_id" }
+  if op == iop_gpu_local_id() { return "gpu_local_id" }
+  if op == iop_gpu_group_id() { return "gpu_group_id" }
+  if op == iop_gpu_barrier() { return "gpu_barrier" }
+  if op == iop_gpu_dispatch() { return "gpu_dispatch" }
+  if op == iop_gpu_backend_name() { return "gpu_backend_name" }
+  if op == iop_par_exec() { return "par_exec" }
+  if op == iop_rt_cpu_caps() { return "cpu_caps" }
+  if op == iop_rt_num_threads() { return "num_threads" }
+  if op == iop_par_dot_f64() { return "par_dot_f64" }
+  if op == iop_par_saxpy_f64() { return "par_saxpy_f64" }
+  if op == iop_par_dgemm_f64() { return "par_dgemm_f64" }
+  if op == iop_f64_to_bits() { return "f64_to_bits" }
+  if op == iop_bits_to_f64() { return "bits_to_f64" }
+  return "op?"
+}
+
+# =============================================================================
+# Flat Arena-Allocated IR Module
+# =============================================================================
+# Flags on instructions:
+pub fn ifl_volatile() -> i64 { return 1 }
+pub fn ifl_dead() -> i64 { return 2 }
+pub fn ifl_fused_cmp() -> i64 { return 4 }
+pub fn ifl_nonneg() -> i64 { return 8 }
+pub fn ifl_inbounds() -> i64 { return 16 }
+
+struct IrModule {
+  # Functions
+  fn_name: VecStr,
+  fn_ret_ty: VecI64,
+  fn_param_start: VecI64,
+  fn_param_cnt: VecI64,
+  fn_entry_blk: VecI64,
+  fn_blk_start: VecI64,
+  fn_blk_cnt: VecI64,
+  fn_is_pub: VecI64,
+  fn_is_kernel: VecI64,
+  fn_workgroup: VecI64,
+  fn_param_ty: VecI64,
+  fn_param_name: VecStr,
+  fn_param_sec: VecI64,
+  fn_idx_map: HashMapStrI64,
+
+  # Basic blocks (flat across all functions; fn_blks holds ordered blk ids)
+  fn_blks: VecI64,
+  b_fn: VecI64,
+  b_pred_start: VecI64,
+  b_pred_cnt: VecI64,
+  b_succ_start: VecI64,
+  b_succ_cnt: VecI64,
+  b_inst_start: VecI64,
+  b_inst_cnt: VecI64,
+  b_term: VecI64,
+  b_idom: VecI64,
+  b_loop_depth: VecI64,
+  b_dead: VecI64,
+
+  # Adjacency & block instruction lists (mutable rebuildable pools)
+  pred_pool: VecI64,
+  succ_pool: VecI64,
+  b_insts: VecI64,
+
+  # Instructions
+  i_op: VecI64,
+  i_ty: VecI64,
+  i_a: VecI64,
+  i_b: VecI64,
+  i_c: VecI64,
+  i_d: VecI64,
+  i_secret: VecI64,
+  i_flags: VecI64,
+  i_def: VecI64,
+  i_blk: VecI64,
+  i_s1: VecStr,
+
+  # Call arg pools & phi incoming pools
+  arg_pool: VecI64,
+  phi_val_pool: VecI64,
+  phi_blk_pool: VecI64,
+
+  # Virtual values
+  v_ty: VecI64,
+  v_def_inst: VecI64,
+  v_secret: VecI64,
+
+  # Rodata string pool (deduplicated)
+  rodata: VecStr,
+  rodata_map: HashMapStrI64,
+
+  # Counts preserved for verifier
+  orig_memzero_cnt: VecI64,
+  orig_syscall_cnt: VecI64,
+}
+
+pub fn ir_sign_bit() -> i64 {
+  let mut b: i64 = 1073741824
+  b = b *% b
+  b = b *% 4
+  return (0 -% b) -% b
+}
+
+pub fn ir_module_new() -> IrModule {
+  let mz: VecI64 = vec_i64_new()
+  vec_i64_push(mz, 0)
+  let sc: VecI64 = vec_i64_new()
+  vec_i64_push(sc, 0)
+  let mod_out: IrModule = IrModule {
+    fn_name: vec_str_with_capacity(64),
+    fn_ret_ty: vec_i64_with_capacity(64),
+    fn_param_start: vec_i64_with_capacity(64),
+    fn_param_cnt: vec_i64_with_capacity(64),
+    fn_entry_blk: vec_i64_with_capacity(64),
+    fn_blk_start: vec_i64_with_capacity(64),
+    fn_blk_cnt: vec_i64_with_capacity(64),
+    fn_is_pub: vec_i64_with_capacity(64),
+    fn_is_kernel: vec_i64_with_capacity(64),
+    fn_workgroup: vec_i64_with_capacity(64),
+    fn_param_ty: vec_i64_with_capacity(128),
+    fn_param_name: vec_str_with_capacity(128),
+    fn_param_sec: vec_i64_with_capacity(128),
+    fn_idx_map: map_str_i64_new(),
+
+    fn_blks: vec_i64_with_capacity(512),
+    b_fn: vec_i64_with_capacity(512),
+    b_pred_start: vec_i64_with_capacity(512),
+    b_pred_cnt: vec_i64_with_capacity(512),
+    b_succ_start: vec_i64_with_capacity(512),
+    b_succ_cnt: vec_i64_with_capacity(512),
+    b_inst_start: vec_i64_with_capacity(512),
+    b_inst_cnt: vec_i64_with_capacity(512),
+    b_term: vec_i64_with_capacity(512),
+    b_idom: vec_i64_with_capacity(512),
+    b_loop_depth: vec_i64_with_capacity(512),
+    b_dead: vec_i64_with_capacity(512),
+
+    pred_pool: vec_i64_with_capacity(1024),
+    succ_pool: vec_i64_with_capacity(1024),
+    b_insts: vec_i64_with_capacity(4096),
+
+    i_op: vec_i64_with_capacity(4096),
+    i_ty: vec_i64_with_capacity(4096),
+    i_a: vec_i64_with_capacity(4096),
+    i_b: vec_i64_with_capacity(4096),
+    i_c: vec_i64_with_capacity(4096),
+    i_d: vec_i64_with_capacity(4096),
+    i_secret: vec_i64_with_capacity(4096),
+    i_flags: vec_i64_with_capacity(4096),
+    i_def: vec_i64_with_capacity(4096),
+    i_blk: vec_i64_with_capacity(4096),
+    i_s1: vec_str_with_capacity(4096),
+
+    arg_pool: vec_i64_with_capacity(2048),
+    phi_val_pool: vec_i64_with_capacity(1024),
+    phi_blk_pool: vec_i64_with_capacity(1024),
+
+    v_ty: vec_i64_with_capacity(4096),
+    v_def_inst: vec_i64_with_capacity(4096),
+    v_secret: vec_i64_with_capacity(4096),
+
+    rodata: vec_str_with_capacity(256),
+    rodata_map: map_str_i64_new(),
+
+    orig_memzero_cnt: mz,
+    orig_syscall_cnt: sc
+  }
+  return mod_out
+}
+
+pub fn ir_intern_rodata(m: IrModule, s: str) -> i64 {
+  if map_str_i64_has(m.rodata_map, s) {
+    return map_str_i64_get(m.rodata_map, s)
+  }
+  let id: i64 = vec_str_len(m.rodata)
+  vec_str_push(m.rodata, s)
+  map_str_i64_set(m.rodata_map, s, id)
+  return id
+}
+
+pub fn ir_new_val(m: IrModule, ty: i64, secret: i64) -> i64 {
+  let id: i64 = vec_i64_len(m.v_ty)
+  vec_i64_push(m.v_ty, ty)
+  vec_i64_push(m.v_def_inst, -1)
+  vec_i64_push(m.v_secret, secret)
+  return id
+}
+
+pub fn ir_new_block(m: IrModule, fi: i64) -> i64 {
+  let bid: i64 = vec_i64_len(m.b_fn)
+  vec_i64_push(m.b_fn, fi)
+  vec_i64_push(m.b_pred_start, 0)
+  vec_i64_push(m.b_pred_cnt, 0)
+  vec_i64_push(m.b_succ_start, 0)
+  vec_i64_push(m.b_succ_cnt, 0)
+  vec_i64_push(m.b_inst_start, 0)
+  vec_i64_push(m.b_inst_cnt, 0)
+  vec_i64_push(m.b_term, -1)
+  vec_i64_push(m.b_idom, -1)
+  vec_i64_push(m.b_loop_depth, 0)
+  vec_i64_push(m.b_dead, 0)
+  return bid
+}
+
+pub fn ir_val_secret(m: IrModule, vid: i64) -> i64 {
+  if vid < 0 || vid >= vec_i64_len(m.v_secret) { return 0 }
+  return vec_i64_get(m.v_secret, vid)
+}
+
+pub fn ir_emit(
+  m: IrModule, bid: i64, op: i64, ty: i64, a: i64, b: i64, c: i64, d: i64,
+  secret: i64, flags: i64, s1: str, out_vec: VecI64
+) -> i64 {
+  let iid: i64 = vec_i64_len(m.i_op)
+  let mut vid: i64 = -1
+  if iop_has_result(op) {
+    vid = ir_new_val(m, ty, secret)
+    vec_i64_set(m.v_def_inst, vid, iid)
+  }
+  vec_i64_push(m.i_op, op)
+  vec_i64_push(m.i_ty, ty)
+  vec_i64_push(m.i_a, a)
+  vec_i64_push(m.i_b, b)
+  vec_i64_push(m.i_c, c)
+  vec_i64_push(m.i_d, d)
+  vec_i64_push(m.i_secret, secret)
+  vec_i64_push(m.i_flags, flags)
+  vec_i64_push(m.i_def, vid)
+  vec_i64_push(m.i_blk, bid)
+  vec_str_push(m.i_s1, s1)
+  if op == iop_memzero_secure() {
+    vec_i64_set(m.orig_memzero_cnt, 0, vec_i64_get(m.orig_memzero_cnt, 0) + 1)
+  }
+  if op == iop_syscall() {
+    vec_i64_set(m.orig_syscall_cnt, 0, vec_i64_get(m.orig_syscall_cnt, 0) + 1)
+  }
+  vec_i64_push(out_vec, iid)
+  if iop_is_terminator(op) {
+    vec_i64_set(m.b_term, bid, iid)
+  }
+  return vid
+}
+
+# Rebuilds b_insts, b_inst_start/cnt from per-block flat lists stored in tmp
+pub fn ir_commit_fn_blocks(m: IrModule, fi: i64, blk_ids: VecI64) -> void {
+  let bs: i64 = vec_i64_len(m.fn_blks)
+  let bc: i64 = vec_i64_len(blk_ids)
+  for i in 0..bc {
+    vec_i64_push(m.fn_blks, vec_i64_get(blk_ids, i))
+  }
+  vec_i64_set(m.fn_blk_start, fi, bs)
+  vec_i64_set(m.fn_blk_cnt, fi, bc)
+}
+
+pub fn ir_rebuild_cfg(m: IrModule) -> void {
+  let nb: i64 = vec_i64_len(m.b_fn)
+  let new_pred: VecI64 = vec_i64_with_capacity(nb * 2)
+  let new_succ: VecI64 = vec_i64_with_capacity(nb * 2)
+  for bi in 0..nb {
+    vec_i64_set(m.b_pred_cnt, bi, 0)
+    vec_i64_set(m.b_succ_cnt, bi, 0)
+  }
+  # First pass: collect succs from terminators
+  let pc_tmp: VecI64 = vec_i64_new()
+  let sc_tmp: VecI64 = vec_i64_new()
+  for bi in 0..nb {
+    vec_i64_push(pc_tmp, 0)
+    vec_i64_push(sc_tmp, 0)
+  }
+  # Use simple edge list
+  let e_from: VecI64 = vec_i64_new()
+  let e_to: VecI64 = vec_i64_new()
+  for bi in 0..nb {
+    if vec_i64_get(m.b_dead, bi) != 0 { continue }
+    let tid: i64 = vec_i64_get(m.b_term, bi)
+    if tid < 0 { continue }
+    let op: i64 = vec_i64_get(m.i_op, tid)
+    if op == iop_br() {
+      let t: i64 = vec_i64_get(m.i_a, tid)
+      if t >= 0 {
+        vec_i64_push(e_from, bi)
+        vec_i64_push(e_to, t)
+        vec_i64_set(sc_tmp, bi, vec_i64_get(sc_tmp, bi) + 1)
+        vec_i64_set(pc_tmp, t, vec_i64_get(pc_tmp, t) + 1)
+      }
+    } else if op == iop_cond_br() {
+      let t1: i64 = vec_i64_get(m.i_b, tid)
+      let t2: i64 = vec_i64_get(m.i_c, tid)
+      if t1 >= 0 {
+        vec_i64_push(e_from, bi)
+        vec_i64_push(e_to, t1)
+        vec_i64_set(sc_tmp, bi, vec_i64_get(sc_tmp, bi) + 1)
+        vec_i64_set(pc_tmp, t1, vec_i64_get(pc_tmp, t1) + 1)
+      }
+      if t2 >= 0 {
+        vec_i64_push(e_from, bi)
+        vec_i64_push(e_to, t2)
+        vec_i64_set(sc_tmp, bi, vec_i64_get(sc_tmp, bi) + 1)
+        vec_i64_set(pc_tmp, t2, vec_i64_get(pc_tmp, t2) + 1)
+      }
+    }
+  }
+  let mut ps: i64 = 0
+  let mut ss: i64 = 0
+  for bi in 0..nb {
+    vec_i64_set(m.b_pred_start, bi, ps)
+    vec_i64_set(m.b_pred_cnt, bi, 0)
+    ps = ps + vec_i64_get(pc_tmp, bi)
+    vec_i64_set(m.b_succ_start, bi, ss)
+    vec_i64_set(m.b_succ_cnt, bi, 0)
+    ss = ss + vec_i64_get(sc_tmp, bi)
+  }
+  for i in 0..ps { vec_i64_push(new_pred, -1) }
+  for i in 0..ss { vec_i64_push(new_succ, -1) }
+  let ne: i64 = vec_i64_len(e_from)
+  for ei in 0..ne {
+    let u: i64 = vec_i64_get(e_from, ei)
+    let v: i64 = vec_i64_get(e_to, ei)
+    let sc: i64 = vec_i64_get(m.b_succ_cnt, u)
+    vec_i64_set(new_succ, vec_i64_get(m.b_succ_start, u) + sc, v)
+    vec_i64_set(m.b_succ_cnt, u, sc + 1)
+    let pc: i64 = vec_i64_get(m.b_pred_cnt, v)
+    vec_i64_set(new_pred, vec_i64_get(m.b_pred_start, v) + pc, u)
+    vec_i64_set(m.b_pred_cnt, v, pc + 1)
+  }
+  # Replace pools in place
+  while vec_i64_len(m.pred_pool) > 0 { vec_i64_pop(m.pred_pool) }
+  for i in 0..ps { vec_i64_push(m.pred_pool, vec_i64_get(new_pred, i)) }
+  while vec_i64_len(m.succ_pool) > 0 { vec_i64_pop(m.succ_pool) }
+  for i in 0..ss { vec_i64_push(m.succ_pool, vec_i64_get(new_succ, i)) }
+  vec_i64_free(new_pred)
+  vec_i64_free(new_succ)
+  vec_i64_free(pc_tmp)
+  vec_i64_free(sc_tmp)
+  vec_i64_free(e_from)
+  vec_i64_free(e_to)
+}
+
+# Cooper-Harvey-Kennedy dominator tree computation for a single function
+pub fn ir_compute_doms(m: IrModule, fi: i64) -> void {
+  let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  if bc <= 0 { return }
+  let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
+  let nb: i64 = vec_i64_len(m.b_fn)
+  let visited: VecI64 = vec_i64_new()
+  let rpo_idx: VecI64 = vec_i64_new()
+  for i in 0..nb {
+    vec_i64_push(visited, 0)
+    vec_i64_push(rpo_idx, -1)
+    if vec_i64_get(m.b_fn, i) == fi {
+      vec_i64_set(m.b_idom, i, -1)
+    }
+  }
+  # Iterative DFS postorder
+  let stk_b: VecI64 = vec_i64_new()
+  let stk_i: VecI64 = vec_i64_new()
+  let post: VecI64 = vec_i64_new()
+  vec_i64_push(stk_b, entry)
+  vec_i64_push(stk_i, 0)
+  vec_i64_set(visited, entry, 1)
+  while vec_i64_len(stk_b) > 0 {
+    let top: i64 = vec_i64_len(stk_b) - 1
+    let u: i64 = vec_i64_get(stk_b, top)
+    let idx: i64 = vec_i64_get(stk_i, top)
+    let sc: i64 = vec_i64_get(m.b_succ_cnt, u)
+    if idx < sc {
+      vec_i64_set(stk_i, top, idx + 1)
+      let v: i64 = vec_i64_get(m.succ_pool, vec_i64_get(m.b_succ_start, u) + idx)
+      if v >= 0 && vec_i64_get(visited, v) == 0 && vec_i64_get(m.b_dead, v) == 0 {
+        vec_i64_set(visited, v, 1)
+        vec_i64_push(stk_b, v)
+        vec_i64_push(stk_i, 0)
+      }
+    } else {
+      vec_i64_pop(stk_b)
+      vec_i64_pop(stk_i)
+      vec_i64_push(post, u)
+    }
+  }
+  let np: i64 = vec_i64_len(post)
+  let rpo: VecI64 = vec_i64_new()
+  for i in 0..np {
+    let b: i64 = vec_i64_get(post, (np - 1) - i)
+    vec_i64_push(rpo, b)
+    vec_i64_set(rpo_idx, b, i)
+  }
+  vec_i64_set(m.b_idom, entry, entry)
+  let mut changed: bool = true
+  let mut iters: i64 = 0
+  while changed && iters < 64 {
+    changed = false
+    iters = iters + 1
+    for ri in 1..np {
+      let b: i64 = vec_i64_get(rpo, ri)
+      let ps: i64 = vec_i64_get(m.b_pred_start, b)
+      let pc: i64 = vec_i64_get(m.b_pred_cnt, b)
+      let mut new_idom: i64 = -1
+      for pi in 0..pc {
+        let p: i64 = vec_i64_get(m.pred_pool, ps + pi)
+        if vec_i64_get(m.b_idom, p) >= 0 {
+          if new_idom < 0 {
+            new_idom = p
+          } else {
+            let mut f1: i64 = p
+            let mut f2: i64 = new_idom
+            while f1 != f2 {
+              while vec_i64_get(rpo_idx, f1) > vec_i64_get(rpo_idx, f2) {
+                f1 = vec_i64_get(m.b_idom, f1)
+              }
+              while vec_i64_get(rpo_idx, f2) > vec_i64_get(rpo_idx, f1) {
+                f2 = vec_i64_get(m.b_idom, f2)
+              }
+            }
+            new_idom = f1
+          }
+        }
+      }
+      if new_idom >= 0 && vec_i64_get(m.b_idom, b) != new_idom {
+        vec_i64_set(m.b_idom, b, new_idom)
+        changed = true
+      }
+    }
+  }
+  # Mark unreachable blocks dead (only inside this fn)
+  for i in 0..bc {
+    let b: i64 = vec_i64_get(m.fn_blks, bs + i)
+    if vec_i64_get(rpo_idx, b) < 0 {
+      vec_i64_set(m.b_dead, b, 1)
+    }
+  }
+  vec_i64_free(visited)
+  vec_i64_free(rpo_idx)
+  vec_i64_free(stk_b)
+  vec_i64_free(stk_i)
+  vec_i64_free(post)
+  vec_i64_free(rpo)
+}
+
+pub fn ir_dominates(m: IrModule, a: i64, b: i64) -> bool {
+  if a == b { return true }
+  if a < 0 || b < 0 { return false }
+  let mut cur: i64 = b
+  let mut steps: i64 = 0
+  while steps < 1024 {
+    let id: i64 = vec_i64_get(m.b_idom, cur)
+    if id == a { return true }
+    if id < 0 || id == cur { return false }
+    cur = id
+    steps = steps + 1
+  }
+  return false
+}
+
+# Critical-edge splitting before phi lowering
+pub fn ir_split_critical_edges(m: IrModule) -> i64 {
+  ir_rebuild_cfg(m)
+  let mut split_cnt: i64 = 0
+  let nf: i64 = vec_str_len(m.fn_name)
+  for fi in 0..nf {
+    let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+    let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+    let added: VecI64 = vec_i64_new()
+    for i in 0..bc {
+      let u: i64 = vec_i64_get(m.fn_blks, bs + i)
+      if vec_i64_get(m.b_dead, u) != 0 { continue }
+      let sc: i64 = vec_i64_get(m.b_succ_cnt, u)
+      if sc <= 1 { continue }
+      let tid: i64 = vec_i64_get(m.b_term, u)
+      if tid < 0 || vec_i64_get(m.i_op, tid) != iop_cond_br() { continue }
+      # Check both true and false targets
+      for side in 0..2 {
+        let mut tgt: i64 = vec_i64_get(m.i_b, tid)
+        if side == 1 { tgt = vec_i64_get(m.i_c, tid) }
+        if tgt >= 0 && vec_i64_get(m.b_pred_cnt, tgt) > 1 {
+          # Create trampoline block mid: br tgt
+          let mid: i64 = ir_new_block(m, fi)
+          let mid_insts: VecI64 = vec_i64_new()
+          ir_emit(m, mid, iop_br(), irt_void(), tgt, -1, -1, -1, 0, 0, "", mid_insts)
+          let ms: i64 = vec_i64_len(m.b_insts)
+          vec_i64_push(m.b_insts, vec_i64_get(mid_insts, 0))
+          vec_i64_set(m.b_inst_start, mid, ms)
+          vec_i64_set(m.b_inst_cnt, mid, 1)
+          vec_i64_free(mid_insts)
+          if side == 0 {
+            vec_i64_set(m.i_b, tid, mid)
+          } else {
+            vec_i64_set(m.i_c, tid, mid)
+          }
+          # Rewrite phi incoming block references in tgt: u -> mid
+          let tis: i64 = vec_i64_get(m.b_inst_start, tgt)
+          let tic: i64 = vec_i64_get(m.b_inst_cnt, tgt)
+          for k in 0..tic {
+            let iid: i64 = vec_i64_get(m.b_insts, tis + k)
+            if vec_i64_get(m.i_op, iid) == iop_phi() {
+              let ps: i64 = vec_i64_get(m.i_a, iid)
+              let pc: i64 = vec_i64_get(m.i_b, iid)
+              for pi in 0..pc {
+                if vec_i64_get(m.phi_blk_pool, ps + pi) == u {
+                  vec_i64_set(m.phi_blk_pool, ps + pi, mid)
+                  break
+                }
+              }
+            }
+          }
+          vec_i64_push(added, mid)
+          split_cnt = split_cnt + 1
+        }
+      }
+    }
+    if vec_i64_len(added) > 0 {
+      let all_b: VecI64 = vec_i64_new()
+      for i in 0..bc { vec_i64_push(all_b, vec_i64_get(m.fn_blks, bs + i)) }
+      for i in 0..vec_i64_len(added) { vec_i64_push(all_b, vec_i64_get(added, i)) }
+      ir_commit_fn_blocks(m, fi, all_b)
+      vec_i64_free(all_b)
+    }
+    vec_i64_free(added)
+  }
+  if split_cnt > 0 {
+    ir_rebuild_cfg(m)
+  }
+  return split_cnt
+}
+
+# =============================================================================
+# Hard IR Verifier (must pass before and after EVERY optimization pass)
+# =============================================================================
+pub fn ir_verify(m: IrModule) -> bool {
+  ir_rebuild_cfg(m)
+  let nf: i64 = vec_str_len(m.fn_name)
+  let mut live_memzero: i64 = 0
+  let mut live_syscall: i64 = 0
+  let nv: i64 = vec_i64_len(m.v_ty)
+
+  for fi in 0..nf {
+    ir_compute_doms(m, fi)
+    let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+    let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+    for i in 0..bc {
+      let bid: i64 = vec_i64_get(m.fn_blks, bs + i)
+      if vec_i64_get(m.b_dead, bid) != 0 { continue }
+      let tid: i64 = vec_i64_get(m.b_term, bid)
+      if tid < 0 || !iop_is_terminator(vec_i64_get(m.i_op, tid)) {
+        sys_eprintln(str_concat("IR VERIFY FAIL: block missing terminator in fn ", vec_str_get(m.fn_name, fi)))
+        return false
+      }
+      let is: i64 = vec_i64_get(m.b_inst_start, bid)
+      let ic: i64 = vec_i64_get(m.b_inst_cnt, bid)
+      for k in 0..ic {
+        let iid: i64 = vec_i64_get(m.b_insts, is + k)
+        let op: i64 = vec_i64_get(m.i_op, iid)
+        if op == iop_noop() || (vec_i64_get(m.i_flags, iid) & ifl_dead()) != 0 { continue }
+        if op == iop_memzero_secure() { live_memzero = live_memzero + 1 }
+        if op == iop_syscall() { live_syscall = live_syscall + 1 }
+
+        if op == iop_phi() {
+          let ps: i64 = vec_i64_get(m.i_a, iid)
+          let pc: i64 = vec_i64_get(m.i_b, iid)
+          let bpc: i64 = vec_i64_get(m.b_pred_cnt, bid)
+          if pc != bpc {
+            sys_eprintln(str_concat("IR VERIFY FAIL: phi pred mismatch in fn ", vec_str_get(m.fn_name, fi)))
+            return false
+          }
+          for pi in 0..pc {
+            let pv: i64 = vec_i64_get(m.phi_val_pool, ps + pi)
+            if pv < 0 || pv >= nv {
+              sys_eprintln("IR VERIFY FAIL: phi value out of range")
+              return false
+            }
+          }
+          continue
+        }
+
+        # Check operand dominance for binary/unary value-taking ops
+        let a: i64 = vec_i64_get(m.i_a, iid)
+        let b: i64 = vec_i64_get(m.i_b, iid)
+        let chk_a: bool = (op >= iop_add() && op <= iop_bitcast()) || op == iop_icmp() || op == iop_fcmp() || op == iop_copy() || op == iop_load() || op == iop_store() || op == iop_gep() || op == iop_cond_br() || (op == iop_ret() && a >= 0)
+        if chk_a && a >= 0 && a < nv {
+          let def_i: i64 = vec_i64_get(m.v_def_inst, a)
+          if def_i >= 0 {
+            let db: i64 = vec_i64_get(m.i_blk, def_i)
+            if !ir_dominates(m, db, bid) {
+              sys_eprintln(str_concat("IR VERIFY FAIL: non-dominating op A in fn ", vec_str_get(m.fn_name, fi)))
+              return false
+            }
+          }
+        }
+        let chk_b: bool = (op >= iop_add() && op <= iop_ashr() && op != iop_neg() && op != iop_not()) || (op >= iop_fadd() && op <= iop_fdiv()) || op == iop_icmp() || op == iop_fcmp() || op == iop_store() || op == iop_gep()
+        if chk_b && b >= 0 && b < nv {
+          let def_i: i64 = vec_i64_get(m.v_def_inst, b)
+          if def_i >= 0 {
+            let db: i64 = vec_i64_get(m.i_blk, def_i)
+            if !ir_dominates(m, db, bid) {
+              sys_eprintln(str_concat("IR VERIFY FAIL: non-dominating op B in fn ", vec_str_get(m.fn_name, fi)))
+              return false
+            }
+          }
+        }
+      }
+    }
+  }
+  if live_memzero < vec_i64_get(m.orig_memzero_cnt, 0) {
+    sys_eprintln("IR VERIFY FAIL: pinned memzero_secure deleted!")
+    return false
+  }
+  if live_syscall < vec_i64_get(m.orig_syscall_cnt, 0) {
+    sys_eprintln("IR VERIFY FAIL: pinned syscall deleted!")
+    return false
+  }
+  return true
+}
+
+# =============================================================================
+# AST -> SSA IR Lowering (uses alloca slots promoted by Mem2Reg in opt_ir.axm)
+# =============================================================================
+# Re-usable clean boxed builder
+struct IrBuilder {
+  p: AstPool,
+  m: IrModule,
+  fi: i64,
+  state: VecI64,      # [0]=cur_blk, [1]=terminated, [2]=has_ret
+  cur_insts: VecI64,
+  # All blocks created for this fn with their staged inst ranges
+  f_blks: VecI64,
+  f_starts: VecI64,
+  f_cnts: VecI64,
+  stage: VecI64,
+  entry_insts: VecI64, # allocas/params inserted at entry start
+  entry_blk: i64,
+  var_slot: HashMapStrI64,
+  var_ty: HashMapStrI64,
+  var_elem_ty: HashMapStrI64,
+  var_sec: HashMapStrI64,
+  secret_slots: VecI64,
+  brk_stk: VecI64,
+  cont_stk: VecI64,
+  fn_ret_ty: i64,
+}
+
+fn ib_cur(ib: IrBuilder) -> i64 { return vec_i64_get(ib.state, 0) }
+fn ib_term(ib: IrBuilder) -> i64 { return vec_i64_get(ib.state, 1) }
+fn ib_set_term(ib: IrBuilder, v: i64) -> void { vec_i64_set(ib.state, 1, v) }
+
+fn ib_emit(ib: IrBuilder, op: i64, ty: i64, a: i64, b: i64, c: i64, d: i64, sec: i64, flags: i64, s1: str) -> i64 {
+  let vid: i64 = ir_emit(ib.m, ib_cur(ib), op, ty, a, b, c, d, sec, flags, s1, ib.cur_insts)
+  if iop_is_terminator(op) { ib_set_term(ib, 1) }
+  return vid
+}
+
+fn ib_flush(ib: IrBuilder) -> void {
+  let b: i64 = ib_cur(ib)
+  if b < 0 { return }
+  let ns: i64 = vec_i64_len(ib.stage)
+  let nc: i64 = vec_i64_len(ib.cur_insts)
+  for i in 0..nc {
+    vec_i64_push(ib.stage, vec_i64_get(ib.cur_insts, i))
+  }
+  vec_i64_push(ib.f_blks, b)
+  vec_i64_push(ib.f_starts, ns)
+  vec_i64_push(ib.f_cnts, nc)
+  while vec_i64_len(ib.cur_insts) > 0 { vec_i64_pop(ib.cur_insts) }
+}
+
+fn ib_new_blk(ib: IrBuilder) -> i64 {
+  return ir_new_block(ib.m, ib.fi)
+}
+
+fn ib_set_blk(ib: IrBuilder, bid: i64) -> void {
+  if ib_cur(ib) >= 0 { ib_flush(ib) }
+  vec_i64_set(ib.state, 0, bid)
+  ib_set_term(ib, 0)
+}
+
+fn ib_commit(ib: IrBuilder) -> void {
+  if ib_cur(ib) >= 0 { ib_flush(ib) }
+  let m: IrModule = ib.m
+  let nfb: i64 = vec_i64_len(ib.f_blks)
+  let ord_blks: VecI64 = vec_i64_new()
+  # Merge repeated flushes for same block (rare) and prepend entry_insts to entry_blk
+  let seen: HashMapI64 = map_i64_new()
+  for i in 0..nfb {
+    let bid: i64 = vec_i64_get(ib.f_blks, i)
+    if !map_i64_has(seen, bid) {
+      map_i64_set(seen, bid, 1)
+      vec_i64_push(ord_blks, bid)
+      let st_i: i64 = vec_i64_len(m.b_insts)
+      let mut cnt_i: i64 = 0
+      if bid == ib.entry_blk {
+        let ne: i64 = vec_i64_len(ib.entry_insts)
+        for ei in 0..ne {
+          vec_i64_push(m.b_insts, vec_i64_get(ib.entry_insts, ei))
+          cnt_i = cnt_i + 1
+        }
+      }
+      for j in 0..nfb {
+        if vec_i64_get(ib.f_blks, j) == bid {
+          let s: i64 = vec_i64_get(ib.f_starts, j)
+          let c: i64 = vec_i64_get(ib.f_cnts, j)
+          for k in 0..c {
+            vec_i64_push(m.b_insts, vec_i64_get(ib.stage, s + k))
+            cnt_i = cnt_i + 1
+          }
+        }
+      }
+      vec_i64_set(m.b_inst_start, bid, st_i)
+      vec_i64_set(m.b_inst_cnt, bid, cnt_i)
+    }
+  }
+  ir_commit_fn_blocks(m, ib.fi, ord_blks)
+  vec_i64_free(ord_blks)
+  map_i64_free(seen)
+}
+
+fn ib_alloca_entry(ib: IrBuilder, ty: i64, sec: i64) -> i64 {
+  return ir_emit(ib.m, ib.entry_blk, iop_alloca(), ty, irt_byte_size(ty), 8, -1, -1, sec, 0, "", ib.entry_insts)
+}
+
+fn ib_zero_secrets(ib: IrBuilder) -> void {
+  let ns: i64 = vec_i64_len(ib.secret_slots)
+  for i in 0..ns {
+    let slot: i64 = vec_i64_get(ib.secret_slots, i)
+    let ty: i64 = vec_i64_get(ib.m.v_ty, slot)
+    let sz: i64 = ib_emit(ib, iop_iconst(), irt_i64(), irt_byte_size(ty), 0, -1, -1, 0, 0, "")
+    ib_emit(ib, iop_memzero_secure(), irt_void(), slot, sz, -1, -1, 1, ifl_volatile(), "")
+  }
+}
+
+fn ib_val_ty(ib: IrBuilder, vid: i64) -> i64 {
+  if vid < 0 || vid >= vec_i64_len(ib.m.v_ty) { return irt_i64() }
+  return vec_i64_get(ib.m.v_ty, vid)
+}
+
+fn ib_coerce(ib: IrBuilder, vid: i64, to_ty: i64) -> i64 {
+  if vid < 0 || to_ty == irt_void() { return vid }
+  let from_ty: i64 = ib_val_ty(ib, vid)
+  if from_ty == to_ty { return vid }
+  let sec: i64 = ir_val_secret(ib.m, vid)
+  if irt_is_float(from_ty) && !irt_is_float(to_ty) {
+    return ib_emit(ib, iop_fptosi(), to_ty, vid, -1, -1, -1, sec, 0, "")
+  }
+  if !irt_is_float(from_ty) && irt_is_float(to_ty) {
+    return ib_emit(ib, iop_sitofp(), to_ty, vid, -1, -1, -1, sec, 0, "")
+  }
+  if irt_is_float(from_ty) && irt_is_float(to_ty) {
+    return ib_emit(ib, iop_bitcast(), to_ty, vid, -1, -1, -1, sec, 0, "")
+  }
+  if from_ty == irt_i1() && to_ty != irt_i1() {
+    return ib_emit(ib, iop_zext(), to_ty, vid, -1, -1, -1, sec, 0, "")
+  }
+  if irt_byte_size(from_ty) < irt_byte_size(to_ty) {
+    if irt_is_unsigned(from_ty) {
+      return ib_emit(ib, iop_zext(), to_ty, vid, -1, -1, -1, sec, 0, "")
+    }
+    return ib_emit(ib, iop_sext(), to_ty, vid, -1, -1, -1, sec, 0, "")
+  }
+  if irt_byte_size(from_ty) > irt_byte_size(to_ty) {
+    return ib_emit(ib, iop_trunc(), to_ty, vid, -1, -1, -1, sec, 0, "")
+  }
+  return vid
+}
+
+fn ib_call_name(p: AstPool, cal: i64) -> str {
+  if cal < 0 { return "" }
+  let ck: i64 = vec_i64_get(p.e_kind, cal)
+  if ck == ek_ident() { return vec_str_get(p.e_s1, cal) }
+  if ck == ek_member() {
+    let obj: i64 = vec_i64_get(p.e_a, cal)
+    if vec_i64_get(p.e_kind, obj) == ek_ident() {
+      return str_concat(vec_str_get(p.e_s1, obj), str_concat(".", vec_str_get(p.e_s1, cal)))
+    }
+  }
+  return ""
+}
+
+fn ir_lower_print(ib: IrBuilder, arg_e: i64) -> void {
+  let p: AstPool = ib.p
+  let k: i64 = vec_i64_get(p.e_kind, arg_e)
+  if k == ek_str() {
+    let raw: str = vec_str_get(p.e_s1, arg_e)
+    let is_interp: i64 = vec_i64_get(p.e_a, arg_e)
+    let rlen: i64 = str_len(raw)
+    if is_interp == 0 {
+      let sid: i64 = ir_intern_rodata(ib.m, raw)
+      let ptr_v: i64 = ib_emit(ib, iop_const_rodata(), irt_ptr(), sid, rlen, -1, -1, 0, 0, raw)
+      ib_emit(ib, iop_rt_print_cstr(), irt_void(), ptr_v, rlen, -1, -1, 0, 0, "")
+      if rlen == 0 || str_char_at(raw, rlen - 1) != 10 {
+        let nl: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 10, 0, -1, -1, 0, 0, "")
+        ib_emit(ib, iop_rt_print_byte(), irt_void(), nl, -1, -1, -1, 0, 0, "")
+      }
+      return
+    }
+    let mut i: i64 = 0
+    let mut seg_start: i64 = 0
+    while i < rlen {
+      let ch: i64 = str_char_at(raw, i)
+      if ch == 123 {
+        let rb: i64 = str_index_of(raw, "}", i + 1)
+        if rb > i + 1 {
+          if i > seg_start {
+            let lit: str = str_substr(raw, seg_start, i)
+            let lsid: i64 = ir_intern_rodata(ib.m, lit)
+            let lptr: i64 = ib_emit(ib, iop_const_rodata(), irt_ptr(), lsid, str_len(lit), -1, -1, 0, 0, lit)
+            ib_emit(ib, iop_rt_print_cstr(), irt_void(), lptr, str_len(lit), -1, -1, 0, 0, "")
+          }
+          let vn: str = str_substr(raw, i + 1, rb)
+          if map_str_i64_has(ib.var_slot, vn) {
+            let slot: i64 = map_str_i64_get(ib.var_slot, vn)
+            let vt: i64 = map_str_i64_get(ib.var_ty, vn)
+            let vsec: i64 = map_str_i64_get(ib.var_sec, vn)
+            let val: i64 = ib_emit(ib, iop_load(), vt, slot, -1, -1, -1, vsec, 0, "")
+            if vt == irt_ptr() {
+              ib_emit(ib, iop_rt_print_cstr(), irt_void(), val, -1, -1, -1, vsec, 0, "")
+            } else if vt == irt_i1() {
+              ib_emit(ib, iop_rt_print_bool(), irt_void(), val, -1, -1, -1, vsec, 0, "")
+            } else if irt_is_float(vt) {
+              ib_emit(ib, iop_rt_print_f64(), irt_void(), val, -1, -1, -1, vsec, 0, "")
+            } else {
+              let v64: i64 = ib_coerce(ib, val, irt_i64())
+              ib_emit(ib, iop_rt_print_i64(), irt_void(), v64, -1, -1, -1, vsec, 0, "")
+            }
+          }
+          i = rb + 1
+          seg_start = i
+          continue
+        }
+      }
+      i = i + 1
+    }
+    if rlen > seg_start {
+      let tail: str = str_substr(raw, seg_start, rlen)
+      let tsid: i64 = ir_intern_rodata(ib.m, tail)
+      let tptr: i64 = ib_emit(ib, iop_const_rodata(), irt_ptr(), tsid, str_len(tail), -1, -1, 0, 0, tail)
+      ib_emit(ib, iop_rt_print_cstr(), irt_void(), tptr, str_len(tail), -1, -1, 0, 0, "")
+    }
+    if rlen == 0 || str_char_at(raw, rlen - 1) != 10 {
+      let nl: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 10, 0, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_rt_print_byte(), irt_void(), nl, -1, -1, -1, 0, 0, "")
+    }
+    return
+  }
+  let v: i64 = ir_lower_expr(ib, arg_e, irt_void())
+  let vt: i64 = ib_val_ty(ib, v)
+  let vs: i64 = ir_val_secret(ib.m, v)
+  if vt == irt_ptr() {
+    ib_emit(ib, iop_rt_print_cstr(), irt_void(), v, -1, -1, -1, vs, 0, "")
+  } else if vt == irt_i1() {
+    ib_emit(ib, iop_rt_print_bool(), irt_void(), v, -1, -1, -1, vs, 0, "")
+  } else if irt_is_float(vt) {
+    ib_emit(ib, iop_rt_print_f64(), irt_void(), v, -1, -1, -1, vs, 0, "")
+  } else {
+    let v64: i64 = ib_coerce(ib, v, irt_i64())
+    ib_emit(ib, iop_rt_print_i64(), irt_void(), v64, -1, -1, -1, vs, 0, "")
+  }
+  let nl: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 10, 0, -1, -1, 0, 0, "")
+  ib_emit(ib, iop_rt_print_byte(), irt_void(), nl, -1, -1, -1, 0, 0, "")
+}
+
+fn ir_lower_expr(ib: IrBuilder, eid: i64, hint_ty: i64) -> i64 {
+  if eid < 0 {
+    return ib_emit(ib, iop_iconst(), irt_i64(), 0, 0, -1, -1, 0, 0, "")
+  }
+  let p: AstPool = ib.p
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+
+  if k == ek_int() {
+    let iv: i64 = str_to_i64(vec_str_get(p.e_s1, eid))
+    let mut ty: i64 = irt_i64()
+    if hint_ty != irt_void() && !irt_is_float(hint_ty) && hint_ty != irt_ptr() && hint_ty != irt_slice() {
+      ty = hint_ty
+    }
+    if irt_is_float(hint_ty) {
+      let tmp_i: i64 = ib_emit(ib, iop_iconst(), irt_i64(), iv, 0, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_sitofp(), hint_ty, tmp_i, -1, -1, -1, 0, 0, "")
+    }
+    return ib_emit(ib, iop_iconst(), ty, iv, 0, -1, -1, 0, 0, "")
+  }
+
+  if k == ek_float() {
+    let bits: i64 = f64_str_to_bits(vec_str_get(p.e_s1, eid))
+    let mut fty: i64 = irt_f64()
+    if hint_ty == irt_f32() { fty = irt_f32() }
+    return ib_emit(ib, iop_fconst(), fty, bits, 0, -1, -1, 0, 0, vec_str_get(p.e_s1, eid))
+  }
+
+  if k == ek_bool() {
+    return ib_emit(ib, iop_iconst(), irt_i1(), vec_i64_get(p.e_a, eid), 0, -1, -1, 0, 0, "")
+  }
+
+  if k == ek_str() {
+    let s: str = vec_str_get(p.e_s1, eid)
+    let sid: i64 = ir_intern_rodata(ib.m, s)
+    return ib_emit(ib, iop_const_rodata(), irt_ptr(), sid, str_len(s), -1, -1, 0, 0, s)
+  }
+
+  if k == ek_ident() {
+    let nm: str = vec_str_get(p.e_s1, eid)
+    if map_str_i64_has(ib.var_slot, nm) {
+      let slot: i64 = map_str_i64_get(ib.var_slot, nm)
+      let vt: i64 = map_str_i64_get(ib.var_ty, nm)
+      let vsec: i64 = map_str_i64_get(ib.var_sec, nm)
+      return ib_emit(ib, iop_load(), vt, slot, -1, -1, -1, vsec, 0, "")
+    }
+    return ib_emit(ib, iop_iconst(), irt_i64(), 0, 0, -1, -1, 0, 0, "")
+  }
+
+  if k == ek_cast() {
+    let to_ty: i64 = axm_ty_to_ir(vec_str_get(p.e_s1, eid))
+    let inner: i64 = ir_lower_expr(ib, vec_i64_get(p.e_a, eid), irt_void())
+    return ib_coerce(ib, inner, to_ty)
+  }
+
+  if k == ek_call_arg_mut() || k == ek_call_arg_move() {
+    return ir_lower_expr(ib, vec_i64_get(p.e_a, eid), hint_ty)
+  }
+
+  if k == ek_unary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let inner: i64 = ir_lower_expr(ib, vec_i64_get(p.e_a, eid), hint_ty)
+    let vt: i64 = ib_val_ty(ib, inner)
+    let vs: i64 = ir_val_secret(ib.m, inner)
+    if str_eq(op, "!") {
+      let z: i64 = ib_emit(ib, iop_iconst(), vt, 0, 0, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_icmp(), irt_i1(), inner, z, ic_eq(), -1, vs, 0, "")
+    }
+    if str_eq(op, "-") {
+      if irt_is_float(vt) {
+        return ib_emit(ib, iop_fneg(), vt, inner, -1, -1, -1, vs, 0, "")
+      }
+      return ib_emit(ib, iop_neg(), vt, inner, -1, -1, -1, vs, 0, "")
+    }
+    if str_eq(op, "~") {
+      return ib_emit(ib, iop_not(), vt, inner, -1, -1, -1, vs, 0, "")
+    }
+    return inner
+  }
+
+  if k == ek_index() {
+    let arr_e: i64 = vec_i64_get(p.e_a, eid)
+    let idx_e: i64 = vec_i64_get(p.e_b, eid)
+    let base: i64 = ir_lower_expr(ib, arr_e, irt_ptr())
+    let idx: i64 = ib_coerce(ib, ir_lower_expr(ib, idx_e, irt_i64()), irt_i64())
+    let mut ety: i64 = irt_i64()
+    if vec_i64_get(p.e_kind, arr_e) == ek_ident() {
+      let anm: str = vec_str_get(p.e_s1, arr_e)
+      if map_str_i64_has(ib.var_elem_ty, anm) {
+        ety = map_str_i64_get(ib.var_elem_ty, anm)
+      }
+    }
+    let scale: i64 = irt_byte_size(ety)
+    let ptr: i64 = ib_emit(ib, iop_gep(), irt_ptr(), base, idx, scale, -1, ir_val_secret(ib.m, base), 0, "")
+    return ib_emit(ib, iop_load(), ety, ptr, -1, -1, -1, ir_val_secret(ib.m, base), 0, "")
+  }
+
+  if k == ek_binary() {
+    let op: str = vec_str_get(p.e_s1, eid)
+    let le: i64 = vec_i64_get(p.e_a, eid)
+    let re: i64 = vec_i64_get(p.e_b, eid)
+
+    # Short-circuit && / ||
+    if str_eq(op, "&&") {
+      let res_slot: i64 = ib_alloca_entry(ib, irt_i1(), 0)
+      let lv: i64 = ib_coerce(ib, ir_lower_expr(ib, le, irt_i1()), irt_i1())
+      let rhs_b: i64 = ib_new_blk(ib)
+      let false_b: i64 = ib_new_blk(ib)
+      let merge_b: i64 = ib_new_blk(ib)
+      ib_emit(ib, iop_cond_br(), irt_void(), lv, rhs_b, false_b, -1, 0, 0, "")
+      ib_set_blk(ib, rhs_b)
+      let rv: i64 = ib_coerce(ib, ir_lower_expr(ib, re, irt_i1()), irt_i1())
+      ib_emit(ib, iop_store(), irt_i1(), res_slot, rv, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_br(), irt_void(), merge_b, -1, -1, -1, 0, 0, "")
+      ib_set_blk(ib, false_b)
+      let f0: i64 = ib_emit(ib, iop_iconst(), irt_i1(), 0, 0, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_store(), irt_i1(), res_slot, f0, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_br(), irt_void(), merge_b, -1, -1, -1, 0, 0, "")
+      ib_set_blk(ib, merge_b)
+      return ib_emit(ib, iop_load(), irt_i1(), res_slot, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(op, "||") {
+      let res_slot: i64 = ib_alloca_entry(ib, irt_i1(), 0)
+      let lv: i64 = ib_coerce(ib, ir_lower_expr(ib, le, irt_i1()), irt_i1())
+      let true_b: i64 = ib_new_blk(ib)
+      let rhs_b: i64 = ib_new_blk(ib)
+      let merge_b: i64 = ib_new_blk(ib)
+      ib_emit(ib, iop_cond_br(), irt_void(), lv, true_b, rhs_b, -1, 0, 0, "")
+      ib_set_blk(ib, true_b)
+      let t1: i64 = ib_emit(ib, iop_iconst(), irt_i1(), 1, 0, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_store(), irt_i1(), res_slot, t1, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_br(), irt_void(), merge_b, -1, -1, -1, 0, 0, "")
+      ib_set_blk(ib, rhs_b)
+      let rv: i64 = ib_coerce(ib, ir_lower_expr(ib, re, irt_i1()), irt_i1())
+      ib_emit(ib, iop_store(), irt_i1(), res_slot, rv, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_br(), irt_void(), merge_b, -1, -1, -1, 0, 0, "")
+      ib_set_blk(ib, merge_b)
+      return ib_emit(ib, iop_load(), irt_i1(), res_slot, -1, -1, -1, 0, 0, "")
+    }
+
+    let mut lv: i64 = ir_lower_expr(ib, le, irt_void())
+    let mut rv: i64 = ir_lower_expr(ib, re, irt_void())
+    let lvt: i64 = ib_val_ty(ib, lv)
+    let rvt: i64 = ib_val_ty(ib, rv)
+    let mut cty: i64 = irt_i64()
+    if irt_is_float(lvt) || irt_is_float(rvt) {
+      cty = irt_f64()
+      lv = ib_coerce(ib, lv, cty)
+      rv = ib_coerce(ib, rv, cty)
+    } else {
+      lv = ib_coerce(ib, lv, irt_i64())
+      rv = ib_coerce(ib, rv, irt_i64())
+    }
+    let sec: i64 = ir_val_secret(ib.m, lv) | ir_val_secret(ib.m, rv)
+    if str_eq(op, "==") || str_eq(op, "!=") || str_eq(op, "<") || str_eq(op, "<=") || str_eq(op, ">") || str_eq(op, ">=") {
+      let mut pred: i64 = ic_eq()
+      if str_eq(op, "!=") { pred = ic_ne() }
+      if str_eq(op, "<") { pred = ic_slt() }
+      if str_eq(op, "<=") { pred = ic_sle() }
+      if str_eq(op, ">") { pred = ic_sgt() }
+      if str_eq(op, ">=") { pred = ic_sge() }
+      if irt_is_float(cty) {
+        return ib_emit(ib, iop_fcmp(), irt_i1(), lv, rv, pred, -1, sec, 0, "")
+      }
+      return ib_emit(ib, iop_icmp(), irt_i1(), lv, rv, pred, -1, sec, 0, "")
+    }
+    if irt_is_float(cty) {
+      if str_eq(op, "+") { return ib_emit(ib, iop_fadd(), cty, lv, rv, -1, -1, sec, 0, "") }
+      if str_eq(op, "-") { return ib_emit(ib, iop_fsub(), cty, lv, rv, -1, -1, sec, 0, "") }
+      if str_eq(op, "*") { return ib_emit(ib, iop_fmul(), cty, lv, rv, -1, -1, sec, 0, "") }
+      if str_eq(op, "/") { return ib_emit(ib, iop_fdiv(), cty, lv, rv, -1, -1, sec, 0, "") }
+    }
+    if str_eq(op, "+") || str_eq(op, "+%") { return ib_emit(ib, iop_add(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, "-") || str_eq(op, "-%") { return ib_emit(ib, iop_sub(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, "*") || str_eq(op, "*%") { return ib_emit(ib, iop_mul(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, "/") { return ib_emit(ib, iop_sdiv(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, "%") { return ib_emit(ib, iop_srem(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, "&") { return ib_emit(ib, iop_and(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, "|") { return ib_emit(ib, iop_or(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, "^") { return ib_emit(ib, iop_xor(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, "<<") { return ib_emit(ib, iop_shl(), cty, lv, rv, -1, -1, sec, 0, "") }
+    if str_eq(op, ">>") { return ib_emit(ib, iop_ashr(), cty, lv, rv, -1, -1, sec, 0, "") }
+    return lv
+  }
+
+  if k == ek_call() {
+    let cal: i64 = vec_i64_get(p.e_a, eid)
+    let astart: i64 = vec_i64_get(p.e_b, eid)
+    let acnt: i64 = vec_i64_get(p.e_c, eid)
+    let cname: str = ib_call_name(p, cal)
+
+    if (str_eq(cname, "io.print") || str_eq(cname, "println") || str_eq(cname, "print")) && acnt >= 1 {
+      ir_lower_print(ib, vec_i64_get(p.list_idx, astart))
+      return -1
+    }
+    if str_eq(cname, "io_write_slice") && acnt >= 1 {
+      let sv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      ib_emit(ib, iop_rt_print_slice(), irt_void(), sv, -1, -1, -1, ir_val_secret(ib.m, sv), 0, "")
+      return -1
+    }
+    if str_eq(cname, "io_write_byte") && acnt >= 1 {
+      let bv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      ib_emit(ib, iop_rt_print_byte(), irt_void(), bv, -1, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "io_write_i64") && acnt >= 1 {
+      let iv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      ib_emit(ib, iop_rt_print_i64(), irt_void(), iv, -1, -1, -1, ir_val_secret(ib.m, iv), 0, "")
+      return -1
+    }
+    if str_eq(cname, "io_flush") {
+      ib_emit(ib, iop_rt_flush(), irt_void(), -1, -1, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "sys_eprintln") && acnt >= 1 {
+      let ev: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      ib_emit(ib, iop_rt_eprint_cstr(), irt_void(), ev, -1, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "argc") || str_eq(cname, "sys_argc") {
+      return ib_emit(ib, iop_rt_argc(), irt_i64(), -1, -1, -1, -1, 0, 0, "")
+    }
+    if (str_eq(cname, "argv") || str_eq(cname, "sys_argv")) && acnt >= 1 {
+      let idx: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_rt_argv(), irt_ptr(), idx, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_len") && acnt >= 1 {
+      let sv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      return ib_emit(ib, iop_rt_strlen(), irt_i64(), sv, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_eq") && acnt >= 2 {
+      let a: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let b: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      return ib_emit(ib, iop_rt_streq(), irt_i1(), a, b, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "ct_eq") && acnt >= 2 {
+      let a: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let b: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      return ib_emit(ib, iop_rt_ct_eq(), irt_i1(), a, b, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "redact") && acnt >= 1 {
+      let s: str = "[REDACTED]"
+      let sid: i64 = ir_intern_rodata(ib.m, s)
+      return ib_emit(ib, iop_const_rodata(), irt_ptr(), sid, str_len(s), -1, -1, 0, 0, s)
+    }
+    if str_eq(cname, "sqrt") && acnt >= 1 {
+      let xv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_f64()), irt_f64())
+      return ib_emit(ib, iop_fsqrt(), irt_f64(), xv, -1, -1, -1, 0, 0, "")
+    }
+    if (str_eq(cname, "alloc_u8") || str_eq(cname, "alloc_i8") || str_eq(cname, "alloc_bool")) && acnt >= 1 {
+      let n: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_rt_alloc(), irt_ptr(), n, -1, -1, -1, 0, 0, "")
+    }
+    if (str_eq(cname, "alloc_i32") || str_eq(cname, "alloc_u32") || str_eq(cname, "alloc_f32")) && acnt >= 1 {
+      let n: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      let s2: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 2, 0, -1, -1, 0, 0, "")
+      let nb: i64 = ib_emit(ib, iop_shl(), irt_i64(), n, s2, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_rt_alloc(), irt_ptr(), nb, -1, -1, -1, 0, 0, "")
+    }
+    if (str_eq(cname, "alloc_i64") || str_eq(cname, "alloc_u64") || str_eq(cname, "alloc_f64")) && acnt >= 1 {
+      let n: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      let s3: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 3, 0, -1, -1, 0, 0, "")
+      let nb: i64 = ib_emit(ib, iop_shl(), irt_i64(), n, s3, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_rt_alloc(), irt_ptr(), nb, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "free_buf") && acnt >= 1 {
+      let ptr: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      ib_emit(ib, iop_rt_free(), irt_void(), ptr, -1, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "str_slice") && acnt >= 1 {
+      let sp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let sl: i64 = ib_emit(ib, iop_rt_strlen(), irt_i64(), sp, -1, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_slice_make(), irt_slice(), sp, sl, -1, -1, ir_val_secret(ib.m, sp), 0, "")
+    }
+    if str_eq(cname, "str_slice_len") && acnt >= 1 {
+      let sl: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      return ib_emit(ib, iop_slice_len(), irt_i64(), sl, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_slice_byte_at") && acnt >= 2 {
+      let sl: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      let idx: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let bp: i64 = ib_emit(ib, iop_slice_ptr(), irt_ptr(), sl, -1, -1, -1, 0, 0, "")
+      let p1: i64 = ib_emit(ib, iop_gep(), irt_ptr(), bp, idx, 1, -1, 0, 0, "")
+      let b8: i64 = ib_emit(ib, iop_load(), irt_u8(), p1, -1, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_zext(), irt_i64(), b8, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_slice_find_byte") && acnt >= 2 {
+      let sl: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      let ch: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let z0: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 0, 0, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_simd_memchr(), irt_i64(), sl, ch, z0, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_slice_find_byte_from") && acnt >= 3 {
+      let sl: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      let ch: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let fr: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_simd_memchr(), irt_i64(), sl, ch, fr, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_slice_rfind_byte_before") && acnt >= 3 {
+      let sl: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      let ch: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let ep: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_simd_rmemchr(), irt_i64(), sl, ch, ep, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_slice_find_sub") && acnt >= 2 {
+      let h: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      let n: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_slice())
+      let z0: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 0, 0, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_simd_memmem(), irt_i64(), h, n, z0, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_slice_find_sub_from") && acnt >= 3 {
+      let h: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      let n: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_slice())
+      let fr: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_simd_memmem(), irt_i64(), h, n, fr, -1, 0, 0, "")
+    }
+    if str_eq(cname, "str_slice_sub") && acnt >= 3 {
+      let sl: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      let st: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let en: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      let bp: i64 = ib_emit(ib, iop_slice_ptr(), irt_ptr(), sl, -1, -1, -1, 0, 0, "")
+      let np: i64 = ib_emit(ib, iop_gep(), irt_ptr(), bp, st, 1, -1, 0, 0, "")
+      let nl: i64 = ib_emit(ib, iop_sub(), irt_i64(), en, st, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_slice_make(), irt_slice(), np, nl, -1, -1, 0, 0, "")
+    }
+    if (str_eq(cname, "fs_mmap_read") || str_eq(cname, "read_file_slice")) && acnt >= 1 {
+      let fp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      return ib_emit(ib, iop_rt_mmap_read(), irt_slice(), fp, -1, -1, -1, 0, 0, "")
+    }
+    if (str_eq(cname, "fs_mmap_close") || str_eq(cname, "close_file_slice")) && acnt >= 1 {
+      let sl: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_slice())
+      ib_emit(ib, iop_rt_mmap_close(), irt_void(), sl, -1, -1, -1, 0, 0, "")
+      return -1
+    }
+    if (str_eq(cname, "fs_exists") || str_eq(cname, "file_exists")) && acnt >= 1 {
+      let fp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      return ib_emit(ib, iop_rt_fs_exists(), irt_i1(), fp, -1, -1, -1, 0, 0, "")
+    }
+    if (str_eq(cname, "secret_wrap") || str_eq(cname, "secret_unwrap")) && acnt >= 1 {
+      let sv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64())
+      return ib_emit(ib, iop_copy(), irt_i64(), sv, -1, -1, -1, 1, 0, "")
+    }
+    if str_eq(cname, "memzero_secure") && acnt >= 2 {
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let bl: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      ib_emit(ib, iop_memzero_secure(), irt_void(), bp, bl, -1, -1, 1, ifl_volatile(), "")
+      return -1
+    }
+    if str_eq(cname, "vec_i64_new") {
+      let c0: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 64, 0, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_vec_new(), irt_ptr(), c0, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "vec_i64_with_capacity") && acnt >= 1 {
+      let cap_v: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_vec_new(), irt_ptr(), cap_v, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "vec_i64_push") && acnt >= 2 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let val: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      ib_emit(ib, iop_vec_push(), irt_void(), vp, val, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "vec_i64_get") && acnt >= 2 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let idx: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_vec_get(), irt_i64(), vp, idx, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "vec_i64_set") && acnt >= 3 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let idx: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let val: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      ib_emit(ib, iop_vec_set(), irt_void(), vp, idx, val, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "vec_i64_len") && acnt >= 1 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      return ib_emit(ib, iop_vec_len(), irt_i64(), vp, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "vec_i64_free") && acnt >= 1 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      ib_emit(ib, iop_vec_free(), irt_void(), vp, -1, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "vec_u8_new") {
+      let c0: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 64, 0, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_vec_u8_new(), irt_ptr(), c0, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "vec_u8_with_capacity") && acnt >= 1 {
+      let cap_v: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_vec_u8_new(), irt_ptr(), cap_v, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "vec_u8_push") && acnt >= 2 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let val: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      ib_emit(ib, iop_vec_u8_push(), irt_void(), vp, val, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "vec_u8_get") && acnt >= 2 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let idx: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_vec_u8_get(), irt_i64(), vp, idx, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "vec_u8_set") && acnt >= 3 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let idx: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let val: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      ib_emit(ib, iop_vec_u8_set(), irt_void(), vp, idx, val, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "vec_u8_len") && acnt >= 1 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      return ib_emit(ib, iop_vec_u8_len(), irt_i64(), vp, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "vec_u8_free") && acnt >= 1 {
+      let vp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      ib_emit(ib, iop_vec_u8_free(), irt_void(), vp, -1, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "syscall") && acnt >= 1 {
+      let a_st: i64 = vec_i64_len(ib.m.arg_pool)
+      let mut sec: i64 = 0
+      for ai in 0..acnt {
+        let av: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + ai), irt_i64()), irt_i64())
+        vec_i64_push(ib.m.arg_pool, av)
+        sec = sec | ir_val_secret(ib.m, av)
+      }
+      return ib_emit(ib, iop_syscall(), irt_i64(), a_st, acnt, -1, -1, sec, ifl_volatile(), "")
+    }
+    if str_eq(cname, "gpu_global_id") {
+      return ib_emit(ib, iop_gpu_global_id(), irt_u64(), -1, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "gpu_local_id") {
+      return ib_emit(ib, iop_gpu_local_id(), irt_u64(), -1, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "gpu_group_id") {
+      return ib_emit(ib, iop_gpu_group_id(), irt_u64(), -1, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "gpu_barrier") {
+      ib_emit(ib, iop_gpu_barrier(), irt_void(), -1, -1, -1, -1, 0, ifl_volatile(), "")
+      return -1
+    }
+    if str_eq(cname, "gpu_backend_name") {
+      return ib_emit(ib, iop_gpu_backend_name(), irt_ptr(), -1, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "cpu_caps") {
+      return ib_emit(ib, iop_rt_cpu_caps(), irt_i64(), -1, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "num_threads") {
+      return ib_emit(ib, iop_rt_num_threads(), irt_i64(), -1, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "f64_to_bits") && acnt >= 1 {
+      let fv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_f64()), irt_f64())
+      return ib_emit(ib, iop_f64_to_bits(), irt_i64(), fv, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "bits_to_f64") && acnt >= 1 {
+      let iv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_bits_to_f64(), irt_f64(), iv, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "par_dot_f64") && acnt >= 3 {
+      let xp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let yp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      let nv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_par_dot_f64(), irt_f64(), xp, yp, nv, -1, 0, 0, "")
+    }
+    if str_eq(cname, "par_saxpy_f64") && acnt >= 5 {
+      let a_st: i64 = vec_i64_len(ib.m.arg_pool)
+      let av0: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_f64()), irt_f64())
+      let av1: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      let av2: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_ptr())
+      let av3: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 3), irt_ptr())
+      let av4: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 4), irt_i64()), irt_i64())
+      vec_i64_push(ib.m.arg_pool, av0)
+      vec_i64_push(ib.m.arg_pool, av1)
+      vec_i64_push(ib.m.arg_pool, av2)
+      vec_i64_push(ib.m.arg_pool, av3)
+      vec_i64_push(ib.m.arg_pool, av4)
+      ib_emit(ib, iop_par_saxpy_f64(), irt_void(), a_st, 5, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "par_dgemm_f64") && acnt >= 4 {
+      let a_st: i64 = vec_i64_len(ib.m.arg_pool)
+      let av0: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let av1: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      let av2: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_ptr())
+      let av3: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 3), irt_i64()), irt_i64())
+      vec_i64_push(ib.m.arg_pool, av0)
+      vec_i64_push(ib.m.arg_pool, av1)
+      vec_i64_push(ib.m.arg_pool, av2)
+      vec_i64_push(ib.m.arg_pool, av3)
+      ib_emit(ib, iop_par_dgemm_f64(), irt_void(), a_st, 4, -1, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "gpu_dispatch") && acnt >= 2 {
+      let k_expr: i64 = vec_i64_get(p.list_idx, astart)
+      let kname: str = ib_call_name(p, k_expr)
+      let mut kfi: i64 = -1
+      if map_str_i64_has(ib.m.fn_idx_map, kname) {
+        kfi = map_str_i64_get(ib.m.fn_idx_map, kname)
+      }
+      let grid_v: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let k_vals: VecI64 = vec_i64_new()
+      for ai in 2..acnt {
+        let mut kv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + ai), irt_void())
+        vec_i64_push(k_vals, kv)
+      }
+      let a_st: i64 = vec_i64_len(ib.m.arg_pool)
+      vec_i64_push(ib.m.arg_pool, grid_v)
+      for ai in 0..vec_i64_len(k_vals) {
+        vec_i64_push(ib.m.arg_pool, vec_i64_get(k_vals, ai))
+      }
+      let n_all: i64 = 1 + vec_i64_len(k_vals)
+      vec_i64_free(k_vals)
+      ib_emit(ib, iop_gpu_dispatch(), irt_void(), kfi, a_st, n_all, -1, 0, ifl_volatile(), kname)
+      return -1
+    }
+    if (str_eq(cname, "buf_get_f64") || str_eq(cname, "buf_get_f32")) && acnt >= 2 {
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let bi: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let mut ety: i64 = irt_f64()
+      let mut esz: i64 = 8
+      if str_eq(cname, "buf_get_f32") { ety = irt_f32(); esz = 4 }
+      let ep: i64 = ib_emit(ib, iop_gep(), irt_ptr(), bp, bi, esz, -1, 0, 0, "")
+      return ib_emit(ib, iop_load(), ety, ep, -1, -1, -1, 0, 0, "")
+    }
+    if (str_eq(cname, "buf_set_f64") || str_eq(cname, "buf_set_f32")) && acnt >= 3 {
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let bi: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let mut ety: i64 = irt_f64()
+      let mut esz: i64 = 8
+      if str_eq(cname, "buf_set_f32") { ety = irt_f32(); esz = 4 }
+      let bv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), ety), ety)
+      let ep: i64 = ib_emit(ib, iop_gep(), irt_ptr(), bp, bi, esz, -1, 0, 0, "")
+      ib_emit(ib, iop_store(), ety, ep, bv, -1, -1, 0, 0, "")
+      return -1
+    }
+
+    # Regular function call
+    let mut rty: i64 = irt_i64()
+    let mut callee_fi: i64 = -1
+    if map_str_i64_has(ib.m.fn_idx_map, cname) {
+      callee_fi = map_str_i64_get(ib.m.fn_idx_map, cname)
+      rty = vec_i64_get(ib.m.fn_ret_ty, callee_fi)
+    }
+    let arg_vals: VecI64 = vec_i64_new()
+    let mut sec: i64 = 0
+    for ai in 0..acnt {
+      let mut pty: i64 = irt_void()
+      if callee_fi >= 0 && ai < vec_i64_get(ib.m.fn_param_cnt, callee_fi) {
+        pty = vec_i64_get(ib.m.fn_param_ty, vec_i64_get(ib.m.fn_param_start, callee_fi) + ai)
+      }
+      let mut av: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + ai), pty)
+      if pty != irt_void() {
+        av = ib_coerce(ib, av, pty)
+      }
+      sec = sec | ir_val_secret(ib.m, av)
+      vec_i64_push(arg_vals, av)
+    }
+    let a_st: i64 = vec_i64_len(ib.m.arg_pool)
+    for ai in 0..acnt {
+      vec_i64_push(ib.m.arg_pool, vec_i64_get(arg_vals, ai))
+    }
+    vec_i64_free(arg_vals)
+    return ib_emit(ib, iop_call(), rty, callee_fi, a_st, acnt, -1, sec, 0, cname)
+  }
+
+  return ib_emit(ib, iop_iconst(), irt_i64(), 0, 0, -1, -1, 0, 0, "")
+}
+
+fn ir_lower_stmts(ib: IrBuilder, start: i64, cnt: i64) -> void {
+  let p: AstPool = ib.p
+  for i in 0..cnt {
+    if ib_term(ib) != 0 { return }
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+
+    if k == sk_require() || k == sk_ensure() || k == sk_defer() {
+      continue
+    }
+
+    if k == sk_let() {
+      let vn: str = vec_str_get(p.s_s1, sid)
+      let vty_s: str = vec_str_get(p.s_s2, sid)
+      let init_e: i64 = vec_i64_get(p.s_b, sid)
+      let is_sec_decl: bool = axm_ty_is_secret(vty_s)
+      let mut vt: i64 = axm_ty_to_ir(vty_s)
+      let mut iv: i64 = -1
+      if init_e >= 0 {
+        iv = ir_lower_expr(ib, init_e, vt)
+        if vt == irt_void() {
+          vt = ib_val_ty(ib, iv)
+        } else {
+          iv = ib_coerce(ib, iv, vt)
+        }
+      }
+      if vt == irt_void() { vt = irt_i64() }
+      let mut sec: i64 = 0
+      if is_sec_decl { sec = 1 }
+      if iv >= 0 { sec = sec | ir_val_secret(ib.m, iv) }
+      let slot: i64 = ib_alloca_entry(ib, vt, sec)
+      if sec != 0 {
+        vec_i64_push(ib.secret_slots, slot)
+      }
+      map_str_i64_set(ib.var_slot, vn, slot)
+      map_str_i64_set(ib.var_ty, vn, vt)
+      map_str_i64_set(ib.var_sec, vn, sec)
+      if str_starts_with(vty_s, "[") && str_ends_with(vty_s, "]") {
+        map_str_i64_set(ib.var_elem_ty, vn, axm_arr_elem_ty(vty_s))
+      } else if init_e >= 0 && vec_i64_get(p.e_kind, init_e) == ek_call() {
+        let cn: str = ib_call_name(p, vec_i64_get(p.e_a, init_e))
+        if str_eq(cn, "alloc_u8") || str_eq(cn, "alloc_i8") || str_eq(cn, "alloc_bool") {
+          map_str_i64_set(ib.var_elem_ty, vn, irt_u8())
+        } else if str_eq(cn, "alloc_i32") || str_eq(cn, "alloc_u32") {
+          map_str_i64_set(ib.var_elem_ty, vn, irt_i32())
+        } else if str_eq(cn, "alloc_f32") {
+          map_str_i64_set(ib.var_elem_ty, vn, irt_f32())
+        } else if str_eq(cn, "alloc_f64") {
+          map_str_i64_set(ib.var_elem_ty, vn, irt_f64())
+        } else if str_eq(cn, "alloc_i64") || str_eq(cn, "alloc_u64") {
+          map_str_i64_set(ib.var_elem_ty, vn, irt_i64())
+        }
+      }
+      if iv >= 0 {
+        ib_emit(ib, iop_store(), vt, slot, iv, -1, -1, sec, 0, "")
+      }
+      continue
+    }
+
+    if k == sk_assign() {
+      let lhs: i64 = vec_i64_get(p.s_a, sid)
+      let rhs: i64 = vec_i64_get(p.s_b, sid)
+      let op: str = vec_str_get(p.s_s1, sid)
+      let lk: i64 = vec_i64_get(p.e_kind, lhs)
+      if lk == ek_ident() {
+        let vn: str = vec_str_get(p.e_s1, lhs)
+        if !map_str_i64_has(ib.var_slot, vn) { continue }
+        let slot: i64 = map_str_i64_get(ib.var_slot, vn)
+        let vt: i64 = map_str_i64_get(ib.var_ty, vn)
+        let mut rv: i64 = ir_lower_expr(ib, rhs, vt)
+        rv = ib_coerce(ib, rv, vt)
+        let sec: i64 = map_str_i64_get(ib.var_sec, vn) | ir_val_secret(ib.m, rv)
+        let mut val_to_store: i64 = rv
+        if !str_eq(op, "=") {
+          let cur: i64 = ib_emit(ib, iop_load(), vt, slot, -1, -1, -1, sec, 0, "")
+          if irt_is_float(vt) {
+            if str_eq(op, "+=") { val_to_store = ib_emit(ib, iop_fadd(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "-=") { val_to_store = ib_emit(ib, iop_fsub(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "*=") { val_to_store = ib_emit(ib, iop_fmul(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "/=") { val_to_store = ib_emit(ib, iop_fdiv(), vt, cur, rv, -1, -1, sec, 0, "") }
+          } else {
+            if str_eq(op, "+=") { val_to_store = ib_emit(ib, iop_add(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "-=") { val_to_store = ib_emit(ib, iop_sub(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "*=") { val_to_store = ib_emit(ib, iop_mul(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "/=") { val_to_store = ib_emit(ib, iop_sdiv(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "%=") { val_to_store = ib_emit(ib, iop_srem(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "&=") { val_to_store = ib_emit(ib, iop_and(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "|=") { val_to_store = ib_emit(ib, iop_or(), vt, cur, rv, -1, -1, sec, 0, "") }
+            if str_eq(op, "^=") { val_to_store = ib_emit(ib, iop_xor(), vt, cur, rv, -1, -1, sec, 0, "") }
+          }
+        }
+        ib_emit(ib, iop_store(), vt, slot, val_to_store, -1, -1, sec, 0, "")
+        continue
+      }
+      if lk == ek_index() {
+        let arr_e: i64 = vec_i64_get(p.e_a, lhs)
+        let idx_e: i64 = vec_i64_get(p.e_b, lhs)
+        let base: i64 = ir_lower_expr(ib, arr_e, irt_ptr())
+        let idx: i64 = ib_coerce(ib, ir_lower_expr(ib, idx_e, irt_i64()), irt_i64())
+        let mut ety: i64 = irt_i64()
+        if vec_i64_get(p.e_kind, arr_e) == ek_ident() {
+          let anm: str = vec_str_get(p.e_s1, arr_e)
+          if map_str_i64_has(ib.var_elem_ty, anm) {
+            ety = map_str_i64_get(ib.var_elem_ty, anm)
+          }
+        }
+        let rv: i64 = ib_coerce(ib, ir_lower_expr(ib, rhs, ety), ety)
+        let ptr: i64 = ib_emit(ib, iop_gep(), irt_ptr(), base, idx, irt_byte_size(ety), -1, ir_val_secret(ib.m, base), 0, "")
+        ib_emit(ib, iop_store(), ety, ptr, rv, -1, -1, ir_val_secret(ib.m, rv), 0, "")
+        continue
+      }
+      continue
+    }
+
+    if k == sk_return() {
+      let ve: i64 = vec_i64_get(p.s_a, sid)
+      let mut rv: i64 = -1
+      if ve >= 0 && ib.fn_ret_ty != irt_void() {
+        rv = ib_coerce(ib, ir_lower_expr(ib, ve, ib.fn_ret_ty), ib.fn_ret_ty)
+      }
+      ib_zero_secrets(ib)
+      ib_emit(ib, iop_ret(), ib.fn_ret_ty, rv, -1, -1, -1, 0, 0, "")
+      continue
+    }
+
+    if k == sk_expr() {
+      ir_lower_expr(ib, vec_i64_get(p.s_a, sid), irt_void())
+      continue
+    }
+
+    if k == sk_break() {
+      let nb: i64 = vec_i64_len(ib.brk_stk)
+      if nb > 0 {
+        ib_emit(ib, iop_br(), irt_void(), vec_i64_get(ib.brk_stk, nb - 1), -1, -1, -1, 0, 0, "")
+      }
+      continue
+    }
+
+    if k == sk_continue() {
+      let nc: i64 = vec_i64_len(ib.cont_stk)
+      if nc > 0 {
+        ib_emit(ib, iop_br(), irt_void(), vec_i64_get(ib.cont_stk, nc - 1), -1, -1, -1, 0, 0, "")
+      }
+      continue
+    }
+
+    if k == sk_if() {
+      let cond: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.s_a, sid), irt_i1()), irt_i1())
+      let then_b: i64 = ib_new_blk(ib)
+      let else_cnt: i64 = vec_i64_get(p.s_e, sid)
+      let merge_b: i64 = ib_new_blk(ib)
+      let mut else_b: i64 = merge_b
+      if else_cnt > 0 { else_b = ib_new_blk(ib) }
+      ib_emit(ib, iop_cond_br(), irt_void(), cond, then_b, else_b, -1, ir_val_secret(ib.m, cond), 0, "")
+
+      ib_set_blk(ib, then_b)
+      ir_lower_stmts(ib, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid))
+      let then_open: bool = (ib_term(ib) == 0)
+      if then_open { ib_emit(ib, iop_br(), irt_void(), merge_b, -1, -1, -1, 0, 0, "") }
+
+      let mut else_open: bool = (else_cnt == 0)
+      if else_cnt > 0 {
+        ib_set_blk(ib, else_b)
+        ir_lower_stmts(ib, vec_i64_get(p.s_d, sid), else_cnt)
+        if ib_term(ib) == 0 {
+          else_open = true
+          ib_emit(ib, iop_br(), irt_void(), merge_b, -1, -1, -1, 0, 0, "")
+        }
+      }
+      ib_set_blk(ib, merge_b)
+      if !then_open && !else_open {
+        ib_emit(ib, iop_trap(), irt_void(), -1, -1, -1, -1, 0, 0, "")
+      }
+      continue
+    }
+
+    if k == sk_while() {
+      let hdr_b: i64 = ib_new_blk(ib)
+      let body_b: i64 = ib_new_blk(ib)
+      let exit_b: i64 = ib_new_blk(ib)
+      ib_emit(ib, iop_br(), irt_void(), hdr_b, -1, -1, -1, 0, 0, "")
+
+      ib_set_blk(ib, hdr_b)
+      let cond: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.s_a, sid), irt_i1()), irt_i1())
+      ib_emit(ib, iop_cond_br(), irt_void(), cond, body_b, exit_b, -1, 0, 0, "")
+
+      ib_set_blk(ib, body_b)
+      vec_i64_push(ib.brk_stk, exit_b)
+      vec_i64_push(ib.cont_stk, hdr_b)
+      ir_lower_stmts(ib, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid))
+      vec_i64_pop(ib.cont_stk)
+      vec_i64_pop(ib.brk_stk)
+      if ib_term(ib) == 0 {
+        ib_emit(ib, iop_br(), irt_void(), hdr_b, -1, -1, -1, 0, 0, "")
+      }
+
+      ib_set_blk(ib, exit_b)
+      continue
+    }
+
+    if k == sk_for() {
+      let iter: str = vec_str_get(p.s_s1, sid)
+      let incl: i64 = vec_i64_get(p.s_c, sid)
+      let start_v: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.s_a, sid), irt_i64()), irt_i64())
+      let end_v: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.s_b, sid), irt_i64()), irt_i64())
+      let i_slot: i64 = ib_alloca_entry(ib, irt_i64(), 0)
+      map_str_i64_set(ib.var_slot, iter, i_slot)
+      map_str_i64_set(ib.var_ty, iter, irt_i64())
+      map_str_i64_set(ib.var_sec, iter, 0)
+      ib_emit(ib, iop_store(), irt_i64(), i_slot, start_v, -1, -1, 0, 0, "")
+
+      let hdr_b: i64 = ib_new_blk(ib)
+      let body_b: i64 = ib_new_blk(ib)
+      let latch_b: i64 = ib_new_blk(ib)
+      let exit_b: i64 = ib_new_blk(ib)
+      ib_emit(ib, iop_br(), irt_void(), hdr_b, -1, -1, -1, 0, 0, "")
+
+      ib_set_blk(ib, hdr_b)
+      let cur_i: i64 = ib_emit(ib, iop_load(), irt_i64(), i_slot, -1, -1, -1, 0, 0, "")
+      let mut pred: i64 = ic_slt()
+      if incl != 0 { pred = ic_sle() }
+      let cmp: i64 = ib_emit(ib, iop_icmp(), irt_i1(), cur_i, end_v, pred, -1, 0, 0, "")
+      ib_emit(ib, iop_cond_br(), irt_void(), cmp, body_b, exit_b, -1, 0, 0, "")
+
+      ib_set_blk(ib, body_b)
+      vec_i64_push(ib.brk_stk, exit_b)
+      vec_i64_push(ib.cont_stk, latch_b)
+      ir_lower_stmts(ib, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid))
+      vec_i64_pop(ib.cont_stk)
+      vec_i64_pop(ib.brk_stk)
+      if ib_term(ib) == 0 {
+        ib_emit(ib, iop_br(), irt_void(), latch_b, -1, -1, -1, 0, 0, "")
+      }
+
+      ib_set_blk(ib, latch_b)
+      let cur_i2: i64 = ib_emit(ib, iop_load(), irt_i64(), i_slot, -1, -1, -1, 0, 0, "")
+      let one: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 1, 0, -1, -1, 0, 0, "")
+      let nxt: i64 = ib_emit(ib, iop_add(), irt_i64(), cur_i2, one, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_store(), irt_i64(), i_slot, nxt, -1, -1, 0, 0, "")
+      ib_emit(ib, iop_br(), irt_void(), hdr_b, -1, -1, -1, 0, 0, "")
+
+      ib_set_blk(ib, exit_b)
+      continue
+    }
+
+    if k == sk_par_for() {
+      ir_lower_par_for(ib, sid)
+      continue
+    }
+
+    if k == sk_region() || k == sk_comptime() || k == sk_scope() {
+      ir_lower_stmts(ib, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid))
+      continue
+    }
+    if k == sk_provide() {
+      ir_lower_stmts(ib, vec_i64_get(p.s_c, sid), vec_i64_get(p.s_d, sid))
+      continue
+    }
+  }
+}
+
+fn ir_collect_expr_idents(p: AstPool, eid: i64, out: VecStr, seen: HashMapStrI64) -> void {
+  if eid < 0 { return }
+  let ek: i64 = vec_i64_get(p.e_kind, eid)
+  if ek == ek_ident() {
+    let nm: str = vec_str_get(p.e_s1, eid)
+    if !map_str_i64_has(seen, nm) {
+      map_str_i64_set(seen, nm, 1)
+      vec_str_push(out, nm)
+    }
+    return
+  }
+  if ek == ek_binary() || ek == ek_index() {
+    ir_collect_expr_idents(p, vec_i64_get(p.e_a, eid), out, seen)
+    ir_collect_expr_idents(p, vec_i64_get(p.e_b, eid), out, seen)
+    return
+  }
+  if ek == ek_unary() || ek == ek_cast() || ek == ek_member() || ek == ek_call_arg_mut() || ek == ek_call_arg_move() {
+    ir_collect_expr_idents(p, vec_i64_get(p.e_a, eid), out, seen)
+    return
+  }
+  if ek == ek_call() {
+    let ast: i64 = vec_i64_get(p.e_b, eid)
+    let acn: i64 = vec_i64_get(p.e_c, eid)
+    for ai in 0..acn {
+      ir_collect_expr_idents(p, vec_i64_get(p.list_idx, ast + ai), out, seen)
+    }
+  }
+}
+
+fn ir_collect_stmt_idents(p: AstPool, start: i64, cnt: i64, out: VecStr, seen: HashMapStrI64) -> void {
+  for i in 0..cnt {
+    let sid: i64 = vec_i64_get(p.list_idx, start + i)
+    let k: i64 = vec_i64_get(p.s_kind, sid)
+    if k == sk_let() {
+      ir_collect_expr_idents(p, vec_i64_get(p.s_b, sid), out, seen)
+    } else if k == sk_assign() {
+      ir_collect_expr_idents(p, vec_i64_get(p.s_a, sid), out, seen)
+      ir_collect_expr_idents(p, vec_i64_get(p.s_b, sid), out, seen)
+    } else if k == sk_expr() {
+      ir_collect_expr_idents(p, vec_i64_get(p.s_a, sid), out, seen)
+    } else if k == sk_if() {
+      ir_collect_expr_idents(p, vec_i64_get(p.s_a, sid), out, seen)
+      ir_collect_stmt_idents(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, seen)
+      if vec_i64_get(p.s_e, sid) > 0 {
+        ir_collect_stmt_idents(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), out, seen)
+      }
+    } else if k == sk_while() {
+      ir_collect_expr_idents(p, vec_i64_get(p.s_a, sid), out, seen)
+      ir_collect_stmt_idents(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), out, seen)
+    } else if k == sk_for() {
+      ir_collect_expr_idents(p, vec_i64_get(p.s_a, sid), out, seen)
+      ir_collect_expr_idents(p, vec_i64_get(p.s_b, sid), out, seen)
+      ir_collect_stmt_idents(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), out, seen)
+    } else if k == sk_par_for() {
+      ir_collect_expr_idents(p, vec_i64_get(p.s_a, sid), out, seen)
+      ir_collect_expr_idents(p, vec_i64_get(p.s_b, sid), out, seen)
+      ir_collect_stmt_idents(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), out, seen)
+    }
+  }
+}
+
+fn ir_red_op_code(op: str, is_fp: bool) -> i64 {
+  let mut base: i64 = 1
+  if str_eq(op, "*") { base = 2 }
+  else if str_eq(op, "&") { base = 3 }
+  else if str_eq(op, "|") { base = 4 }
+  else if str_eq(op, "^") { base = 5 }
+  else if str_eq(op, "min") { base = 6 }
+  else if str_eq(op, "max") { base = 7 }
+  if is_fp { return base + 10 }
+  return base
+}
+
+fn ir_red_ident_bits(code: i64) -> i64 {
+  if code == 2 { return 1 }
+  if code == 3 { return -1 }
+  if code == 6 { return 4611686018427387903 }
+  if code == 7 { return -4611686018427387904 }
+  if code == 12 { return f64_str_to_bits("1.0") }
+  return 0
+}
+
+fn ir_lower_par_for(ib: IrBuilder, sid: i64) -> void {
+  let p: AstPool = ib.p
+  let m: IrModule = ib.m
+  let iter: str = vec_str_get(p.s_s1, sid)
+  let rspec: str = vec_str_get(p.s_s2, sid)
+  let incl: i64 = vec_i64_get(p.s_c, sid)
+  let bstart: i64 = vec_i64_get(p.s_d, sid)
+  let bcnt: i64 = vec_i64_get(p.s_e, sid)
+
+  let start_v: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.s_a, sid), irt_i64()), irt_i64())
+  let mut end_v: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.s_b, sid), irt_i64()), irt_i64())
+  if incl != 0 {
+    let one: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 1, 0, -1, -1, 0, 0, "")
+    end_v = ib_emit(ib, iop_add(), irt_i64(), end_v, one, -1, -1, 0, 0, "")
+  }
+
+  # Parse primary reduction "op:var;..."
+  let mut red_var: str = ""
+  let mut red_op_s: str = ""
+  let mut red_code: i64 = 0
+  let mut red_ty: i64 = irt_i64()
+  if str_len(rspec) > 0 {
+    let mut seg: str = rspec
+    let semi: i64 = str_index_of(rspec, ";", 0)
+    if semi >= 0 { seg = str_substr(rspec, 0, semi) }
+    let colon: i64 = str_index_of(seg, ":", 0)
+    if colon > 0 {
+      red_op_s = str_substr(seg, 0, colon)
+      red_var = str_substr(seg, colon + 1, str_len(seg))
+      if map_str_i64_has(ib.var_ty, red_var) {
+        red_ty = map_str_i64_get(ib.var_ty, red_var)
+      }
+      red_code = ir_red_op_code(red_op_s, irt_is_float(red_ty))
+    }
+  }
+
+  # Collect captured outer variables read inside body
+  let ids: VecStr = vec_str_new()
+  let seen: HashMapStrI64 = map_str_i64_new()
+  ir_collect_stmt_idents(p, bstart, bcnt, ids, seen)
+  let caps: VecStr = vec_str_new()
+  for i in 0..vec_str_len(ids) {
+    let nm: str = vec_str_get(ids, i)
+    if str_eq(nm, iter) || (str_len(red_var) > 0 && str_eq(nm, red_var)) { continue }
+    if map_str_i64_has(ib.var_slot, nm) {
+      vec_str_push(caps, nm)
+    }
+  }
+  let n_caps: i64 = vec_str_len(caps)
+  let mut ctx_sz: i64 = (n_caps & 1048575) * 8
+  if ctx_sz < 8 { ctx_sz = 8 }
+  let ctx_slot: i64 = ir_emit(m, ib.entry_blk, iop_alloca(), irt_ptr(), ctx_sz, 8, -1, -1, 0, 0, "", ib.entry_insts)
+  for ci in 0..n_caps {
+    let cnm: str = vec_str_get(caps, ci)
+    let cslot: i64 = map_str_i64_get(ib.var_slot, cnm)
+    let cty: i64 = map_str_i64_get(ib.var_ty, cnm)
+    let cval: i64 = ib_emit(ib, iop_load(), cty, cslot, -1, -1, -1, 0, 0, "")
+    let c64: i64 = cval
+    let mut store_v: i64 = c64
+    if irt_is_float(cty) {
+      store_v = ib_emit(ib, iop_f64_to_bits(), irt_i64(), cval, -1, -1, -1, 0, 0, "")
+    } else if cty != irt_i64() && cty != irt_ptr() {
+      store_v = ib_coerce(ib, cval, irt_i64())
+    }
+    let idx_v: i64 = ib_emit(ib, iop_iconst(), irt_i64(), ci, 0, -1, -1, 0, 0, "")
+    let ptr_v: i64 = ib_emit(ib, iop_gep(), irt_ptr(), ctx_slot, idx_v, 8, -1, 0, 0, "")
+    ib_emit(ib, iop_store(), irt_i64(), ptr_v, store_v, -1, -1, 0, 0, "")
+  }
+
+  # Register synthetic worker function __axm_par_w_<fi>
+  let wfi: i64 = vec_str_len(m.fn_name)
+  let wname: str = str_concat("__axm_par_w_", i64_to_str(wfi))
+  let wpstart: i64 = vec_i64_len(m.fn_param_ty)
+  vec_i64_push(m.fn_param_ty, irt_i64()); vec_str_push(m.fn_param_name, "__tid"); vec_i64_push(m.fn_param_sec, 0)
+  vec_i64_push(m.fn_param_ty, irt_i64()); vec_str_push(m.fn_param_name, "__lo"); vec_i64_push(m.fn_param_sec, 0)
+  vec_i64_push(m.fn_param_ty, irt_i64()); vec_str_push(m.fn_param_name, "__hi"); vec_i64_push(m.fn_param_sec, 0)
+  vec_i64_push(m.fn_param_ty, irt_ptr()); vec_str_push(m.fn_param_name, "__ctx"); vec_i64_push(m.fn_param_sec, 0)
+  vec_str_push(m.fn_name, wname)
+  vec_i64_push(m.fn_ret_ty, irt_i64())
+  vec_i64_push(m.fn_param_start, wpstart)
+  vec_i64_push(m.fn_param_cnt, 4)
+  let wentry: i64 = ir_new_block(m, wfi)
+  vec_i64_push(m.fn_entry_blk, wentry)
+  vec_i64_push(m.fn_blk_start, 0)
+  vec_i64_push(m.fn_blk_cnt, 0)
+  vec_i64_push(m.fn_is_pub, 0)
+  vec_i64_push(m.fn_is_kernel, 0)
+  vec_i64_push(m.fn_workgroup, 0)
+  map_str_i64_set(m.fn_idx_map, wname, wfi)
+
+  # Lower worker function body
+  let wst: VecI64 = vec_i64_new()
+  vec_i64_push(wst, wentry)
+  vec_i64_push(wst, 0)
+  let wib: IrBuilder = IrBuilder {
+    p: p, m: m, fi: wfi, state: wst,
+    cur_insts: vec_i64_new(), f_blks: vec_i64_new(), f_starts: vec_i64_new(), f_cnts: vec_i64_new(),
+    stage: vec_i64_new(), entry_insts: vec_i64_new(), entry_blk: wentry,
+    var_slot: map_str_i64_new(), var_ty: map_str_i64_new(),
+    var_elem_ty: map_str_i64_new(), var_sec: map_str_i64_new(),
+    secret_slots: vec_i64_new(), brk_stk: vec_i64_new(), cont_stk: vec_i64_new(),
+    fn_ret_ty: irt_i64(),
+  }
+  ir_emit(m, wentry, iop_param(), irt_i64(), 0, -1, -1, -1, 0, 0, "__tid", wib.entry_insts)
+  let p_lo: i64 = ir_emit(m, wentry, iop_param(), irt_i64(), 1, -1, -1, -1, 0, 0, "__lo", wib.entry_insts)
+  let p_hi: i64 = ir_emit(m, wentry, iop_param(), irt_i64(), 2, -1, -1, -1, 0, 0, "__hi", wib.entry_insts)
+  let p_ctx: i64 = ir_emit(m, wentry, iop_param(), irt_ptr(), 3, -1, -1, -1, 0, 0, "__ctx", wib.entry_insts)
+
+  # Load captured outer vars once at worker entry
+  for ci in 0..n_caps {
+    let cnm: str = vec_str_get(caps, ci)
+    let cty: i64 = map_str_i64_get(ib.var_ty, cnm)
+    let idx_v: i64 = ib_emit(wib, iop_iconst(), irt_i64(), ci, 0, -1, -1, 0, 0, "")
+    let ptr_v: i64 = ib_emit(wib, iop_gep(), irt_ptr(), p_ctx, idx_v, 8, -1, 0, 0, "")
+    let raw_v: i64 = ib_emit(wib, iop_load(), irt_i64(), ptr_v, -1, -1, -1, 0, 0, "")
+    let mut val_v: i64 = raw_v
+    if irt_is_float(cty) {
+      val_v = ib_emit(wib, iop_bits_to_f64(), cty, raw_v, -1, -1, -1, 0, 0, "")
+    } else if cty != irt_i64() && cty != irt_ptr() {
+      val_v = ib_coerce(wib, raw_v, cty)
+    }
+    let lslot: i64 = ib_alloca_entry(wib, cty, 0)
+    ib_emit(wib, iop_store(), cty, lslot, val_v, -1, -1, 0, 0, "")
+    map_str_i64_set(wib.var_slot, cnm, lslot)
+    map_str_i64_set(wib.var_ty, cnm, cty)
+    map_str_i64_set(wib.var_sec, cnm, 0)
+    if map_str_i64_has(ib.var_elem_ty, cnm) {
+      map_str_i64_set(wib.var_elem_ty, cnm, map_str_i64_get(ib.var_elem_ty, cnm))
+    }
+  }
+
+  # Local reduction accumulator initialized to identity element
+  let mut red_slot: i64 = -1
+  if red_code > 0 {
+    red_slot = ib_alloca_entry(wib, red_ty, 0)
+    let id_bits: i64 = ir_red_ident_bits(red_code)
+    let mut id_v: i64 = ib_emit(wib, iop_iconst(), irt_i64(), id_bits, 0, -1, -1, 0, 0, "")
+    if irt_is_float(red_ty) {
+      id_v = ib_emit(wib, iop_bits_to_f64(), red_ty, id_v, -1, -1, -1, 0, 0, "")
+    }
+    ib_emit(wib, iop_store(), red_ty, red_slot, id_v, -1, -1, 0, 0, "")
+    map_str_i64_set(wib.var_slot, red_var, red_slot)
+    map_str_i64_set(wib.var_ty, red_var, red_ty)
+    map_str_i64_set(wib.var_sec, red_var, 0)
+  }
+
+  # Loop iter = lo .. hi (exclusive)
+  let i_slot: i64 = ib_alloca_entry(wib, irt_i64(), 0)
+  map_str_i64_set(wib.var_slot, iter, i_slot)
+  map_str_i64_set(wib.var_ty, iter, irt_i64())
+  map_str_i64_set(wib.var_sec, iter, 0)
+  ib_emit(wib, iop_store(), irt_i64(), i_slot, p_lo, -1, -1, 0, 0, "")
+  let hdr_b: i64 = ib_new_blk(wib)
+  let body_b: i64 = ib_new_blk(wib)
+  let latch_b: i64 = ib_new_blk(wib)
+  let exit_b: i64 = ib_new_blk(wib)
+  ib_emit(wib, iop_br(), irt_void(), hdr_b, -1, -1, -1, 0, 0, "")
+  ib_set_blk(wib, hdr_b)
+  let ci_v: i64 = ib_emit(wib, iop_load(), irt_i64(), i_slot, -1, -1, -1, 0, 0, "")
+  let cmp_v: i64 = ib_emit(wib, iop_icmp(), irt_i1(), ci_v, p_hi, ic_slt(), -1, 0, 0, "")
+  ib_emit(wib, iop_cond_br(), irt_void(), cmp_v, body_b, exit_b, -1, 0, 0, "")
+  ib_set_blk(wib, body_b)
+  vec_i64_push(wib.brk_stk, exit_b)
+  vec_i64_push(wib.cont_stk, latch_b)
+  ir_lower_stmts(wib, bstart, bcnt)
+  vec_i64_pop(wib.cont_stk)
+  vec_i64_pop(wib.brk_stk)
+  if ib_term(wib) == 0 {
+    ib_emit(wib, iop_br(), irt_void(), latch_b, -1, -1, -1, 0, 0, "")
+  }
+  ib_set_blk(wib, latch_b)
+  let ci2: i64 = ib_emit(wib, iop_load(), irt_i64(), i_slot, -1, -1, -1, 0, 0, "")
+  let one_v: i64 = ib_emit(wib, iop_iconst(), irt_i64(), 1, 0, -1, -1, 0, 0, "")
+  let nxt_v: i64 = ib_emit(wib, iop_add(), irt_i64(), ci2, one_v, -1, -1, 0, 0, "")
+  ib_emit(wib, iop_store(), irt_i64(), i_slot, nxt_v, -1, -1, 0, 0, "")
+  ib_emit(wib, iop_br(), irt_void(), hdr_b, -1, -1, -1, 0, 0, "")
+  ib_set_blk(wib, exit_b)
+  if red_code > 0 {
+    let acc_out: i64 = ib_emit(wib, iop_load(), red_ty, red_slot, -1, -1, -1, 0, 0, "")
+    let mut ret_bits: i64 = acc_out
+    if irt_is_float(red_ty) {
+      ret_bits = ib_emit(wib, iop_f64_to_bits(), irt_i64(), acc_out, -1, -1, -1, 0, 0, "")
+    }
+    ib_emit(wib, iop_ret(), irt_i64(), ret_bits, -1, -1, -1, 0, 0, "")
+  } else {
+    let z0: i64 = ib_emit(wib, iop_iconst(), irt_i64(), 0, 0, -1, -1, 0, 0, "")
+    ib_emit(wib, iop_ret(), irt_i64(), z0, -1, -1, -1, 0, 0, "")
+  }
+  ib_commit(wib)
+  vec_i64_free(wib.state); vec_i64_free(wib.cur_insts)
+  vec_i64_free(wib.f_blks); vec_i64_free(wib.f_starts); vec_i64_free(wib.f_cnts)
+  vec_i64_free(wib.stage); vec_i64_free(wib.entry_insts)
+  map_str_i64_free(wib.var_slot); map_str_i64_free(wib.var_ty)
+  map_str_i64_free(wib.var_elem_ty); map_str_i64_free(wib.var_sec)
+  vec_i64_free(wib.secret_slots); vec_i64_free(wib.brk_stk); vec_i64_free(wib.cont_stk)
+  vec_str_free(ids); map_str_i64_free(seen); vec_str_free(caps)
+
+  # Parent invokes iop_par_exec(worker_fi, arg_start, 5)
+  let mut init_v: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 0, 0, -1, -1, 0, 0, "")
+  if red_code > 0 && map_str_i64_has(ib.var_slot, red_var) {
+    let ps: i64 = map_str_i64_get(ib.var_slot, red_var)
+    let cur_a: i64 = ib_emit(ib, iop_load(), red_ty, ps, -1, -1, -1, 0, 0, "")
+    if irt_is_float(red_ty) {
+      init_v = ib_emit(ib, iop_f64_to_bits(), irt_i64(), cur_a, -1, -1, -1, 0, 0, "")
+    } else {
+      init_v = ib_coerce(ib, cur_a, irt_i64())
+    }
+  }
+  let rc_v: i64 = ib_emit(ib, iop_iconst(), irt_i64(), red_code, 0, -1, -1, 0, 0, "")
+  let a_st: i64 = vec_i64_len(m.arg_pool)
+  vec_i64_push(m.arg_pool, start_v)
+  vec_i64_push(m.arg_pool, end_v)
+  vec_i64_push(m.arg_pool, ctx_slot)
+  vec_i64_push(m.arg_pool, rc_v)
+  vec_i64_push(m.arg_pool, init_v)
+  let par_res: i64 = ib_emit(ib, iop_par_exec(), irt_i64(), wfi, a_st, 5, -1, 0, ifl_volatile(), wname)
+  if red_code > 0 && map_str_i64_has(ib.var_slot, red_var) {
+    let ps: i64 = map_str_i64_get(ib.var_slot, red_var)
+    let mut final_v: i64 = par_res
+    if irt_is_float(red_ty) {
+      final_v = ib_emit(ib, iop_bits_to_f64(), red_ty, par_res, -1, -1, -1, 0, 0, "")
+    }
+    ib_emit(ib, iop_store(), red_ty, ps, final_v, -1, -1, 0, 0, "")
+  }
+}
+
+pub fn ir_lower_ast(p: AstPool) -> IrModule {
+  let m: IrModule = ir_module_new()
+  let nd: i64 = vec_i64_len(p.d_kind)
+  let fn_decls: VecI64 = vec_i64_new()
+
+  # Pass 1: register all functions so forward/recursive calls resolve cleanly
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) == dk_fn() {
+      let fi: i64 = vec_str_len(m.fn_name)
+      let fnm: str = vec_str_get(p.d_s1, di)
+      let rty: i64 = axm_ty_to_ir(vec_str_get(p.d_s2, di))
+      let pstart_ast: i64 = vec_i64_get(p.d_a, di)
+      let pcnt: i64 = vec_i64_get(p.d_b, di)
+      let pstart_ir: i64 = vec_i64_len(m.fn_param_ty)
+      for pi in 0..pcnt {
+        let pty_s: str = vec_str_get(p.str_b, pstart_ast + pi)
+        vec_i64_push(m.fn_param_ty, axm_ty_to_ir(pty_s))
+        vec_str_push(m.fn_param_name, vec_str_get(p.str_a, pstart_ast + pi))
+        let mut psec: i64 = 0
+        if axm_ty_is_secret(pty_s) { psec = 1 }
+        vec_i64_push(m.fn_param_sec, psec)
+      }
+      vec_str_push(m.fn_name, fnm)
+      vec_i64_push(m.fn_ret_ty, rty)
+      vec_i64_push(m.fn_param_start, pstart_ir)
+      vec_i64_push(m.fn_param_cnt, pcnt)
+      vec_i64_push(m.fn_entry_blk, -1)
+      vec_i64_push(m.fn_blk_start, 0)
+      vec_i64_push(m.fn_blk_cnt, 0)
+      let dm: i64 = vec_i64_get(p.d_e, di)
+      vec_i64_push(m.fn_is_pub, dm & 1)
+      let mut is_k: i64 = 0
+      let mut k_wg: i64 = 0
+      if (dm & 8192) != 0 {
+        is_k = 1
+        k_wg = u64_shr(dm, 16) & 65535
+        if k_wg <= 0 { k_wg = 64 }
+      }
+      vec_i64_push(m.fn_is_kernel, is_k)
+      vec_i64_push(m.fn_workgroup, k_wg)
+      map_str_i64_set(m.fn_idx_map, fnm, fi)
+      vec_i64_push(fn_decls, di)
+    }
+  }
+
+  # Pass 2: lower each function body
+  let nf: i64 = vec_i64_len(fn_decls)
+  for fi in 0..nf {
+    let di: i64 = vec_i64_get(fn_decls, fi)
+    let rty: i64 = vec_i64_get(m.fn_ret_ty, fi)
+    let pstart: i64 = vec_i64_get(m.fn_param_start, fi)
+    let pcnt: i64 = vec_i64_get(m.fn_param_cnt, fi)
+    let pstart_ast: i64 = vec_i64_get(p.d_a, di)
+    let entry: i64 = ir_new_block(m, fi)
+    vec_i64_set(m.fn_entry_blk, fi, entry)
+    let st: VecI64 = vec_i64_new()
+    vec_i64_push(st, entry)
+    vec_i64_push(st, 0)
+
+    let ib: IrBuilder = IrBuilder {
+      p: p,
+      m: m,
+      fi: fi,
+      state: st,
+      cur_insts: vec_i64_new(),
+      f_blks: vec_i64_new(),
+      f_starts: vec_i64_new(),
+      f_cnts: vec_i64_new(),
+      stage: vec_i64_new(),
+      entry_insts: vec_i64_new(),
+      entry_blk: entry,
+      var_slot: map_str_i64_new(),
+      var_ty: map_str_i64_new(),
+      var_elem_ty: map_str_i64_new(),
+      var_sec: map_str_i64_new(),
+      secret_slots: vec_i64_new(),
+      brk_stk: vec_i64_new(),
+      cont_stk: vec_i64_new(),
+      fn_ret_ty: rty,
+    }
+
+    for pi in 0..pcnt {
+      let pn: str = vec_str_get(m.fn_param_name, pstart + pi)
+      let pty: i64 = vec_i64_get(m.fn_param_ty, pstart + pi)
+      let psec: i64 = vec_i64_get(m.fn_param_sec, pstart + pi)
+      let pty_s: str = vec_str_get(p.str_b, pstart_ast + pi)
+      let pv: i64 = ir_emit(m, entry, iop_param(), pty, pi, -1, -1, -1, psec, 0, pn, ib.entry_insts)
+      let slot: i64 = ib_alloca_entry(ib, pty, psec)
+      if psec != 0 { vec_i64_push(ib.secret_slots, slot) }
+      ir_emit(m, entry, iop_store(), pty, slot, pv, -1, -1, psec, 0, "", ib.entry_insts)
+      map_str_i64_set(ib.var_slot, pn, slot)
+      map_str_i64_set(ib.var_ty, pn, pty)
+      map_str_i64_set(ib.var_sec, pn, psec)
+      if str_starts_with(pty_s, "[") && str_ends_with(pty_s, "]") {
+        map_str_i64_set(ib.var_elem_ty, pn, axm_arr_elem_ty(pty_s))
+      }
+    }
+
+    ir_lower_stmts(ib, vec_i64_get(p.d_c, di), vec_i64_get(p.d_d, di))
+
+    if ib_term(ib) == 0 {
+      ib_zero_secrets(ib)
+      if rty == irt_void() {
+        ib_emit(ib, iop_ret(), irt_void(), -1, -1, -1, -1, 0, 0, "")
+      } else {
+        let z: i64 = ib_emit(ib, iop_iconst(), rty, 0, 0, -1, -1, 0, 0, "")
+        ib_emit(ib, iop_ret(), rty, z, -1, -1, -1, 0, 0, "")
+      }
+    }
+
+    ib_commit(ib)
+    vec_i64_free(ib.state)
+    vec_i64_free(ib.cur_insts)
+    vec_i64_free(ib.f_blks)
+    vec_i64_free(ib.f_starts)
+    vec_i64_free(ib.f_cnts)
+    vec_i64_free(ib.stage)
+    vec_i64_free(ib.entry_insts)
+    map_str_i64_free(ib.var_slot)
+    map_str_i64_free(ib.var_ty)
+    map_str_i64_free(ib.var_elem_ty)
+    map_str_i64_free(ib.var_sec)
+    vec_i64_free(ib.secret_slots)
+    vec_i64_free(ib.brk_stk)
+    vec_i64_free(ib.cont_stk)
+  }
+
+  vec_i64_free(fn_decls)
+  ir_rebuild_cfg(m)
+  return m
+}
+
+pub fn ir_dump(m: IrModule) -> str {
+  let sb: StrBuf = strbuf_new()
+  let nf: i64 = vec_str_len(m.fn_name)
+  for fi in 0..nf {
+    strbuf_push(sb, "fn ")
+    strbuf_push(sb, vec_str_get(m.fn_name, fi))
+    strbuf_push(sb, " (params=")
+    strbuf_push_i64(sb, vec_i64_get(m.fn_param_cnt, fi))
+    strbuf_push(sb, "):\n")
+    let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
+    let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+    for i in 0..bc {
+      let bid: i64 = vec_i64_get(m.fn_blks, bs + i)
+      if vec_i64_get(m.b_dead, bid) != 0 { continue }
+      strbuf_push(sb, "  bb")
+      strbuf_push_i64(sb, bid)
+      strbuf_push(sb, " (idom=bb")
+      strbuf_push_i64(sb, vec_i64_get(m.b_idom, bid))
+      strbuf_push(sb, "):\n")
+      let is: i64 = vec_i64_get(m.b_inst_start, bid)
+      let ic: i64 = vec_i64_get(m.b_inst_cnt, bid)
+      for k in 0..ic {
+        let iid: i64 = vec_i64_get(m.b_insts, is + k)
+        let op: i64 = vec_i64_get(m.i_op, iid)
+        if op == iop_noop() || (vec_i64_get(m.i_flags, iid) & ifl_dead()) != 0 { continue }
+        strbuf_push(sb, "    ")
+        let dv: i64 = vec_i64_get(m.i_def, iid)
+        if dv >= 0 {
+          strbuf_push(sb, "%")
+          strbuf_push_i64(sb, dv)
+          strbuf_push(sb, " = ")
+        }
+        strbuf_push(sb, iop_name(op))
+        if vec_i64_get(m.i_secret, iid) != 0 { strbuf_push(sb, " [SECRET]") }
+        strbuf_push(sb, " ")
+        strbuf_push_i64(sb, vec_i64_get(m.i_a, iid))
+        strbuf_push(sb, ", ")
+        strbuf_push_i64(sb, vec_i64_get(m.i_b, iid))
+        let c: i64 = vec_i64_get(m.i_c, iid)
+        if c >= 0 {
+          strbuf_push(sb, ", ")
+          strbuf_push_i64(sb, c)
+        }
+        strbuf_push(sb, "\n")
+      }
+    }
+  }
+  let out: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return out
+}

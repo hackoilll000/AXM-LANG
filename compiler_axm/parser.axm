@@ -512,6 +512,52 @@ fn parse_stmt(p: AstPool, t: LexerTokens, file: str) -> i64 {
     return add_stmt(p, sk_for(), st, en, incl, bstart, bcnt, 1, iter, "", ln, cl)
   }
 
+  if at_text(t, "par") && str_eq(peek_text(t, 1), "for") {
+    advance(t)
+    advance(t)
+    let iter: str = peek_text(t, 0)
+    advance(t)
+    expect_text(p, t, file, "in")
+    let st: i64 = parse_expr(p, t, file, 0)
+    let mut incl: i64 = 0
+    if eat_text(t, "..=") {
+      incl = 1
+    } else {
+      expect_text(p, t, file, "..")
+    }
+    let en: i64 = parse_expr(p, t, file, 0)
+    let rsb: StrBuf = strbuf_new()
+    let mut rcnt: i64 = 0
+    while at_text(t, "reduce") {
+      advance(t)
+      expect_text(p, t, file, "(")
+      while peek_kind(t, 0) != tk_eof() && !at_text(t, ")") {
+        let rop: str = peek_text(t, 0)
+        advance(t)
+        expect_text(p, t, file, ":")
+        let rvar: str = peek_text(t, 0)
+        advance(t)
+        if rcnt > 0 { strbuf_push(rsb, ";") }
+        strbuf_push(rsb, rop)
+        strbuf_push(rsb, ":")
+        strbuf_push(rsb, rvar)
+        rcnt = rcnt + 1
+        eat_text(t, ",")
+      }
+      expect_text(p, t, file, ")")
+    }
+    let rspec: str = strbuf_finish(rsb)
+    strbuf_free(rsb)
+    let sc: VecI64 = vec_i64_new()
+    vec_i64_push(sc, 0)
+    vec_i64_push(sc, 0)
+    parse_block(p, t, file, sc)
+    let bstart: i64 = vec_i64_get(sc, 0)
+    let bcnt: i64 = vec_i64_get(sc, 1)
+    vec_i64_free(sc)
+    return add_stmt(p, sk_par_for(), st, en, incl, bstart, bcnt, rcnt, iter, rspec, ln, cl)
+  }
+
   if at_text(t, "for") {
     advance(t)
     let iter: str = peek_text(t, 0)
@@ -915,10 +961,27 @@ pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: 
       if str_eq(at, "compute") { mask = mask + 8 }
       if str_eq(at, "fast_math") { mask = mask + 16 }
       if str_eq(at, "parallel") { mask = mask + 32 }
-      if str_eq(at, "unsafe") { mask = mask + 64 }
+      if str_eq(at, "unsafe") && (mask & 64) == 0 { mask = mask + 64 }
+      if str_eq(at, "kernel") && (mask & 8192) == 0 { mask = mask + 8192 }
       advance(t)
       if eat_text(t, "(") {
-        if str_eq(at, "derive") {
+        if str_eq(at, "kernel") {
+          let mut wg: i64 = 256
+          while peek_kind(t, 0) != tk_eof() && !at_text(t, ")") {
+            let kn: str = peek_text(t, 0)
+            advance(t)
+            if eat_text(t, "=") {
+              let kv: i64 = str_to_i64(peek_text(t, 0))
+              advance(t)
+              if str_eq(kn, "workgroup") && kv > 0 && kv <= 1024 {
+                wg = kv
+              }
+            }
+            eat_text(t, ",")
+          }
+          eat_text(t, ")")
+          mask = (mask & 65535) + wg * 65536
+        } else if str_eq(at, "derive") {
           while peek_kind(t, 0) != tk_eof() && !at_text(t, ")") {
             let dv: str = peek_text(t, 0)
             if str_eq(dv, "SoA") && (mask & 256) == 0 { mask = mask + 256 }
@@ -939,6 +1002,8 @@ pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: 
             }
           }
         }
+      } else if str_eq(at, "kernel") && (mask & 4294901760) == 0 {
+        mask = (mask & 65535) + 64 * 65536
       }
     }
 

@@ -1,0 +1,108 @@
+name: All-Languages Fair CI Benchmark Suite
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 0'
+
+jobs:
+  benchmark-all-langs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system compilers & CLI baselines (gcc, g++, clang, ripgrep, jq, python3, time)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc g++ libomp-dev binutils \
+            ripgrep jq python3 time curl ca-certificates xz-utils
+
+      - name: Install Rust (latest stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Go (latest stable)
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Install Java (OpenJDK 21+)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Node.js (latest LTS)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: npm
+
+      - name: Install Zig (latest stable release)
+        run: |
+          ZIG_URL="$(python3 -c '
+          import json, urllib.request
+          data = json.loads(urllib.request.urlopen("https://ziglang.org/download/index.json").read().decode())
+          stable_keys = [k for k in data.keys() if k != "master"]
+          latest = data[stable_keys[0]]
+          print(latest["x86_64-linux"]["tarball"])
+          ')"
+          curl -fsSL "$ZIG_URL" -o /tmp/zig.tar.xz
+          mkdir -p "$HOME/.local/zig"
+          tar -xf /tmp/zig.tar.xz --strip-components=1 -C "$HOME/.local/zig"
+          rm -f /tmp/zig.tar.xz
+          echo "$HOME/.local/zig" >> "$GITHUB_PATH"
+
+      - name: Install Blood (anomalyco/blood linux-x86_64 if available)
+        run: |
+          set +e
+          BLOOD_URL="$(python3 -c '
+          import json, urllib.request
+          try:
+              req = urllib.request.Request("https://api.github.com/repos/anomalyco/blood/releases/latest", headers={"User-Agent": "axm-ci"})
+              rel = json.loads(urllib.request.urlopen(req, timeout=15).read().decode())
+              for a in rel.get("assets", []):
+                  name = a.get("name", "").lower()
+                  if "linux" in name and ("x86_64" in name or "amd64" in name):
+                      print(a["browser_download_url"])
+                      break
+          except Exception:
+              pass
+          ')"
+          if [ -n "$BLOOD_URL" ]; then
+            curl -fsSL "$BLOOD_URL" -o /tmp/blood_pkg
+            if [ $? -eq 0 ]; then
+              mkdir -p "$HOME/.local/blood"
+              if tar -xf /tmp/blood_pkg -C "$HOME/.local/blood" 2>/dev/null || unzip -q /tmp/blood_pkg -d "$HOME/.local/blood" 2>/dev/null; then
+                find "$HOME/.local/blood" -type f \( -name blood -o -name bloodc \) -exec chmod +x {} \; -exec cp {} "$HOME/.local/blood/" \;
+              else
+                chmod +x /tmp/blood_pkg
+                mv /tmp/blood_pkg "$HOME/.local/blood/blood"
+              fi
+              echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+              echo "BLOOD_STATUS=OK" >> "$GITHUB_ENV"
+            else
+              echo "BLOOD_STATUS=SKIPPED (upstream unavailable)" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "BLOOD_STATUS=SKIPPED (upstream unavailable)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Bootstrap self-hosted AXM compiler (axmc_stage2 == axmc_stage3)
+        run: |
+          npm ci
+          bash scripts/bootstrap.sh
+
+      - name: Run All-Languages Fair Benchmark Suite
+        run: |
+          bash scripts/bench_all_langs.sh
+
+      - name: Upload All-Languages Benchmark Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: axm-all-languages-benchmarks
+          path: |
+            benchmarks/results/all_langs_ci.json
+            benchmarks/results/all_langs_ci.md
+          retention-days: 90
