@@ -44,3 +44,32 @@ pub fn path_join(base: str, rel: str) -> str {
 pub fn time_ms() -> i64 {
   return sys_time_ms()
 }
+
+pub fn clock_ns() -> i64 {
+  return sys_clock_ns()
+}
+
+# PROT_READ=1, PROT_WRITE=2, MAP_PRIVATE=2, MAP_ANONYMOUS=0x20 (32)
+pub fn mmap_anon(len: i64) -> [u8] uses fs.read {
+  return sys_mmap(0, len, 3, 34, -1, 0)
+}
+
+pub fn munmap_region(ptr: [u8], len: i64) -> i64 uses fs.read {
+  return sys_munmap(ptr, len)
+}
+
+pub fn open_file(path: str, flags: i64, mode: i64) -> i64 uses fs.read {
+  return sys_open(path, flags, mode)
+}
+
+pub fn read_fd(fd: i64, buf: [u8], len: i64) -> i64 {
+  return sys_read(fd, buf, len)
+}
+
+pub fn write_fd(fd: i64, buf: [u8], len: i64) -> i64 {
+  return sys_write(fd, buf, len)
+}
+
+pub fn close_fd(fd: i64) -> i64 {
+  return sys_close(fd)
+}

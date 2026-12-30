@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-10.0.0--alpha-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 10.0.0-alpha" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-0.2.0--beta-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 0.2.0-beta" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
   <a href="./bootstrap/stage0-ts/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-250%2F250%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="250/250 TS tests passing" /></a>
   <a href="./.github/workflows/verify-and-bench.yml"><img src="https://github.com/hackoilll000/AXM-LANG/actions/workflows/verify-and-bench.yml/badge.svg" alt="Independent Proof &amp; Fair Benchmarks" /></a>
@@ -21,13 +21,13 @@
   </a>
 </p>
 
-# AXM-LANG (v10.0-alpha — Self-Hosted, Zero-GC, Audit-Verified Zero-Trust Compiler)
+# AXM-LANG (v0.2.0-beta — Zero-C11 Self-Hosted, AI SIMD, Android ARM64 `.so`, Zero-Trust Compiler)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **self-hosting C11- and WebAssembly-backend systems language** created by **Ayush Mondal (TRB FireOps)**. It delivers **C/C++-class native speed and ~14–18 KB stripped binaries**, a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `SHA-256: 02f43900d15e3a0359f003087faea229ee9d5cd1876e8934551f7c0d98aad15d`, `684,840`-byte unstripped / `674,152`-byte stripped native binary with byte-identical `axmc_stage2 === axmc_stage3` `SHA-256: 0e4d2214c7e24680885454300ec76df5670676a487be1d3c91ef0ed99302274b` and zero Node.js/V8 dependencies), **compile-time `mut`/`move` ownership, linear types (`AXM-LIN-303/304`), refinement types (`AXM-REF-401`), compile-time effects (`AXM-EFF-501`)**, **`Secret<T>` taint tracking** (`AXM-SEC-201`), **`-O3`-verified memory wiping** (`movb $0x0,(%rdx)` verified via `objdump -d`), **real RFC 8439 ChaCha20-Poly1305 AEAD**, **NIST FIPS 180-4 SHA-256**, and **250/250 passing Stage-0 tests**.
+**AXM** (`.axm`) is an open-source, offline-first, **zero-C11 self-hosting direct ELF64 (`x86_64` / `AArch64` / `RV64GC`), Android ARM64 `.so`, WebAssembly/WASI, and SPIR-V/WGSL systems language** created by **Ayush Mondal (TRB FireOps)**. Version **`0.2.0-beta`** adds native AVX2+FMA `f32x8` (`vfmadd231ps`), INT8/INT4 GGML Q4_0 dot products (`vpmaddubsw`/`vpmaddwd` and ARM64 NEON/`SDOT`), zero-libc multi-core `par for`, direct `syscall`/`svc #0` OS primitives (`mmap`, `munmap`, `open`, TCP sockets, `clock_gettime`), PIC `ET_DYN` `EM_AARCH64` shared library export (`--target=android-arm64 --emit=so --emit-header`), and 1-line expression-bodied functions (`fn add(a: i64, b: i64) -> i64 = a + b`). It keeps a **bit-exact 3-stage self-hosting bootstrap** (`stage2.c === stage3.c`, `SHA-256: 23c49545d971b2f231c5d0438e08164a1e06c0b200d5e4b1f3da8a7a1a38cf49`, `1,407,352`-byte native binary `axmc_stage2 === axmc_stage3`, `SHA-256: c7035456327060ac9351e7e871251d09065c365ff558df89d447a2d0b91bcef1`, 0 GCC `-Wall -Wextra` warnings, zero Node.js/V8 dependencies), **compile-time `mut`/`move` ownership, linear types (`AXM-LIN-303/304`), refinement types (`AXM-REF-401`), compile-time effects (`AXM-EFF-501`)**, and **`Secret<T>` taint tracking** (`AXM-SEC-201`).
 
 Every claim is backed by runnable verification scripts and GitHub Actions workflows ([`.github/workflows/verify-and-bench.yml`](./.github/workflows/verify-and-bench.yml), [`.github/workflows/release.yml`](./.github/workflows/release.yml)):
 - `bash scripts/bootstrap.sh` — 3-stage self-host fixed-point SHA-256 + `ldd` check

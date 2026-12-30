@@ -867,11 +867,11 @@ fn parse_fn_decl(
   let uses_sb: StrBuf = strbuf_new()
   if eat_text(t, "uses") {
     let mut first_u: bool = true
-    while peek_kind(t, 0) != tk_eof() && !at_text(t, "{") && !at_text(t, "needs") {
+    while peek_kind(t, 0) != tk_eof() && !at_text(t, "{") && !at_text(t, "=") && !at_text(t, "needs") {
       if !first_u { strbuf_push(uses_sb, ",") }
       first_u = false
       let c_sb: StrBuf = strbuf_new()
-      while peek_kind(t, 0) != tk_eof() && !at_text(t, ",") && !at_text(t, "{") && !at_text(t, "needs") {
+      while peek_kind(t, 0) != tk_eof() && !at_text(t, ",") && !at_text(t, "{") && !at_text(t, "=") && !at_text(t, "needs") {
         strbuf_push(c_sb, peek_text(t, 0))
         advance(t)
       }
@@ -899,13 +899,28 @@ fn parse_fn_decl(
   let needs_str: str = strbuf_finish(needs_sb)
   strbuf_free(needs_sb)
 
-  let sc: VecI64 = vec_i64_new()
-  vec_i64_push(sc, 0)
-  vec_i64_push(sc, 0)
-  parse_block(p, t, file, sc)
-  let bs: i64 = vec_i64_get(sc, 0)
-  let bc: i64 = vec_i64_get(sc, 1)
-  vec_i64_free(sc)
+  let mut bs: i64 = 0
+  let mut bc: i64 = 0
+  if eat_text(t, "=") {
+    let eln: i64 = cur_line(t)
+    let ecl: i64 = cur_col(t)
+    let body_e: i64 = parse_expr(p, t, file, 1)
+    eat_semi(t)
+    let mut stmt_k: i64 = sk_return()
+    if str_eq(ret, "void") { stmt_k = sk_expr() }
+    let sid_e: i64 = add_stmt(p, stmt_k, body_e, 0, 0, 0, 0, 0, "", "", eln, ecl)
+    bs = vec_i64_len(p.list_idx)
+    vec_i64_push(p.list_idx, sid_e)
+    bc = 1
+  } else {
+    let sc: VecI64 = vec_i64_new()
+    vec_i64_push(sc, 0)
+    vec_i64_push(sc, 0)
+    parse_block(p, t, file, sc)
+    bs = vec_i64_get(sc, 0)
+    bc = vec_i64_get(sc, 1)
+    vec_i64_free(sc)
+  }
 
   if is_root == 0 && str_eq(name, "main") {
     vec_str_free(pnames)
@@ -1008,6 +1023,16 @@ pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: 
     }
 
     if eat_text(t, "pub") { mask = mask + 1 }
+    if eat_text(t, "export") {
+      if (mask & 16384) == 0 { mask = mask + 16384 }
+      if (mask & 1) == 0 { mask = mask + 1 }
+    }
+    if eat_text(t, "extern") {
+      if peek_kind(t, 0) == tk_str() { advance(t) }
+      if (mask & 16384) == 0 { mask = mask + 16384 }
+      if (mask & 1) == 0 { mask = mask + 1 }
+    }
+    if eat_text(t, "pub") && (mask & 1) == 0 { mask = mask + 1 }
     if eat_text(t, "comptime") { mask = mask + 2 }
     if at_text(t, "linear") && str_eq(peek_text(t, 1), "struct") {
       advance(t)

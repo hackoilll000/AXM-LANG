@@ -134,7 +134,7 @@ fn ra_align8(x: i64) -> i64 {
 }
 
 fn ra_inst_is_call(op: i64) -> bool {
-  if op == iop_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_dot_f64() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_gpu_backend_name() { return true }
+  if op == iop_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_dot_f64() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_gpu_backend_name() || op == iop_dot_i8() || op == iop_dot_i4_q4_0() || (op >= 166 && op <= 177) { return true }
   if op == iop_vec_new() || op == iop_vec_push() || op == iop_vec_free() { return true }
   if op == iop_vec_u8_new() || op == iop_vec_u8_push() || op == iop_vec_u8_free() { return true }
   if op >= iop_simd_memchr() && op <= iop_simd_memmem() { return true }
@@ -294,10 +294,10 @@ fn ra_alloc_fn(m: IrModule, fi: i64, ra: RegAllocResult, callee_gpr: VecI64, cal
             ra_bump_cost(pv, bw, v_cost)
           }
         }
-      } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+      } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() {
         let mut ast: i64 = vec_i64_get(m.i_b, iid)
         let mut acn: i64 = vec_i64_get(m.i_c, iid)
-        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
+        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
         for ai in 0..acn {
           let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
           ra_add_use(m, av, p, istart, iend)
@@ -406,6 +406,18 @@ fn ra_alloc_fn(m: IrModule, fi: i64, ra: RegAllocResult, callee_gpr: VecI64, cal
       if sec != 0 {
         vec_i64_push(ra.sec_spill_offs, frame_off)
         vec_i64_push(ra.sec_spill_sizes, 16)
+        sec_cnt = sec_cnt + 1
+      }
+      continue
+    }
+    if irt_is_vec(ty) {
+      let vsz: i64 = irt_byte_size(ty)
+      frame_off = ra_align8(frame_off) + ra_align8(vsz)
+      vec_i64_set(ra.v_loc_kind, v, loc_spill())
+      vec_i64_set(ra.v_loc_val, v, frame_off)
+      if sec != 0 {
+        vec_i64_push(ra.sec_spill_offs, frame_off)
+        vec_i64_push(ra.sec_spill_sizes, ra_align8(vsz))
         sec_cnt = sec_cnt + 1
       }
       continue

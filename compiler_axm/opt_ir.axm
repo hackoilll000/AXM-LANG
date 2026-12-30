@@ -74,7 +74,7 @@ pub fn opt_uses_a_as_val(op: i64) -> bool {
   if op == iop_rt_flush() || op == iop_rt_argc() { return false }
   if op == iop_gpu_global_id() || op == iop_gpu_local_id() || op == iop_gpu_group_id() || op == iop_gpu_barrier() || op == iop_gpu_backend_name() { return false }
   if op == iop_gpu_dispatch() || op == iop_par_exec() || op == iop_rt_cpu_caps() || op == iop_rt_num_threads() { return false }
-  if op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { return false }
+  if op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_rt_clock_ns() || op == iop_os_mmap() { return false }
   if op == iop_ret() { return true }
   return true
 }
@@ -93,6 +93,9 @@ pub fn opt_uses_b_as_val(op: i64) -> bool {
   if op == iop_vec_u8_push() || op == iop_vec_u8_get() || op == iop_vec_u8_set() { return true }
   if op == iop_raw_load_u8() || op == iop_raw_store_u8() { return true }
   if op == iop_vstore() || op == iop_vadd() || op == iop_vsub() || op == iop_vmul() || op == iop_vfma() || op == iop_par_dot_f64() { return true }
+  if op == iop_v8f32_load() || op == iop_v8f32_store() || op == iop_v8f32_add() || op == iop_v8f32_mul() || op == iop_v8f32_fma() || op == iop_v8f32_max() { return true }
+  if op == iop_dot_i8() || op == iop_dot_i4_q4_0() { return true }
+  if op == iop_net_bind() || op == iop_net_connect() || op == iop_os_munmap() || op == iop_os_socket() || op == iop_os_listen() || op == iop_os_read() || op == iop_os_write() || op == iop_os_open() { return true }
   return false
 }
 
@@ -100,6 +103,8 @@ pub fn opt_uses_c_as_val(op: i64) -> bool {
   if op == iop_simd_memchr() || op == iop_simd_rmemchr() || op == iop_simd_memcmp() || op == iop_simd_memmem() { return true }
   if op == iop_fma() || op == iop_vfma() || op == iop_vec_set() || op == iop_raw_store_i64() { return true }
   if op == iop_vec_u8_set() || op == iop_raw_store_u8() || op == iop_par_dot_f64() { return true }
+  if op == iop_v8f32_store() || op == iop_v8f32_fma() || op == iop_dot_i8() || op == iop_dot_i4_q4_0() { return true }
+  if op == iop_net_bind() || op == iop_net_connect() || op == iop_os_socket() || op == iop_os_read() || op == iop_os_write() || op == iop_os_open() { return true }
   return false
 }
 
@@ -126,10 +131,10 @@ fn opt_apply_rep_fn(m: IrModule, fi: i64, rep: VecI64) -> void {
         }
         continue
       }
-      if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+      if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() {
         let mut ast: i64 = vec_i64_get(m.i_b, iid)
         let mut acn: i64 = vec_i64_get(m.i_c, iid)
-        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() {
           ast = vec_i64_get(m.i_a, iid)
           acn = vec_i64_get(m.i_b, iid)
         }
@@ -421,7 +426,7 @@ fn opt_mem2reg_fn(m: IrModule, fi: i64) -> i64 {
     if opt_is_dead(m, iid) { continue }
     if vec_i64_get(m.i_op, iid) == iop_alloca() {
       let ty: i64 = vec_i64_get(m.i_ty, iid)
-      if ty != irt_void() && ty != irt_struct() && ty != irt_array() && (vec_i64_get(m.i_flags, iid) & ifl_volatile()) == 0 {
+      if ty != irt_void() && ty != irt_struct() && ty != irt_array() && !irt_is_vec(ty) && (vec_i64_get(m.i_flags, iid) & ifl_volatile()) == 0 {
         let vid: i64 = vec_i64_get(m.i_def, iid)
         vec_i64_set(is_cand, vid, 1)
       }
@@ -454,10 +459,10 @@ fn opt_mem2reg_fn(m: IrModule, fi: i64) -> i64 {
         }
         continue
       }
-      if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+      if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() {
         let mut ast: i64 = vec_i64_get(m.i_b, iid)
         let mut acn: i64 = vec_i64_get(m.i_c, iid)
-        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
+        if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
         for ai in 0..acn {
           let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
           if av >= 0 && av < nv { vec_i64_set(is_cand, av, 0) }
@@ -1524,10 +1529,10 @@ fn opt_dce_fn(m: IrModule, fi: i64) -> i64 {
       for pi in 0..pc {
         opt_dce_mark_val(m, fi, vec_i64_get(m.phi_val_pool, ps + pi), nv, live, work)
       }
-    } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+    } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() {
       let mut ast: i64 = vec_i64_get(m.i_b, iid)
       let mut acn: i64 = vec_i64_get(m.i_c, iid)
-      if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
+      if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
       for ai in 0..acn {
         opt_dce_mark_val(m, fi, vec_i64_get(m.arg_pool, ast + ai), nv, live, work)
       }
@@ -1682,7 +1687,7 @@ fn opt_vec_hoist_fn(m: IrModule, fi: i64) -> i64 {
           if op == iop_vec_push() || op == iop_vec_free() || op == iop_vec_u8_push() || op == iop_vec_u8_free() {
             safe = false
           }
-          if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_rt_free() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+          if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_rt_free() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() || op == iop_dot_i8() || op == iop_dot_i4_q4_0() || (op >= 166 && op <= 177) {
             safe = false
           }
           if op == iop_vec_get() || op == iop_vec_set() || op == iop_vec_u8_get() || op == iop_vec_u8_set() {

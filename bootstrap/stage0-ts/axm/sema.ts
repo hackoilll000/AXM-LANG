@@ -27,7 +27,7 @@ export interface SemaReport {
 }
 
 const CALL_CAPABILITY_MAP: Array<{ pattern: RegExp; cap: string; label: string }> = [
-  { pattern: /\b(http\.|fetch\(|net\.|net_tcp_connect\(|net_tcp_listen\(|net_tcp_accept\(|net_send\(|net_recv\(|net_http_get\(|net_tcp_close\(|async_http_serve\(|async_http_serve_n\(|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
+  { pattern: /\b(http\.|fetch\(|net\.|net_tcp_connect\(|net_tcp_listen\(|net_tcp_accept\(|net_send\(|net_recv\(|net_http_get\(|net_tcp_close\(|net_socket\(|net_bind|net_listen\(|net_accept\(|net_connect|net_read\(|net_write\(|net_close\(|async_http_serve\(|async_http_serve_n\(|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
   { pattern: /\b(fs\.read|fs\.exists|fs\.file_size|read_file\(|fs_read_file\(|fs_exists\(|fs_file_size\(|std\.fs\.read)/gi, cap: 'fs.read', label: 'Filesystem read' },
   { pattern: /\b(fs\.write|write_file\(|fs_write_file\(|std\.fs\.write|std\.vault\.commit)/gi, cap: 'fs.write', label: 'Filesystem write' },
   { pattern: /\b(std\.sys\.env|env\.get\()/gi, cap: 'env', label: 'Environment variable read' },
@@ -901,6 +901,7 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'fs_read_file', 'fs_write_file', 'fs_write_u8_vec', 'fs_chmod_exec', 'fs_exists', 'fs_file_size', 'fs_mmap_read', 'fs_mmap_close',
   'i64_mulh', 'u64_mulh', 'u64_shr', 'f64_str_to_bits',
   'net_tcp_listen', 'net_tcp_accept', 'net_tcp_connect', 'net_send', 'net_recv', 'net_tcp_close', 'net_http_get',
+  'net_socket', 'net_bind', 'net_bind_ipv4', 'net_listen', 'net_accept', 'net_connect', 'net_connect_ipv4', 'net_read', 'net_write', 'net_close',
   'json_get_str', 'json_get_i64', 'json_has_key', 'json_is_valid', 'json_has_path', 'json_get_val_as_str', 'json_get_path_as_str',
   'json_slice_is_valid', 'json_slice_match_path', 'json_slice_scan_record', 'json_slice_find_val_end',
   'result_ok_i64', 'result_err_i64', 'result_is_ok_i64', 'result_unwrap_i64',
@@ -912,8 +913,9 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'BitSet', 'bitset_new', 'bitset_fill', 'bitset_get', 'bitset_set', 'bitset_clear', 'bitset_popcount', 'bitset_popcount_range', 'bitset_free',
   'ChanI64', 'chan_i64_new', 'chan_i64_try_send', 'chan_i64_try_recv', 'chan_i64_len', 'chan_i64_free',
   'f64x4', 'f64x4_splat', 'f64x4_load', 'f64x4_store', 'f64x4_add', 'f64x4_mul', 'f64x4_fma', 'f64x4_sqrt', 'f64x4_hsum',
-  'f32x8', 'f32x8_splat', 'f32x8_load', 'f32x8_store', 'f32x8_add', 'f32x8_mul', 'f32x8_fma', 'f32x8_sqrt', 'f32x8_hsum',
+  'f32x8', 'f32x8_splat', 'f32x8_load', 'f32x8_store', 'f32x8_add', 'f32x8_mul', 'f32x8_fma', 'f32x8_max', 'f32x8_sqrt', 'f32x8_hsum',
   'i32x8', 'i32x8_splat', 'i32x8_load', 'i32x8_store', 'i32x8_add', 'i32x8_mul', 'i32x8_hsum',
+  'dot_i8', 'dot_i4_q4_0', 'dot_i4_i8', 'buf_get_i8', 'buf_get_u8', 'buf_set_i8', 'buf_set_u8',
   'async_http_serve', 'async_http_serve_n',
   'soa_alloc', 'soa_free',
   'region_alloc_f64', 'region_alloc_f32', 'region_alloc_i64', 'region_alloc_i32', 'region_alloc_u8',
@@ -922,6 +924,7 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'StrBuf', 'strbuf_new', 'strbuf_with_capacity', 'strbuf_push', 'strbuf_push_char', 'strbuf_push_i64', 'strbuf_clear', 'strbuf_len', 'strbuf_finish', 'strbuf_free',
   'str_char_at', 'str_substr', 'str_concat', 'str_index_of', 'i64_to_str', 'char_to_str', 'str_to_i64',
   'sys_argc', 'sys_argv', 'sys_exec', 'sys_getenv', 'sys_eprintln', 'sys_eprint', 'sys_print_raw', 'sys_tmp_path', 'sys_remove_file', 'sys_path_dir', 'sys_path_join', 'sys_time_ms', 'sys_time_us',
+  'sys_clock_ns', 'sys_mmap', 'sys_munmap', 'sys_open', 'sys_read', 'sys_write', 'sys_close', 'sys_socket', 'sys_listen', 'sys_accept',
 ]);
 
 function findClosestSymbol(target: string, scope: Set<string>, globals: Set<string>): string | null {

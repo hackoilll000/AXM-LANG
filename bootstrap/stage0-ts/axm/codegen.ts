@@ -1021,11 +1021,14 @@ export function emitC11WithDiagnostics(
       if (name === 'chan_i64_try_recv' || name === 'chan_i64_len') return 'int64_t';
       if (name === 'f64x4_splat' || name === 'f64x4_load' || name === 'f64x4_add' || name === 'f64x4_mul' || name === 'f64x4_fma' || name === 'f64x4_sqrt') return 'axm_f64x4';
       if (name === 'f64x4_hsum') return 'double';
-      if (name === 'f32x8_splat' || name === 'f32x8_load' || name === 'f32x8_add' || name === 'f32x8_mul' || name === 'f32x8_fma' || name === 'f32x8_sqrt') return 'axm_f32x8';
+      if (name === 'f32x8_splat' || name === 'f32x8_load' || name === 'f32x8_add' || name === 'f32x8_mul' || name === 'f32x8_fma' || name === 'f32x8_max' || name === 'f32x8_sqrt') return 'axm_f32x8';
       if (name === 'f32x8_hsum') return 'float';
       if (name === 'i32x8_splat' || name === 'i32x8_load' || name === 'i32x8_add' || name === 'i32x8_mul') return 'axm_i32x8';
       if (name === 'i32x8_hsum') return 'int32_t';
-      if (name === 'f64x4_store' || name === 'f32x8_store' || name === 'i32x8_store') return 'void';
+      if (name === 'f64x4_store' || name === 'f32x8_store' || name === 'i32x8_store' || name === 'buf_set_i8' || name === 'buf_set_u8') return 'void';
+      if (name === 'dot_i8' || name === 'dot_i4_q4_0' || name === 'dot_i4_i8' || name === 'buf_get_i8' || name === 'buf_get_u8') return 'int64_t';
+      if (name === 'sys_mmap') return 'uint8_t *';
+      if (name === 'sys_clock_ns' || name === 'sys_munmap' || name === 'sys_open' || name === 'sys_read' || name === 'sys_write' || name === 'sys_close' || name === 'sys_socket' || name === 'sys_listen' || name === 'sys_accept' || name === 'net_socket' || name === 'net_bind' || name === 'net_bind_ipv4' || name === 'net_listen' || name === 'net_accept' || name === 'net_connect' || name === 'net_connect_ipv4' || name === 'net_read' || name === 'net_write' || name === 'net_close') return 'int64_t';
       if (name === 'async_http_serve' || name === 'async_http_serve_n') return 'int32_t';
       if (name === 'fma') return 'double';
       if (name === 'fmaf') return 'float';
@@ -1390,6 +1393,25 @@ export function emitC11WithDiagnostics(
           if (fn === 'sys_path_join') return `axm_sys_path_join(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_time_ms') return 'axm_sys_time_ms()';
           if (fn === 'sys_time_us') return 'axm_sys_time_us()';
+          if (fn === 'sys_clock_ns') return 'axm_sys_clock_ns()';
+          if (fn === 'sys_mmap') return `axm_sys_mmap((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[3], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[4], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[5], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_munmap') return `axm_sys_munmap(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_open') return `axm_sys_open(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_read' || fn === 'net_read') return `axm_rt_raw_read((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_write' || fn === 'net_write') return `axm_rt_raw_write((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_close' || fn === 'net_close') return `axm_rt_raw_close((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_socket' || fn === 'net_socket') return `axm_rt_raw_socket((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'net_bind' || fn === 'net_bind_ipv4') return `axm_rt_raw_bind_ipv4((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'net_connect' || fn === 'net_connect_ipv4') return `axm_rt_raw_connect_ipv4((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_listen' || fn === 'net_listen') return `axm_rt_raw_listen((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sys_accept' || fn === 'net_accept') return `axm_rt_raw_accept((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'dot_i8') return `axm_dot_i8(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'dot_i4_q4_0' || fn === 'dot_i4_i8') return `axm_dot_i4_q4_0(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'buf_get_i8') return `axm_buf_get_i8(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'buf_get_u8') return `axm_buf_get_u8(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'buf_set_i8') return `axm_buf_set_i8(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'buf_set_u8') return `axm_buf_set_u8(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'f32x8_max') return `axm_f32x8_max(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           // Open-addressed FNV-1a HashMap builtins (v5.0)
           if (fn === 'map_str_i64_new') return 'axm_map_str_i64_new()';
           if (fn === 'map_str_i64_set') return `axm_map_str_i64_set(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
@@ -2951,6 +2973,7 @@ export function emitC11WithDiagnostics(
       'static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_add(axm_f32x8 a, axm_f32x8 b) { return a + b; }',
       'static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_mul(axm_f32x8 a, axm_f32x8 b) { return a * b; }',
       'static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_fma(axm_f32x8 a, axm_f32x8 b, axm_f32x8 c) { return a * b + c; }',
+      'static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_max(axm_f32x8 a, axm_f32x8 b) { axm_f32x8 r = { a[0]>b[0]?a[0]:b[0], a[1]>b[1]?a[1]:b[1], a[2]>b[2]?a[2]:b[2], a[3]>b[3]?a[3]:b[3], a[4]>b[4]?a[4]:b[4], a[5]>b[5]?a[5]:b[5], a[6]>b[6]?a[6]:b[6], a[7]>b[7]?a[7]:b[7] }; return r; }',
       'static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_sqrt(axm_f32x8 a) { axm_f32x8 r = { sqrtf(a[0]), sqrtf(a[1]), sqrtf(a[2]), sqrtf(a[3]), sqrtf(a[4]), sqrtf(a[5]), sqrtf(a[6]), sqrtf(a[7]) }; return r; }',
       'static AXM_FORCE_INLINE float axm_f32x8_hsum(axm_f32x8 a) { return ((a[0] + a[1]) + (a[2] + a[3])) + ((a[4] + a[5]) + (a[6] + a[7])); }',
       'static AXM_FORCE_INLINE axm_i32x8 axm_i32x8_splat(int32_t v) { axm_i32x8 r = { v, v, v, v, v, v, v, v }; return r; }',
@@ -2977,6 +3000,7 @@ export function emitC11WithDiagnostics(
       'static inline axm_f32x8 axm_f32x8_add(axm_f32x8 a, axm_f32x8 b) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]+b.v[i]; return r; }',
       'static inline axm_f32x8 axm_f32x8_mul(axm_f32x8 a, axm_f32x8 b) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]*b.v[i]; return r; }',
       'static inline axm_f32x8 axm_f32x8_fma(axm_f32x8 a, axm_f32x8 b, axm_f32x8 c) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]*b.v[i]+c.v[i]; return r; }',
+      'static inline axm_f32x8 axm_f32x8_max(axm_f32x8 a, axm_f32x8 b) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]>b.v[i]?a.v[i]:b.v[i]; return r; }',
       'static inline axm_f32x8 axm_f32x8_sqrt(axm_f32x8 a) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=sqrtf(a.v[i]); return r; }',
       'static inline float axm_f32x8_hsum(axm_f32x8 a) { float s=0; for (int i=0;i<8;i++) s+=a.v[i]; return s; }',
       'static inline axm_i32x8 axm_i32x8_splat(int32_t s) { axm_i32x8 r = {{s,s,s,s,s,s,s,s}}; return r; }',
@@ -3591,6 +3615,43 @@ export function emitC11WithDiagnostics(
       '    return (int64_t)((clock() * 1000LL) / CLOCKS_PER_SEC);',
       '#endif',
       '}',
+      ''
+    );
+  }
+  if (usesAny(['axm_sys_clock_ns', 'axm_sys_mmap', 'axm_sys_munmap', 'axm_sys_open', 'axm_rt_raw_'])) {
+    shimLines.push(
+      '#if defined(__unix__) || defined(__APPLE__)',
+      '#include <unistd.h>',
+      '#include <fcntl.h>',
+      '#include <sys/mman.h>',
+      '#include <sys/socket.h>',
+      '#include <netinet/in.h>',
+      '#include <arpa/inet.h>',
+      '#include <time.h>',
+      '#endif',
+      'static inline int64_t axm_sys_clock_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec; }',
+      'static inline uint8_t *axm_sys_mmap(int64_t addr, int64_t len, int64_t prot, int64_t flags, int64_t fd, int64_t off) { return (uint8_t *)mmap((void *)(uintptr_t)addr, (size_t)len, (int)prot, (int)flags, (int)fd, (off_t)off); }',
+      'static inline int64_t axm_sys_munmap(const void *addr, int64_t len) { return (int64_t)munmap((void *)addr, (size_t)len); }',
+      'static inline int64_t axm_sys_open(const char *p, int64_t fl, int64_t md) { return (int64_t)open(p, (int)fl, (mode_t)md); }',
+      'static inline int64_t axm_rt_raw_read(int64_t fd, void *buf, int64_t len) { return (int64_t)read((int)fd, buf, (size_t)len); }',
+      'static inline int64_t axm_rt_raw_write(int64_t fd, const void *buf, int64_t len) { return (int64_t)write((int)fd, buf, (size_t)len); }',
+      'static inline int64_t axm_rt_raw_close(int64_t fd) { return (int64_t)close((int)fd); }',
+      'static inline int64_t axm_rt_raw_socket(int64_t d, int64_t t, int64_t p) { return (int64_t)socket((int)d, (int)t, (int)p); }',
+      'static inline int64_t axm_rt_raw_bind_ipv4(int64_t fd, int64_t ip, int64_t port) { int one=1; setsockopt((int)fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)); struct sockaddr_in a; memset(&a, 0, sizeof(a)); a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = (uint32_t)ip; return (int64_t)bind((int)fd, (struct sockaddr *)&a, sizeof(a)); }',
+      'static inline int64_t axm_rt_raw_connect_ipv4(int64_t fd, int64_t ip, int64_t port) { struct sockaddr_in a; memset(&a, 0, sizeof(a)); a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = (uint32_t)ip; return (int64_t)connect((int)fd, (struct sockaddr *)&a, sizeof(a)); }',
+      'static inline int64_t axm_rt_raw_listen(int64_t fd, int64_t bl) { return (int64_t)listen((int)fd, (int)bl); }',
+      'static inline int64_t axm_rt_raw_accept(int64_t fd) { return (int64_t)accept((int)fd, NULL, NULL); }',
+      ''
+    );
+  }
+  if (usesAny(['axm_dot_i8', 'axm_dot_i4_q4_0', 'axm_buf_'])) {
+    shimLines.push(
+      'static inline int64_t axm_dot_i8(const void *a, const void *b, int64_t n) { const int8_t *pa = (const int8_t *)a; const int8_t *pb = (const int8_t *)b; int64_t s = 0; for (int64_t i = 0; i < n; i++) s += (int64_t)pa[i] * (int64_t)pb[i]; return s; }',
+      'static inline int64_t axm_dot_i4_q4_0(const void *q, const void *x, int64_t n) { const uint8_t *pq = (const uint8_t *)q; const int8_t *px = (const int8_t *)x; int64_t s = 0; for (int64_t i = 0; i < n; i++) { uint8_t byte = pq[(i >> 5) * 16 + (i & 15)]; int32_t nib = (i & 31) < 16 ? (int32_t)(byte & 0xF) : (int32_t)(byte >> 4); s += (int64_t)(nib - 8) * (int64_t)px[i]; } return s; }',
+      'static inline int64_t axm_buf_get_i8(const void *p, int64_t i) { return (int64_t)((const int8_t *)p)[i]; }',
+      'static inline int64_t axm_buf_get_u8(const void *p, int64_t i) { return (int64_t)((const uint8_t *)p)[i]; }',
+      'static inline void axm_buf_set_i8(void *p, int64_t i, int64_t v) { ((int8_t *)p)[i] = (int8_t)v; }',
+      'static inline void axm_buf_set_u8(void *p, int64_t i, int64_t v) { ((uint8_t *)p)[i] = (uint8_t)v; }',
       ''
     );
   }

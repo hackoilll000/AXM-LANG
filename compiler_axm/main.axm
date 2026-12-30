@@ -17,12 +17,12 @@ import "codegen_wasm"
 import "codegen_gpu"
 
 fn print_usage() -> void {
-  io.print("axmc 0.1.0-beta (test-11) — Zero-C11 Self-Hosted AXM-LANG Compiler (AYUSH MONDAL / Apache-2.0)")
-  io.print("Backends: direct ELF64 (native-x64, native-arm64, native-riscv64), wasm (--wasi|--freestanding), c11 (oracle)")
+  io.print("axmc 0.2.0-beta — Zero-C11 Self-Hosted AXM-LANG Compiler (AYUSH MONDAL / Apache-2.0)")
+  io.print("Backends: direct ELF64 (native-x64, native-arm64, android-arm64, native-riscv64), wasm (--wasi|--freestanding), spirv, wgsl, c11 (oracle)")
   io.print("Usage:")
   io.print("  axmc version")
   io.print("  axmc check <file.axm> [--incremental] [--toml=<path>] [--format=json]")
-  io.print("  axmc build <file.axm> [--target=native-x64|native-arm64|native-riscv64|wasm|spirv|wgsl|c11] [--opt=0|1|2|3] [--release|--debug] [--wasi|--freestanding] [--emit-ir=<out.ir>] [--emit-spirv=<out.spv>] [--emit-wgsl=<out.wgsl>] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>] [--format=json]")
+  io.print("  axmc build <file.axm> [--target=native-x64|native-arm64|android-arm64|native-riscv64|wasm|spirv|wgsl|c11] [--emit=elf|so] [--emit-header=<out.h>] [--opt=0|1|2|3] [--release|--debug] [--wasi|--freestanding] [--emit-ir=<out.ir>] [--emit-spirv=<out.spv>] [--emit-wgsl=<out.wgsl>] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>] [--format=json]")
   io.print("  axmc run <file.axm> [--target=native-x64|c11] [--opt=0|1|2|3] [--release|--debug] [--toml=<path>]")
   io.print("  axmc fmt <file.axm> [--check] [--write] [--format=json]")
   io.print("  axmc test <file.axm> [--changed] [--prop] [--runs=<N>] [--replay=<seed>] [--toml=<path>]")
@@ -31,9 +31,9 @@ fn print_usage() -> void {
 
 fn print_guide(topic: str) -> i64 {
   if str_eq(topic, "") || str_eq(topic, "overview") {
-    sys_print_raw("AXM-LANG 0.1.0-beta (test-11) Offline Guide (zero-C11 self-hosted native compiler)\n")
+    sys_print_raw("AXM-LANG 0.2.0-beta Offline Guide (zero-C11 self-hosted native compiler)\n")
     sys_print_raw("Default backend: direct AXM-IR -> linear-scan regalloc -> standalone zero-libc ELF64.\n")
-    sys_print_raw("Targets: native-x64 (default), native-arm64, native-riscv64, wasm (--wasi|--freestanding), c11 (differential oracle).\n\n")
+    sys_print_raw("Targets: native-x64 (default), native-arm64, android-arm64 (--emit=so), native-riscv64, wasm (--wasi|--freestanding), spirv, wgsl, c11 (oracle).\n\n")
     sys_print_raw("Topics (run: axmc guide <topic>):\n")
     sys_print_raw("  syntax   - Types, functions, control flow, strings, structs, imports\n")
     sys_print_raw("  memory   - Zero-GC ownership, borrows, moves, linear types\n")
@@ -1534,7 +1534,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
 
   let cmd: str = sys_argv(1)
   if str_eq(cmd, "version") || str_eq(cmd, "--version") || str_eq(cmd, "-V") {
-    io.print("axmc 0.1.0-beta (test-11, zero-C11 direct ELF64 + Wasm/WASI)")
+    io.print("axmc 0.2.0-beta (zero-C11 direct ELF64 + Android ARM64 .so + Wasm/WASI)")
     return 0
   }
   if str_eq(cmd, "--help") || str_eq(cmd, "-h") || str_eq(cmd, "help") {
@@ -1555,6 +1555,8 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   let mut emit_ir_path: str = ""
   let mut emit_spirv_path: str = ""
   let mut emit_wgsl_path: str = ""
+  let mut emit_header_path: str = ""
+  let mut emit_so: i64 = 0
   let mut toml_path: str = ""
   let mut target: str = "native-x64"
   let mut opt_level: i64 = -1
@@ -1677,6 +1679,31 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     }
     if str_eq(a, "--emit-wgsl") && (ai + 1) < argc {
       emit_wgsl_path = sys_argv(ai + 1)
+      ai = ai + 2
+      continue
+    }
+    if str_starts_with(a, "--emit-header=") {
+      emit_header_path = str_substr(a, 14, str_len(a))
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--emit-header") && (ai + 1) < argc {
+      emit_header_path = sys_argv(ai + 1)
+      ai = ai + 2
+      continue
+    }
+    if str_eq(a, "--emit=so") {
+      emit_so = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--emit=elf") {
+      emit_so = 0
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--emit") && (ai + 1) < argc {
+      if str_eq(sys_argv(ai + 1), "so") { emit_so = 1 } else { emit_so = 0 }
       ai = ai + 2
       continue
     }
@@ -1950,13 +1977,18 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
   let is_spirv: bool = str_eq(target, "spirv")
   let is_wgsl: bool = str_eq(target, "wgsl")
   let is_x64: bool = str_eq(target, "native-x64")
-  let is_arm64: bool = str_eq(target, "native-arm64")
+  let is_android_arm64: bool = str_eq(target, "android-arm64")
+  let is_arm64: bool = str_eq(target, "native-arm64") || is_android_arm64
   let is_rv64: bool = str_eq(target, "native-riscv64")
   let is_c11: bool = str_eq(target, "c11")
 
   if !is_wasm && !is_spirv && !is_wgsl && !is_x64 && !is_arm64 && !is_rv64 && !is_c11 {
     sys_eprintln(str_concat("error: unknown target: ", target))
     return 2
+  }
+
+  if !str_eq(emit_header_path, "") {
+    fs_write_file(emit_header_path, emit_c_header(pool))
   }
 
   # Pure AXM-IR pipeline (ZERO C11 / ZERO gcc / ZERO clang / ZERO as / ZERO ld)
@@ -2065,14 +2097,17 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc {
     let ra: RegAllocResult = ra_allocate_module(ir_mod, arch_id)
 
     let mut bin_target: str = out_bin
+    let want_so: bool = emit_so != 0 || (is_android_arm64 && str_ends_with(bin_target, ".so"))
     if str_eq(cmd, "run") {
       bin_target = sys_tmp_path("axmc_run")
     } else if str_eq(bin_target, "") {
-      bin_target = stem_no_ext(input_file)
+      if want_so { bin_target = str_concat(stem_no_ext(input_file), ".so") }
+      else { bin_target = stem_no_ext(input_file) }
     }
 
     let mut ok_elf: bool = false
     if is_x64 { ok_elf = emit_x64_elf(ir_mod, ra, bin_target) }
+    else if is_arm64 && want_so { ok_elf = emit_arm64_so(ir_mod, ra, bin_target) }
     else if is_arm64 { ok_elf = emit_arm64_elf(ir_mod, ra, bin_target) }
     else { ok_elf = emit_riscv64_elf(ir_mod, ra, bin_target) }
     if !ok_elf {

@@ -140,6 +140,9 @@ fn x_st_u8_base(b: VecI64, base: i64, disp: i64, src: i64) -> void {
 fn x_ld_i32_base(b: VecI64, dst: i64, base: i64, disp: i64) -> void {
   x_rex(b, 1, dst >> 3, 0, base >> 3); x_u8(b, 0x63); x_disp_base(b, dst, base, disp)
 }
+fn x_ld_u32_base(b: VecI64, dst: i64, base: i64, disp: i64) -> void {
+  x_rex(b, 0, dst >> 3, 0, base >> 3); x_u8(b, 0x8B); x_disp_base(b, dst, base, disp)
+}
 fn x_st_i32_base(b: VecI64, base: i64, disp: i64, src: i64) -> void {
   x_rex(b, 0, src >> 3, 0, base >> 3); x_u8(b, 0x89); x_disp_base(b, src, base, disp)
 }
@@ -373,13 +376,26 @@ fn x_movq_rx(b: VecI64, gpr: i64, xmm: i64) -> void {
 fn x_movsd_xx(b: VecI64, dst: i64, src: i64) -> void { if dst != src { x_sse_xx(b, 0xF2, 0x10, dst, src) } }
 fn x_xorpd_xx(b: VecI64, dst: i64, src: i64) -> void { x_sse_xx(b, 0x66, 0x57, dst, src) }
 fn x_sse_sd(b: VecI64, op2: i64, dst: i64, src: i64) -> void { x_sse_xx(b, 0xF2, op2, dst, src) }
+fn x_sse_ss(b: VecI64, op2: i64, dst: i64, src: i64) -> void { x_sse_xx(b, 0xF3, op2, dst, src) }
+fn x_cvtss2sd(b: VecI64, dst: i64, src: i64) -> void { x_sse_xx(b, 0xF3, 0x5A, dst, src) }
+fn x_cvtsd2ss(b: VecI64, dst: i64, src: i64) -> void { x_sse_xx(b, 0xF2, 0x5A, dst, src) }
 fn x_cvtsi2sd(b: VecI64, xmm: i64, gpr: i64) -> void {
   x_u8(b, 0xF2); x_rex_force(b, 1, xmm >> 3, 0, gpr >> 3); x_u8(b, 0x0F); x_u8(b, 0x2A); x_modrm(b, 3, xmm, gpr)
+}
+fn x_cvtsi2ss(b: VecI64, xmm: i64, gpr: i64) -> void {
+  x_u8(b, 0xF3); x_rex_force(b, 1, xmm >> 3, 0, gpr >> 3); x_u8(b, 0x0F); x_u8(b, 0x2A); x_modrm(b, 3, xmm, gpr)
 }
 fn x_cvttsd2si(b: VecI64, gpr: i64, xmm: i64) -> void {
   x_u8(b, 0xF2); x_rex_force(b, 1, gpr >> 3, 0, xmm >> 3); x_u8(b, 0x0F); x_u8(b, 0x2C); x_modrm(b, 3, gpr, xmm)
 }
+fn x_cvttss2si(b: VecI64, gpr: i64, xmm: i64) -> void {
+  x_u8(b, 0xF3); x_rex_force(b, 1, gpr >> 3, 0, xmm >> 3); x_u8(b, 0x0F); x_u8(b, 0x2C); x_modrm(b, 3, gpr, xmm)
+}
 fn x_ucomisd(b: VecI64, a: i64, c: i64) -> void { x_sse_xx(b, 0x66, 0x2E, a, c) }
+fn x_ucomiss(b: VecI64, a: i64, c: i64) -> void {
+  if a >= 8 || c >= 8 { x_rex_force(b, 0, a >> 3, 0, c >> 3) }
+  x_u8(b, 0x0F); x_u8(b, 0x2E); x_modrm(b, 3, a, c)
+}
 fn x_movdqu_load(b: VecI64, xmm: i64, base: i64) -> void { x_sse_mem(b, 0xF3, 0x6F, xmm, base, 0) }
 fn x_pcmpeqb(b: VecI64, dst: i64, src: i64) -> void { x_sse_xx(b, 0x66, 0x74, dst, src) }
 fn x_pmovmskb(b: VecI64, gpr: i64, xmm: i64) -> void { x_sse_xx(b, 0x66, 0xD7, gpr, xmm) }
@@ -1250,7 +1266,7 @@ fn x_emit_runtime(ctx: X64Ctx) -> void {
   x_bss_ld(ctx, 0, 65800)
   x_cmp_ri(b, 0, 1)
   let px_inline1: i64 = x_jcc_rel32(b, 0xE)
-  x_cmp_ri(b, 3, 4096)
+  x_cmp_ri(b, 3, 1024)
   let px_inline2: i64 = x_jcc_rel32(b, 0xC)
   x_push(b, 0); x_emit_call_rt(ctx, 26); x_pop(b, 0)
   x_bss_st(ctx, 65832, 12); x_bss_st(ctx, 65840, 15)
@@ -1596,6 +1612,94 @@ fn x_emit_runtime(ctx: X64Ctx) -> void {
   x_patch_rel32(b, bn_sse, vec_i64_len(b))
   x_emit_ro_addr(ctx, 0, vec_i64_get(ctx.backend_ro_ids, 1))
   x_ret(b)
+
+  # [36] __axm_rt_dot_i8(rdi=a, rsi=b, rdx=n) -> rax (AVX2 vpmaddubsw/vpmaddwd exact)
+  vec_i64_set(ctx.rt_off, 36, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792)
+  x_ld_base(b, 0, 10, 0)
+  x_and_ri(b, 0, 2)
+  let di8_fb: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_hex(b, "c5fdefc0c5cdeff6b801000100c5f96ee8c4e27d58edb880808080c5f96ef8c4e27d58ffc4413defc031c94989d04983e0e04c39c17d40c5fe6f0c0fc5fe6f140ec4e27d1cd9c4e26d08e1c4e26504dcc5e5f5ddc5fdfec3c575dbcac5f574cfc5ed74d7c5f5dbcac4c175f6c8c5cdd4f14883c120ebbbc4e37d39c101c4e27d25c0c4e27d25c9c5fdd4c1c4e37d39c101c5f9d4c1c5f970c8eec5f9d4c1c4e1f97ec0c4e37d39f101c5c9d4f1c5f970ceeec5c9d4f1c4c1f97ef14d85c97424504c89c84531d249c7c3ff0000004989d031d249f7f348c1e00f4989c14c89c2584c01c84839d17d164c0fbe0c0f4c0fbe140e4d0fafca4c01c848ffc1ebe5c5f877c3")
+  x_patch_rel32(b, di8_fb, vec_i64_len(b))
+  x_emit_hex(b, "31c031c94839d17d164c0fbe040f4c0fbe0c0e4d0fafc14c01c048ffc1ebe5c3")
+
+  # [37] __axm_rt_dot_i4_q4_0(rdi=q4, rsi=x, rdx=n) -> rax (AVX2 vpmaddubsw/vpmaddwd)
+  vec_i64_set(ctx.rt_off, 37, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792)
+  x_ld_base(b, 0, 10, 0)
+  x_and_ri(b, 0, 2)
+  let di4_fb: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_hex(b, "c5fdefc0c5f5efc9b80f0f0f0fc5f96ee8c4e27d58edb801010101c5f96ef0c4e27d58f6b801000100c5f96ef8c4e27d58ff31c94989d04983e0e04c39c17d444989c949d1e9c4a17a6f140fc5e9dbddc5d971d204c5d9dbe5c4e36538d401c5fe6f1c0ec4e26d04e3c5ddf5e7c5fdfec4c4e24d04e3c5ddf5e7c5f5fecc4883c120ebb7c4e37d39c201c4e27d25c0c4e27d25d2c5fdd4c2c4e37d39c201c5f9d4c2c5f970d0eec5f9d4c2c4e1f97ec0c4e37d39ca01c4e27d25c9c4e27d25d2c5f5d4cac4e37d39ca01c5f1d4cac5f970d1eec5f1d4cac4c1f97ec949c1e1034c29c84839d17d4a4989c94983e11f4989ca4983e2e049d1ea4983f9107c124983e9104d01ca460fb61c1741c1eb04eb0c4d01ca460fb61c174183e30f4983eb084c0fbe0c0e4d0fafd94c01d848ffc1ebb1c5f877c3")
+  x_patch_rel32(b, di4_fb, vec_i64_len(b))
+  x_emit_hex(b, "31c031c94839d17d4a4989c94983e11f4989ca4983e2e049d1ea4983f9107c124983e9104d01ca460fb61c1741c1eb04eb0c4d01ca460fb61c174183e30f4983eb084c0fbe0c0e4d0fafd94c01d848ffc1ebb1c3")
+
+  # [38] __axm_rt_v8f32_splat(rdi=out, xmm0=val)
+  vec_i64_set(ctx.rt_off, 38, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792); x_ld_base(b, 0, 10, 0); x_and_ri(b, 0, 2)
+  let vs_fb: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_hex(b, "c4e27d18c0c5fc1107c5f877c3")
+  x_patch_rel32(b, vs_fb, vec_i64_len(b))
+  x_emit_hex(b, "0fc6c0000f11070f114710c3")
+
+  # [39] __axm_rt_v8f32_add(rdi=out, rsi=a, rdx=b)
+  vec_i64_set(ctx.rt_off, 39, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792); x_ld_base(b, 0, 10, 0); x_and_ri(b, 0, 2)
+  let va_fb: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_hex(b, "c5fc1006c5fc100ac5fc58c1c5fc1107c5f877c3")
+  x_patch_rel32(b, va_fb, vec_i64_len(b))
+  x_emit_hex(b, "0f10060f100a0f58c10f11070f1046100f104a100f58c10f114710c3")
+
+  # [40] __axm_rt_v8f32_mul(rdi=out, rsi=a, rdx=b)
+  vec_i64_set(ctx.rt_off, 40, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792); x_ld_base(b, 0, 10, 0); x_and_ri(b, 0, 2)
+  let vm_fb: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_hex(b, "c5fc1006c5fc100ac5fc59c1c5fc1107c5f877c3")
+  x_patch_rel32(b, vm_fb, vec_i64_len(b))
+  x_emit_hex(b, "0f10060f100a0f59c10f11070f1046100f104a100f59c10f114710c3")
+
+  # [41] __axm_rt_v8f32_fma(rdi=out, rsi=a, rdx=b, rcx=c) — AVX2+FMA vfmadd231ps
+  vec_i64_set(ctx.rt_off, 41, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792); x_ld_base(b, 0, 10, 0); x_and_ri(b, 0, 6); x_cmp_ri(b, 0, 6)
+  let vf_fb: i64 = x_jcc_rel32(b, 0x5)
+  x_emit_hex(b, "c5fc1006c5fc100ac5fc1011c4e27db8d1c5fc1117c5f877c3")
+  x_patch_rel32(b, vf_fb, vec_i64_len(b))
+  x_emit_hex(b, "0f10060f100a0f59c10f10110f58c20f11070f1046100f104a100f59c10f1051100f58c20f114710c3")
+
+  # [42] __axm_rt_v8f32_max(rdi=out, rsi=a, rdx=b)
+  vec_i64_set(ctx.rt_off, 42, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792); x_ld_base(b, 0, 10, 0); x_and_ri(b, 0, 2)
+  let vx_fb: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_hex(b, "c5fc1006c5fc100ac5fc5fc1c5fc1107c5f877c3")
+  x_patch_rel32(b, vx_fb, vec_i64_len(b))
+  x_emit_hex(b, "0f10060f100a0f5fc10f11070f1046100f104a100f5fc10f114710c3")
+
+  # [43] __axm_rt_v8f32_sqrt(rdi=out, rsi=a)
+  vec_i64_set(ctx.rt_off, 43, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792); x_ld_base(b, 0, 10, 0); x_and_ri(b, 0, 2)
+  let vq_fb: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_hex(b, "c5fc1006c5fc51c0c5fc1107c5f877c3")
+  x_patch_rel32(b, vq_fb, vec_i64_len(b))
+  x_emit_hex(b, "0f10060f51c00f11070f1046100f51c00f114710c3")
+
+  # [44] __axm_rt_v8f32_hsum(rdi=a) -> xmm0
+  vec_i64_set(ctx.rt_off, 44, vec_i64_len(b))
+  x_emit_bss_addr(ctx, 10, 65792); x_ld_base(b, 0, 10, 0); x_and_ri(b, 0, 2)
+  let vh_fb: i64 = x_jcc_rel32(b, 0x4)
+  x_emit_hex(b, "c5fc1007c4e37d19c101c5f858c1c5f812c8c5f858c1c5f8c6c855c5fa58c1c5f877c3")
+  x_patch_rel32(b, vh_fb, vec_i64_len(b))
+  x_emit_hex(b, "0f10070f104f100f58c10f12c80f58c10f28c80fc6c955f30f58c1c3")
+
+  # [45] __axm_rt_clock_ns() -> rax (SYS_clock_gettime CLOCK_MONOTONIC)
+  vec_i64_set(ctx.rt_off, 45, vec_i64_len(b))
+  x_emit_hex(b, "4883ec18bf010000004889e6b8e40000000f054885c07815488b04244869c000ca9a3b48034424084883c418c331c04883c418c3")
+
+  # [46] __axm_rt_net_bind(rdi=fd, esi=ip_be32, edx=port) -> rax
+  vec_i64_set(ctx.rt_off, 46, vec_i64_len(b))
+  x_emit_hex(b, "4883ec2048897c24188974241489542410c744240c01000000be01000000ba020000004c8d54240c41b804000000b8360000000f0531c048890424488944240866c7042402008b44241086e066894424028b44241489442404488b7c24184889e6ba10000000b8310000000f054883c420c3")
+
+  # [47] __axm_rt_net_connect(rdi=fd, esi=ip_be32, edx=port) -> rax
+  vec_i64_set(ctx.rt_off, 47, vec_i64_len(b))
+  x_emit_hex(b, "4883ec2031c048890424488944240866c70424020089d086e06689442402897424044889e6ba10000000b82a0000000f054883c420c3")
 }
 
 fn x_emit_rt_addr_reg(ctx: X64Ctx, dst: i64, rt_id: i64) -> void {
@@ -1969,10 +2073,10 @@ fn x_scan_blk_uses(m: IrModule, bid: i64, target_vid: i64, dst_counts: VecI64, n
         if target_vid >= 0 { if pv == target_vid { cnt = cnt + 1 } }
         else if pv >= 0 && pv < nv { vec_i64_set(dst_counts, pv, vec_i64_get(dst_counts, pv) + 1) }
       }
-    } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+    } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() {
       let mut ast: i64 = vec_i64_get(m.i_b, iid)
       let mut acn: i64 = vec_i64_get(m.i_c, iid)
-      if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+      if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() || op == iop_os_mmap() {
         ast = vec_i64_get(m.i_a, iid)
         acn = vec_i64_get(m.i_b, iid)
       }
@@ -3551,6 +3655,7 @@ fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
       if op == iop_fconst() {
         x_mov_ri(b, 0, a)
         x_movq_xr(b, 0, 0)
+        if ty == irt_f32() { x_cvtsd2ss(b, 0, 0) }
         x_store_fp(ctx, ra, dv, 0)
         continue
       }
@@ -3560,7 +3665,14 @@ fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
         continue
       }
       if op == iop_copy() {
-        if irt_is_float(ty) {
+        if irt_is_vec(ty) {
+          let so: i64 = vec_i64_get(ra.v_loc_val, a)
+          let dof: i64 = vec_i64_get(ra.v_loc_val, dv)
+          for qi in 0..4 {
+            x_ld_rbp(b, 0, 0 - so + qi * 8)
+            x_st_rbp(b, 0 - dof + qi * 8, 0)
+          }
+        } else if irt_is_float(ty) {
           x_load_fp(ctx, ra, a, 0); x_store_fp(ctx, ra, dv, 0)
         } else {
           let dk: i64 = vec_i64_get(ra.v_loc_kind, dv)
@@ -3725,13 +3837,13 @@ fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
         if op == iop_fsub() { op2 = 0x5C }
         else if op == iop_fmul() { op2 = 0x59 }
         else if op == iop_fdiv() { op2 = 0x5E }
-        x_sse_sd(b, op2, 0, 1)
+        if ty == irt_f32() { x_sse_ss(b, op2, 0, 1) } else { x_sse_sd(b, op2, 0, 1) }
         x_store_fp(ctx, ra, dv, 0)
         continue
       }
       if op == iop_fneg() {
         x_load_fp(ctx, ra, a, 0)
-        x_mov_ri(b, 0, ir_sign_bit())
+        if ty == irt_f32() { x_mov_ri(b, 0, 2147483648) } else { x_mov_ri(b, 0, ir_sign_bit()) }
         x_movq_xr(b, 1, 0)
         x_xorpd_xx(b, 0, 1)
         x_store_fp(ctx, ra, dv, 0)
@@ -3739,23 +3851,33 @@ fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
       }
       if op == iop_fsqrt() {
         x_load_fp(ctx, ra, a, 0)
-        x_sse_sd(b, 0x51, 0, 0)
+        if ty == irt_f32() { x_sse_ss(b, 0x51, 0, 0) } else { x_sse_sd(b, 0x51, 0, 0) }
         x_store_fp(ctx, ra, dv, 0)
         continue
       }
       if op == iop_sitofp() || op == iop_uitofp() {
         x_load_val(ctx, m, ra, a, 0)
-        x_cvtsi2sd(b, 0, 0)
+        if ty == irt_f32() { x_cvtsi2ss(b, 0, 0) } else { x_cvtsi2sd(b, 0, 0) }
         x_store_fp(ctx, ra, dv, 0)
         continue
       }
       if op == iop_fptosi() || op == iop_fptoui() {
+        let src_fty: i64 = vec_i64_get(m.v_ty, a)
         x_load_fp(ctx, ra, a, 0)
-        x_cvttsd2si(b, 0, 0)
+        if src_fty == irt_f32() { x_cvttss2si(b, 0, 0) } else { x_cvttsd2si(b, 0, 0) }
         x_store_val(ctx, ra, dv, 0)
         continue
       }
       if op == iop_sext() || op == iop_zext() || op == iop_trunc() || op == iop_bitcast() {
+        if op == iop_bitcast() {
+          let src_bt: i64 = vec_i64_get(m.v_ty, a)
+          if src_bt == irt_f32() && ty == irt_f64() {
+            x_load_fp(ctx, ra, a, 0); x_cvtss2sd(b, 0, 0); x_store_fp(ctx, ra, dv, 0); continue
+          }
+          if src_bt == irt_f64() && ty == irt_f32() {
+            x_load_fp(ctx, ra, a, 0); x_cvtsd2ss(b, 0, 0); x_store_fp(ctx, ra, dv, 0); continue
+          }
+        }
         let mut zero_hi: bool = false
         if op == iop_zext() {
           let adi: i64 = vec_i64_get(m.v_def_inst, a)
@@ -3814,9 +3936,10 @@ fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
         continue
       }
       if op == iop_fcmp() {
+        let fsrc_t: i64 = vec_i64_get(m.v_ty, a)
         x_load_fp(ctx, ra, a, 0)
         x_load_fp(ctx, ra, c_b, 1)
-        x_ucomisd(b, 0, 1)
+        if fsrc_t == irt_f32() { x_ucomiss(b, 0, 1) } else { x_ucomisd(b, 0, 1) }
         let mut fcc: i64 = 0x4
         if c_c == ic_ne() { fcc = 0x5 }
         else if c_c == ic_slt() { fcc = 0x2 }
@@ -3842,20 +3965,41 @@ fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
         continue
       }
       if op == iop_load() {
+        if irt_is_vec(ty) {
+          let so: i64 = vec_i64_get(ra.v_loc_val, a)
+          let dof: i64 = vec_i64_get(ra.v_loc_val, dv)
+          for qi in 0..4 {
+            x_ld_rbp(b, 0, 0 - so + qi * 8)
+            x_st_rbp(b, 0 - dof + qi * 8, 0)
+          }
+          continue
+        }
         x_load_val(ctx, m, ra, a, 1)
         if ty == irt_u8() || ty == irt_i8() || ty == irt_i1() { x_ld_u8_base(b, 0, 1, 0) }
         else if ty == irt_u16() || ty == irt_i16() { x_ld_u16_base(b, 0, 1, 0) }
-        else if ty == irt_i32() || ty == irt_u32() { x_ld_i32_base(b, 0, 1, 0) }
+        else if ty == irt_i32() { x_ld_i32_base(b, 0, 1, 0) }
+        else if ty == irt_u32() || ty == irt_f32() { x_ld_u32_base(b, 0, 1, 0) }
         else { x_ld_base(b, 0, 1, 0) }
-        x_store_val(ctx, ra, dv, 0)
+        if irt_is_float(ty) { x_movq_xr(b, 0, 0); x_store_fp(ctx, ra, dv, 0) }
+        else { x_store_val(ctx, ra, dv, 0) }
         continue
       }
       if op == iop_store() {
+        if irt_is_vec(ty) {
+          let dof: i64 = vec_i64_get(ra.v_loc_val, a)
+          let so: i64 = vec_i64_get(ra.v_loc_val, c_b)
+          for qi in 0..4 {
+            x_ld_rbp(b, 0, 0 - so + qi * 8)
+            x_st_rbp(b, 0 - dof + qi * 8, 0)
+          }
+          continue
+        }
         x_load_val(ctx, m, ra, a, 1)
-        x_load_val(ctx, m, ra, c_b, 0)
+        if irt_is_float(ty) { x_load_fp(ctx, ra, c_b, 0); x_movq_rx(b, 0, 0) }
+        else { x_load_val(ctx, m, ra, c_b, 0) }
         if ty == irt_u8() || ty == irt_i8() || ty == irt_i1() { x_st_u8_base(b, 1, 0, 0) }
         else if ty == irt_u16() || ty == irt_i16() { x_st_u16_base(b, 1, 0, 0) }
-        else if ty == irt_i32() || ty == irt_u32() { x_st_i32_base(b, 1, 0, 0) }
+        else if ty == irt_i32() || ty == irt_u32() || ty == irt_f32() { x_st_i32_base(b, 1, 0, 0) }
         else { x_st_base(b, 1, 0, 0) }
         continue
       }
@@ -4008,7 +4152,12 @@ fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
       }
       if op == iop_rt_print_i64() { x_emit_rt_call12(ctx, m, ra, a, c_b, -1, 5, false); continue }
       if op == iop_rt_print_bool() { x_emit_rt_call12(ctx, m, ra, a, c_b, -1, 6, false); continue }
-      if op == iop_rt_print_f64() { x_load_fp(ctx, ra, a, 0); x_emit_call_rt(ctx, 34); continue }
+      if op == iop_rt_print_f64() {
+        x_load_fp(ctx, ra, a, 0)
+        if vec_i64_get(m.v_ty, a) == irt_f32() { x_cvtss2sd(b, 0, 0) }
+        x_emit_call_rt(ctx, 34)
+        continue
+      }
       if op == iop_rt_print_byte() { x_emit_rt_call12(ctx, m, ra, a, c_b, -1, 2, false); continue }
       if op == iop_rt_print_slice() {
         let off: i64 = vec_i64_get(ra.v_loc_val, a)
@@ -4156,6 +4305,146 @@ fn x_emit_fn(ctx: X64Ctx, m: IrModule, ra: RegAllocResult, fi: i64) -> void {
         }
         continue
       }
+      # v0.2.0-beta: f32x8 SIMD ops (AVX2/FMA vfmadd231ps + SSE2 fallback)
+      if op == iop_v8f32_splat() {
+        x_load_fp(ctx, ra, a, 0)
+        x_lea_rbp(b, 7, 0 - vec_i64_get(ra.v_loc_val, dv))
+        x_emit_call_rt(ctx, 38)
+        continue
+      }
+      if op == iop_v8f32_load() {
+        x_load_val(ctx, m, ra, a, 1); x_push(b, 1)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_pop(b, 1)
+        x_shl_imm(b, 2, 2); x_add_rr(b, 1, 2)
+        let dof: i64 = vec_i64_get(ra.v_loc_val, dv)
+        for qi in 0..4 {
+          x_ld_base(b, 0, 1, qi * 8)
+          x_st_rbp(b, 0 - dof + qi * 8, 0)
+        }
+        continue
+      }
+      if op == iop_v8f32_store() {
+        x_load_val(ctx, m, ra, a, 1); x_push(b, 1)
+        x_load_val(ctx, m, ra, c_b, 2)
+        x_pop(b, 1)
+        x_shl_imm(b, 2, 2); x_add_rr(b, 1, 2)
+        let sof: i64 = vec_i64_get(ra.v_loc_val, c_c)
+        for qi in 0..4 {
+          x_ld_rbp(b, 0, 0 - sof + qi * 8)
+          x_st_base(b, 1, qi * 8, 0)
+        }
+        continue
+      }
+      if op == iop_v8f32_add() || op == iop_v8f32_mul() || op == iop_v8f32_max() {
+        x_lea_rbp(b, 7, 0 - vec_i64_get(ra.v_loc_val, dv))
+        x_lea_rbp(b, 6, 0 - vec_i64_get(ra.v_loc_val, a))
+        x_lea_rbp(b, 2, 0 - vec_i64_get(ra.v_loc_val, c_b))
+        let mut rt_v: i64 = 39
+        if op == iop_v8f32_mul() { rt_v = 40 }
+        else if op == iop_v8f32_max() { rt_v = 42 }
+        x_emit_call_rt(ctx, rt_v)
+        continue
+      }
+      if op == iop_v8f32_fma() {
+        x_lea_rbp(b, 7, 0 - vec_i64_get(ra.v_loc_val, dv))
+        x_lea_rbp(b, 6, 0 - vec_i64_get(ra.v_loc_val, a))
+        x_lea_rbp(b, 2, 0 - vec_i64_get(ra.v_loc_val, c_b))
+        x_lea_rbp(b, 1, 0 - vec_i64_get(ra.v_loc_val, c_c))
+        x_emit_call_rt(ctx, 41)
+        continue
+      }
+      if op == iop_v8f32_sqrt() {
+        x_lea_rbp(b, 7, 0 - vec_i64_get(ra.v_loc_val, dv))
+        x_lea_rbp(b, 6, 0 - vec_i64_get(ra.v_loc_val, a))
+        x_emit_call_rt(ctx, 43)
+        continue
+      }
+      if op == iop_v8f32_hsum() {
+        x_lea_rbp(b, 7, 0 - vec_i64_get(ra.v_loc_val, a))
+        x_emit_call_rt(ctx, 44)
+        x_store_fp(ctx, ra, dv, 0)
+        continue
+      }
+      if op == iop_dot_i8() || op == iop_dot_i4_q4_0() {
+        x_load_val(ctx, m, ra, a, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_b, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_c, 0); x_push(b, 0)
+        x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+        let mut rt_d: i64 = 36
+        if op == iop_dot_i4_q4_0() { rt_d = 37 }
+        x_emit_call_rt(ctx, rt_d)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      # v0.2.0-beta: Direct zero-libc Linux x86_64 OS syscalls
+      if op == iop_rt_clock_ns() {
+        x_emit_call_rt(ctx, 45)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_net_bind() || op == iop_net_connect() {
+        x_load_val(ctx, m, ra, a, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_b, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_c, 0); x_push(b, 0)
+        x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+        let mut rt_n: i64 = 46
+        if op == iop_net_connect() { rt_n = 47 }
+        x_emit_call_rt(ctx, rt_n)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_os_mmap() {
+        for ai in 0..6 {
+          x_load_val(ctx, m, ra, vec_i64_get(m.arg_pool, a + ai), 0)
+          x_push(b, 0)
+        }
+        x_pop(b, 9); x_pop(b, 8); x_pop(b, 10); x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+        x_mov_ri(b, 0, 9)
+        x_syscall(b)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_os_munmap() || op == iop_os_listen() {
+        x_load_val(ctx, m, ra, a, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_b, 0); x_push(b, 0)
+        x_pop(b, 6); x_pop(b, 7)
+        let mut snr: i64 = 11
+        if op == iop_os_listen() { snr = 50 }
+        x_mov_ri(b, 0, snr)
+        x_syscall(b)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_os_socket() || op == iop_os_read() || op == iop_os_write() || op == iop_os_open() {
+        x_load_val(ctx, m, ra, a, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_b, 0); x_push(b, 0)
+        x_load_val(ctx, m, ra, c_c, 0); x_push(b, 0)
+        x_pop(b, 2); x_pop(b, 6); x_pop(b, 7)
+        let mut snr: i64 = 41
+        if op == iop_os_read() { snr = 0 }
+        else if op == iop_os_write() { snr = 1 }
+        else if op == iop_os_open() { snr = 2 }
+        x_mov_ri(b, 0, snr)
+        x_syscall(b)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_os_accept() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_xor32_rr(b, 6, 6); x_xor32_rr(b, 2, 2)
+        x_mov_ri(b, 0, 43)
+        x_syscall(b)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
+      if op == iop_os_close() {
+        x_load_val(ctx, m, ra, a, 7)
+        x_mov_ri(b, 0, 3)
+        x_syscall(b)
+        if dv >= 0 { x_store_val(ctx, ra, dv, 0) }
+        continue
+      }
     }
   }
   vec_i64_free(skip_blks)
@@ -4189,7 +4478,7 @@ pub fn emit_x64_elf(m: IrModule, ra: RegAllocResult, out_path: str) -> bool uses
   }
   for i in 0..nf { vec_i64_push(ctx.fn_off, 0) }
   for i in 0..nb { vec_i64_push(ctx.blk_off, 0) }
-  for i in 0..40 { vec_i64_push(ctx.rt_off, 0) }
+  for i in 0..64 { vec_i64_push(ctx.rt_off, 0) }
   let nv: i64 = vec_i64_len(m.v_ty)
   for i in 0..nv { vec_i64_push(ctx.v_uses, 0) }
   for fi_u in 0..nf {

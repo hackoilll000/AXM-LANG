@@ -28,3 +28,41 @@ pub fn tcp_close_fd(fd: i32) -> i32 uses net {
 pub fn http_get_text(host: str, port: i32, req_path: str) -> str uses net {
   return net.http_get(host, port, req_path)
 }
+
+# Zero-libc native TCP socket syscall wrappers (v0.2.0-beta)
+# ip_be32 is network byte order (e.g. 127.0.0.1 = ipv4_be(127, 0, 0, 1))
+pub fn ipv4_be(a: i64, b: i64, c: i64, d: i64) -> i64 {
+  return (a & 255) | ((b & 255) << 8) | ((c & 255) << 16) | ((d & 255) << 24)
+}
+
+pub fn raw_socket(domain: i64, sock_type: i64, protocol: i64) -> i64 uses net {
+  return net_socket(domain, sock_type, protocol)
+}
+
+pub fn raw_bind_ipv4(fd: i64, ip_be32: i64, port: i64) -> i64 uses net {
+  return net_bind_ipv4(fd, ip_be32, port)
+}
+
+pub fn raw_listen(fd: i64, backlog: i64) -> i64 uses net {
+  return net_listen(fd, backlog)
+}
+
+pub fn raw_accept(fd: i64) -> i64 uses net {
+  return net_accept(fd)
+}
+
+pub fn raw_connect_ipv4(fd: i64, ip_be32: i64, port: i64) -> i64 uses net {
+  return net_connect_ipv4(fd, ip_be32, port)
+}
+
+pub fn raw_read(fd: i64, buf: [u8], len: i64) -> i64 uses net {
+  return net_read(fd, buf, len)
+}
+
+pub fn raw_write(fd: i64, buf: [u8], len: i64) -> i64 uses net {
+  return net_write(fd, buf, len)
+}
+
+pub fn raw_close(fd: i64) -> i64 uses net {
+  return net_close(fd)
+}

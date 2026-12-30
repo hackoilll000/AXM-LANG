@@ -202,13 +202,17 @@ fn builtin_ret_type(cname: str, targ: str) -> str {
   if str_eq(cname, "result_ok_f64") || str_eq(cname, "result_err_f64") { return "AxmResultF64" }
   if str_eq(cname, "result_ok_str") || str_eq(cname, "result_err_str") { return "AxmResultStr" }
   if str_eq(cname, "f64x4_splat") || str_eq(cname, "f64x4_load") || str_eq(cname, "f64x4_add") || str_eq(cname, "f64x4_mul") || str_eq(cname, "f64x4_fma") || str_eq(cname, "f64x4_sqrt") { return "axm_f64x4" }
-  if str_eq(cname, "f32x8_splat") || str_eq(cname, "f32x8_load") || str_eq(cname, "f32x8_add") || str_eq(cname, "f32x8_mul") || str_eq(cname, "f32x8_fma") || str_eq(cname, "f32x8_sqrt") { return "axm_f32x8" }
+  if str_eq(cname, "f32x8_splat") || str_eq(cname, "f32x8_load") || str_eq(cname, "f32x8_add") || str_eq(cname, "f32x8_mul") || str_eq(cname, "f32x8_fma") || str_eq(cname, "f32x8_max") || str_eq(cname, "f32x8_sqrt") { return "axm_f32x8" }
   if str_eq(cname, "i32x8_splat") || str_eq(cname, "i32x8_load") || str_eq(cname, "i32x8_add") || str_eq(cname, "i32x8_mul") { return "axm_i32x8" }
+  if str_eq(cname, "dot_i8") || str_eq(cname, "dot_i4_q4_0") || str_eq(cname, "dot_i4_i8") { return "int64_t" }
+  if str_eq(cname, "buf_get_i8") || str_eq(cname, "buf_get_u8") || str_eq(cname, "sys_clock_ns") || str_eq(cname, "sys_munmap") || str_eq(cname, "sys_open") { return "int64_t" }
+  if str_eq(cname, "sys_mmap") { return "void *" }
+  if str_eq(cname, "net_socket") || str_eq(cname, "sys_socket") || str_eq(cname, "net_bind_ipv4") || str_eq(cname, "net_bind") || str_eq(cname, "net_connect_ipv4") || str_eq(cname, "net_connect") || str_eq(cname, "net_listen") || str_eq(cname, "sys_listen") || str_eq(cname, "net_accept") || str_eq(cname, "sys_accept") || str_eq(cname, "net_read") || str_eq(cname, "sys_read") || str_eq(cname, "net_write") || str_eq(cname, "sys_write") || str_eq(cname, "net_close") || str_eq(cname, "sys_close") { return "int64_t" }
   if str_eq(cname, "soa_alloc") && !str_eq(targ, "") { return str_concat("AxmSoA_", targ) }
   if str_eq(cname, "strbuf_push") || str_eq(cname, "strbuf_push_char") || str_eq(cname, "strbuf_push_i64") || str_eq(cname, "strbuf_clear") || str_eq(cname, "strbuf_free") { return "void" }
   if str_eq(cname, "vec_i64_push") || str_eq(cname, "vec_i64_set") || str_eq(cname, "vec_i64_free") || str_eq(cname, "vec_str_push") || str_eq(cname, "vec_str_set") || str_eq(cname, "vec_str_free") { return "void" }
   if str_eq(cname, "map_str_i64_set") || str_eq(cname, "map_str_i64_free") || str_eq(cname, "sys_eprintln") || str_eq(cname, "sys_eprint") || str_eq(cname, "sys_print_raw") || str_eq(cname, "io.print") || str_eq(cname, "println") || str_eq(cname, "print") { return "void" }
-  if str_eq(cname, "io_write_slice") || str_eq(cname, "io_write_byte") || str_eq(cname, "io_write_i64") || str_eq(cname, "io_flush") || str_eq(cname, "fs_mmap_close") { return "void" }
+  if str_eq(cname, "io_write_slice") || str_eq(cname, "io_write_byte") || str_eq(cname, "io_write_i64") || str_eq(cname, "io_flush") || str_eq(cname, "fs_mmap_close") || str_eq(cname, "buf_set_i8") || str_eq(cname, "buf_set_u8") || str_eq(cname, "f32x8_store") || str_eq(cname, "f64x4_store") || str_eq(cname, "i32x8_store") { return "void" }
   if str_eq(cname, "assert_eq") || str_eq(cname, "assert_true") || str_eq(cname, "drop") || str_eq(cname, "fd_close") || str_eq(cname, "sleep_ms") { return "void" }
   if str_eq(cname, "fd_open") || str_eq(cname, "str_slice_find_byte") || str_eq(cname, "str_slice_find_byte_from") || str_eq(cname, "str_slice_rfind_byte") || str_eq(cname, "str_slice_rfind_byte_before") || str_eq(cname, "str_slice_byte_at") || str_eq(cname, "str_slice_find_sub") || str_eq(cname, "str_slice_find_sub_from") || str_eq(cname, "str_slice_hash") || str_eq(cname, "json_slice_scan_record") || str_eq(cname, "json_slice_find_val_end") || str_eq(cname, "sys_time_us") { return "int64_t" }
   return ""
@@ -443,7 +447,7 @@ fn is_builtin_fn_name(nm: str) -> bool {
   if str_starts_with(nm, "str_") || str_starts_with(nm, "sys_") || str_starts_with(nm, "arena_") { return true }
   if str_starts_with(nm, "fs_") || str_starts_with(nm, "net_") || str_starts_with(nm, "json_") { return true }
   if str_starts_with(nm, "result_") || str_starts_with(nm, "bitset_") || str_starts_with(nm, "chan_") { return true }
-  if str_starts_with(nm, "f64x4_") || str_starts_with(nm, "f32x8_") || str_starts_with(nm, "i32x8_") { return true }
+  if str_starts_with(nm, "f64x4_") || str_starts_with(nm, "f32x8_") || str_starts_with(nm, "i32x8_") || str_starts_with(nm, "dot_") || str_starts_with(nm, "buf_") { return true }
   if str_starts_with(nm, "alloc_") || str_starts_with(nm, "region_alloc_") || str_starts_with(nm, "async_http_") { return true }
   if str_starts_with(nm, "tape_") || str_starts_with(nm, "verify_") || str_starts_with(nm, "assert_") { return true }
   if str_eq(nm, "free_buf") || str_eq(nm, "soa_alloc") || str_eq(nm, "soa_free") || str_eq(nm, "drop") || str_eq(nm, "fd_open") || str_eq(nm, "fd_close") { return true }
@@ -2352,18 +2356,21 @@ fn emit_stmts(
 }
 
 fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
-  strbuf_push(hdr, "/* Generated by AXM-LANG v10.1.0 Self-Hosted Compiler (axmc) */\n")
+  strbuf_push(hdr, "/* Generated by AXM-LANG v0.2.0-beta Self-Hosted Compiler (axmc) */\n")
   strbuf_push(hdr, "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE\n#endif\n")
   strbuf_push(hdr, "#if defined(__linux__) && !defined(_POSIX_C_SOURCE)\n#define _POSIX_C_SOURCE 200809L\n#endif\n")
   strbuf_push(hdr, "#include <stdint.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n")
   if str_index_of(body, "AxmTape", 0) >= 0 || str_index_of(body, "axm_assert_", 0) >= 0 || ctx.in_test != 0 {
     strbuf_push(hdr, "#include <setjmp.h>\n")
   }
-  if str_index_of(body, "sqrt", 0) >= 0 || str_index_of(body, "fma", 0) >= 0 || str_index_of(body, "floor", 0) >= 0 || str_index_of(body, "ceil", 0) >= 0 || str_index_of(body, "fabs", 0) >= 0 {
+  if str_index_of(body, "sqrt", 0) >= 0 || str_index_of(body, "fma", 0) >= 0 || str_index_of(body, "floor", 0) >= 0 || str_index_of(body, "ceil", 0) >= 0 || str_index_of(body, "fabs", 0) >= 0 || str_index_of(body, "axm_f32x8_", 0) >= 0 || str_index_of(body, "axm_f64x4_", 0) >= 0 {
     strbuf_push(hdr, "#include <math.h>\n")
   }
   if str_index_of(body, "axm_sys_", 0) >= 0 {
-    strbuf_push(hdr, "#if defined(__unix__) || defined(__APPLE__)\n#include <unistd.h>\n#include <sys/wait.h>\n#include <time.h>\n#else\n#include <time.h>\n#endif\n")
+    strbuf_push(hdr, "#if defined(__unix__) || defined(__APPLE__)\n#include <unistd.h>\n#include <fcntl.h>\n#include <sys/mman.h>\n#include <sys/wait.h>\n#include <time.h>\n#else\n#include <time.h>\n#endif\n")
+  }
+  if str_index_of(body, "axm_net_socket", 0) >= 0 || str_index_of(body, "axm_net_bind", 0) >= 0 || str_index_of(body, "axm_net_connect", 0) >= 0 || str_index_of(body, "axm_net_listen", 0) >= 0 || str_index_of(body, "axm_net_accept", 0) >= 0 || str_index_of(body, "axm_net_read", 0) >= 0 || str_index_of(body, "axm_net_write", 0) >= 0 || str_index_of(body, "axm_net_close", 0) >= 0 {
+    strbuf_push(hdr, "#if defined(__unix__) || defined(__APPLE__)\n#include <unistd.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#endif\n")
   }
   if str_index_of(body, "axm_fs_mmap", 0) >= 0 || str_index_of(body, "axm_read_file_slice", 0) >= 0 || str_index_of(body, "axm_fs_chmod_exec", 0) >= 0 {
     strbuf_push(hdr, "#if defined(__unix__) || defined(__APPLE__)\n#include <fcntl.h>\n#include <sys/stat.h>\n#include <sys/mman.h>\n#include <unistd.h>\n#elif defined(_WIN32)\n#include <windows.h>\n#endif\n")
@@ -2378,7 +2385,7 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
   if str_index_of(body, "AXM_IVDEP", 0) >= 0 {
     strbuf_push(hdr, "#if defined(__clang__)\n#define AXM_IVDEP _Pragma(\"clang loop vectorize(enable) interleave(enable)\")\n#elif defined(__GNUC__)\n#define AXM_IVDEP _Pragma(\"GCC ivdep\")\n#else\n#define AXM_IVDEP\n#endif\n")
   }
-  if str_index_of(body, "AXM_FORCE_INLINE", 0) >= 0 || str_index_of(body, "AxmBitSet", 0) >= 0 || str_index_of(body, "AxmStrSlice", 0) >= 0 || str_index_of(body, "axm_fs_mmap", 0) >= 0 || str_index_of(body, "axm_io_write_", 0) >= 0 || str_index_of(body, "axm_json_slice_", 0) >= 0 {
+  if str_index_of(body, "AXM_FORCE_INLINE", 0) >= 0 || str_index_of(body, "AxmBitSet", 0) >= 0 || str_index_of(body, "AxmStrSlice", 0) >= 0 || str_index_of(body, "axm_fs_mmap", 0) >= 0 || str_index_of(body, "axm_io_write_", 0) >= 0 || str_index_of(body, "axm_json_slice_", 0) >= 0 || str_index_of(body, "axm_f32x8", 0) >= 0 || str_index_of(body, "axm_f64x4", 0) >= 0 || str_index_of(body, "axm_i32x8", 0) >= 0 {
     strbuf_push(hdr, "#if defined(__GNUC__) || defined(__clang__)\n#define AXM_FORCE_INLINE inline __attribute__((always_inline))\n#else\n#define AXM_FORCE_INLINE inline\n#endif\n")
   }
   if str_index_of(body, "AXM_UNUSED", 0) >= 0 {
@@ -2700,6 +2707,120 @@ fn emit_runtime_shims(hdr: StrBuf, body: str, ctx: CodegenCtx) -> void {
     strbuf_push(hdr, "    size_t head = 0, tail = 0; qs[tail] = init; qp[tail] = -1; qa[tail] = -1; tail++;\n")
     strbuf_push(hdr, "    uint64_t ih = (uint64_t)init * 11400714819323198485ULL; size_t hi0 = (size_t)(ih & (hcap - 1)); ht[hi0] = init; hu[hi0] = 1;\n")
     strbuf_push(hdr, "    while (head < tail && tail < cap) {\n        size_t p_idx = head++; int64_t cur = qs[p_idx];\n        for (int64_t act = 0; act < 16; act++) {\n            int64_t nxt = step(cur, act);\n            uint64_t h = (uint64_t)nxt * 11400714819323198485ULL; size_t slot = (size_t)(h & (hcap - 1)); int seen = 0;\n            while (hu[slot]) { if (ht[slot] == nxt) { seen = 1; break; } slot = (slot + 1) & (hcap - 1); }\n            if (seen) continue;\n            if (tail >= cap) break;\n            hu[slot] = 1; ht[slot] = nxt; qs[tail] = nxt; qp[tail] = (int64_t)p_idx; qa[tail] = act;\n            if (!inv(nxt)) {\n                int64_t *tr = (int64_t *)malloc(cap * sizeof(int64_t)); size_t d = 0; int64_t cidx = (int64_t)tail;\n                while (cidx > 0 && tr) { tr[d++] = qa[cidx]; cidx = qp[cidx]; }\n                printf(\"COUNTEREXAMPLE (depth %zu, trace=[\", d);\n                for (size_t k = d; k > 0; k--) { if (k < d) printf(\", \"); printf(\"%lld\", (long long)tr[k - 1]); }\n                printf(\"], state=%lld)\\n\", (long long)nxt);\n                free(tr); free(qs); free(qp); free(qa); free(ht); free(hu); return 0;\n            }\n            tail++;\n        }\n    }\n    printf(\"PROVED (%zu states checked)\\n\", tail);\n    free(qs); free(qp); free(qa); free(ht); free(hu); return 1;\n}\n")
+  }
+  if str_index_of(body, "axm_f64x4", 0) >= 0 || str_index_of(body, "axm_f32x8", 0) >= 0 || str_index_of(body, "axm_i32x8", 0) >= 0 {
+    strbuf_push(hdr, "#if (defined(__GNUC__) || defined(__clang__)) && (defined(__AVX__) || defined(__AVX2__) || defined(__aarch64__) || defined(__ARM_NEON) || defined(__clang__))\n")
+    strbuf_push(hdr, "typedef double axm_f64x4 __attribute__((vector_size(32), aligned(32)));\n")
+    strbuf_push(hdr, "typedef float axm_f32x8 __attribute__((vector_size(32), aligned(32)));\n")
+    strbuf_push(hdr, "typedef int32_t axm_i32x8 __attribute__((vector_size(32), aligned(32)));\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f64x4 axm_f64x4_splat(double v) { axm_f64x4 r = { v, v, v, v }; return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f64x4 axm_f64x4_load(const double *p, int64_t off) { axm_f64x4 r; memcpy(&r, p + off, 32); return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE void axm_f64x4_store(double *p, int64_t off, axm_f64x4 v) { memcpy(p + off, &v, 32); }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f64x4 axm_f64x4_add(axm_f64x4 a, axm_f64x4 b) { return a + b; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f64x4 axm_f64x4_mul(axm_f64x4 a, axm_f64x4 b) { return a * b; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f64x4 axm_f64x4_fma(axm_f64x4 a, axm_f64x4 b, axm_f64x4 c) { return a * b + c; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f64x4 axm_f64x4_sqrt(axm_f64x4 a) { axm_f64x4 r = { sqrt(a[0]), sqrt(a[1]), sqrt(a[2]), sqrt(a[3]) }; return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE double axm_f64x4_hsum(axm_f64x4 a) { return (a[0] + a[1]) + (a[2] + a[3]); }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_splat(float v) { axm_f32x8 r = { v, v, v, v, v, v, v, v }; return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_load(const float *p, int64_t off) { axm_f32x8 r; memcpy(&r, p + off, 32); return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE void axm_f32x8_store(float *p, int64_t off, axm_f32x8 v) { memcpy(p + off, &v, 32); }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_add(axm_f32x8 a, axm_f32x8 b) { return a + b; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_mul(axm_f32x8 a, axm_f32x8 b) { return a * b; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_fma(axm_f32x8 a, axm_f32x8 b, axm_f32x8 c) { return a * b + c; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_max(axm_f32x8 a, axm_f32x8 b) { axm_f32x8 r = { a[0]>b[0]?a[0]:b[0], a[1]>b[1]?a[1]:b[1], a[2]>b[2]?a[2]:b[2], a[3]>b[3]?a[3]:b[3], a[4]>b[4]?a[4]:b[4], a[5]>b[5]?a[5]:b[5], a[6]>b[6]?a[6]:b[6], a[7]>b[7]?a[7]:b[7] }; return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_f32x8 axm_f32x8_sqrt(axm_f32x8 a) { axm_f32x8 r = { sqrtf(a[0]), sqrtf(a[1]), sqrtf(a[2]), sqrtf(a[3]), sqrtf(a[4]), sqrtf(a[5]), sqrtf(a[6]), sqrtf(a[7]) }; return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE float axm_f32x8_hsum(axm_f32x8 a) { return ((a[0] + a[1]) + (a[2] + a[3])) + ((a[4] + a[5]) + (a[6] + a[7])); }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_i32x8 axm_i32x8_splat(int32_t v) { axm_i32x8 r = { v, v, v, v, v, v, v, v }; return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_i32x8 axm_i32x8_load(const int32_t *p, int64_t off) { axm_i32x8 r; memcpy(&r, p + off, 32); return r; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE void axm_i32x8_store(int32_t *p, int64_t off, axm_i32x8 v) { memcpy(p + off, &v, 32); }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_i32x8 axm_i32x8_add(axm_i32x8 a, axm_i32x8 b) { return a + b; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE axm_i32x8 axm_i32x8_mul(axm_i32x8 a, axm_i32x8 b) { return a * b; }\n")
+    strbuf_push(hdr, "static AXM_FORCE_INLINE int32_t axm_i32x8_hsum(axm_i32x8 a) { return ((a[0] + a[1]) + (a[2] + a[3])) + ((a[4] + a[5]) + (a[6] + a[7])); }\n")
+    strbuf_push(hdr, "#else\n")
+    strbuf_push(hdr, "typedef struct axm_f64x4 { double v[4]; } axm_f64x4;\n")
+    strbuf_push(hdr, "typedef struct axm_f32x8 { float v[8]; } axm_f32x8;\n")
+    strbuf_push(hdr, "typedef struct axm_i32x8 { int32_t v[8]; } axm_i32x8;\n")
+    strbuf_push(hdr, "static inline axm_f64x4 axm_f64x4_splat(double s) { axm_f64x4 r = {{s,s,s,s}}; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f64x4 axm_f64x4_load(const double *p, int64_t o) { axm_f64x4 r; memcpy(r.v, p+o, 32); return r; }\n")
+    strbuf_push(hdr, "static inline void axm_f64x4_store(double *p, int64_t o, axm_f64x4 a) { memcpy(p+o, a.v, 32); }\n")
+    strbuf_push(hdr, "static inline axm_f64x4 axm_f64x4_add(axm_f64x4 a, axm_f64x4 b) { axm_f64x4 r; for (int i=0;i<4;i++) r.v[i]=a.v[i]+b.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f64x4 axm_f64x4_mul(axm_f64x4 a, axm_f64x4 b) { axm_f64x4 r; for (int i=0;i<4;i++) r.v[i]=a.v[i]*b.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f64x4 axm_f64x4_fma(axm_f64x4 a, axm_f64x4 b, axm_f64x4 c) { axm_f64x4 r; for (int i=0;i<4;i++) r.v[i]=a.v[i]*b.v[i]+c.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f64x4 axm_f64x4_sqrt(axm_f64x4 a) { axm_f64x4 r; for (int i=0;i<4;i++) r.v[i]=sqrt(a.v[i]); return r; }\n")
+    strbuf_push(hdr, "static inline double axm_f64x4_hsum(axm_f64x4 a) { return (a.v[0]+a.v[1])+(a.v[2]+a.v[3]); }\n")
+    strbuf_push(hdr, "static inline axm_f32x8 axm_f32x8_splat(float s) { axm_f32x8 r = {{s,s,s,s,s,s,s,s}}; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f32x8 axm_f32x8_load(const float *p, int64_t o) { axm_f32x8 r; memcpy(r.v, p+o, 32); return r; }\n")
+    strbuf_push(hdr, "static inline void axm_f32x8_store(float *p, int64_t o, axm_f32x8 a) { memcpy(p+o, a.v, 32); }\n")
+    strbuf_push(hdr, "static inline axm_f32x8 axm_f32x8_add(axm_f32x8 a, axm_f32x8 b) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]+b.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f32x8 axm_f32x8_mul(axm_f32x8 a, axm_f32x8 b) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]*b.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f32x8 axm_f32x8_fma(axm_f32x8 a, axm_f32x8 b, axm_f32x8 c) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]*b.v[i]+c.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f32x8 axm_f32x8_max(axm_f32x8 a, axm_f32x8 b) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]>b.v[i]?a.v[i]:b.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline axm_f32x8 axm_f32x8_sqrt(axm_f32x8 a) { axm_f32x8 r; for (int i=0;i<8;i++) r.v[i]=sqrtf(a.v[i]); return r; }\n")
+    strbuf_push(hdr, "static inline float axm_f32x8_hsum(axm_f32x8 a) { float s=0; for (int i=0;i<8;i++) s+=a.v[i]; return s; }\n")
+    strbuf_push(hdr, "static inline axm_i32x8 axm_i32x8_splat(int32_t s) { axm_i32x8 r = {{s,s,s,s,s,s,s,s}}; return r; }\n")
+    strbuf_push(hdr, "static inline axm_i32x8 axm_i32x8_load(const int32_t *p, int64_t o) { axm_i32x8 r; memcpy(r.v, p+o, 32); return r; }\n")
+    strbuf_push(hdr, "static inline void axm_i32x8_store(int32_t *p, int64_t o, axm_i32x8 a) { memcpy(p+o, a.v, 32); }\n")
+    strbuf_push(hdr, "static inline axm_i32x8 axm_i32x8_add(axm_i32x8 a, axm_i32x8 b) { axm_i32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]+b.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline axm_i32x8 axm_i32x8_mul(axm_i32x8 a, axm_i32x8 b) { axm_i32x8 r; for (int i=0;i<8;i++) r.v[i]=a.v[i]*b.v[i]; return r; }\n")
+    strbuf_push(hdr, "static inline int32_t axm_i32x8_hsum(axm_i32x8 a) { int32_t s=0; for (int i=0;i<8;i++) s+=a.v[i]; return s; }\n")
+    strbuf_push(hdr, "#endif\n")
+  }
+  if str_index_of(body, "axm_dot_i8", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_dot_i8(const void *a, const void *b, int64_t n) { const int8_t *pa = (const int8_t *)a; const int8_t *pb = (const int8_t *)b; int64_t s = 0; for (int64_t i = 0; i < n; i++) s += (int64_t)pa[i] * (int64_t)pb[i]; return s; }\n")
+  }
+  if str_index_of(body, "axm_dot_i4_", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_dot_i4_q4_0(const void *q, const void *x, int64_t n) { const uint8_t *pq = (const uint8_t *)q; const int8_t *px = (const int8_t *)x; int64_t s = 0; for (int64_t i = 0; i < n; i++) { uint8_t byte = pq[(i >> 5) * 16 + (i & 15)]; int32_t nib = (i & 31) < 16 ? (int32_t)(byte & 0xF) : (int32_t)(byte >> 4); s += (int64_t)(nib - 8) * (int64_t)px[i]; } return s; }\n")
+    strbuf_push(hdr, "static inline int64_t axm_dot_i4_i8(const void *q, const void *x, int64_t n) { return axm_dot_i4_q4_0(q, x, n); }\n")
+  }
+  if str_index_of(body, "axm_buf_", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_buf_get_i8(const void *p, int64_t idx) { return (int64_t)((const int8_t *)p)[idx]; }\n")
+    strbuf_push(hdr, "static inline int64_t axm_buf_get_u8(const void *p, int64_t idx) { return (int64_t)((const uint8_t *)p)[idx]; }\n")
+    strbuf_push(hdr, "static inline void axm_buf_set_i8(void *p, int64_t idx, int64_t v) { ((int8_t *)p)[idx] = (int8_t)v; }\n")
+    strbuf_push(hdr, "static inline void axm_buf_set_u8(void *p, int64_t idx, int64_t v) { ((uint8_t *)p)[idx] = (uint8_t)v; }\n")
+  }
+  if str_index_of(body, "axm_sys_clock_ns", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_sys_clock_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec; }\n")
+  }
+  if str_index_of(body, "axm_sys_mmap", 0) >= 0 {
+    strbuf_push(hdr, "static inline void *axm_sys_mmap(int64_t addr, int64_t len, int64_t prot, int64_t flags, int64_t fd, int64_t off) { return mmap((void *)(uintptr_t)addr, (size_t)len, (int)prot, (int)flags, (int)fd, (off_t)off); }\n")
+  }
+  if str_index_of(body, "axm_sys_munmap", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_sys_munmap(const void *addr, int64_t len) { return (int64_t)munmap((void *)addr, (size_t)len); }\n")
+  }
+  if str_index_of(body, "axm_sys_open", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_sys_open(const char *path, int64_t flags, int64_t mode) { return (int64_t)open(path, (int)flags, (mode_t)mode); }\n")
+  }
+  if str_index_of(body, "axm_sys_read", 0) >= 0 || str_index_of(body, "axm_net_read", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_sys_read(int64_t fd, void *buf, int64_t len) { return (int64_t)read((int)fd, buf, (size_t)len); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_net_read(int64_t fd, void *buf, int64_t len) { return (int64_t)read((int)fd, buf, (size_t)len); }\n")
+  }
+  if str_index_of(body, "axm_sys_write", 0) >= 0 || str_index_of(body, "axm_net_write", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_sys_write(int64_t fd, const void *buf, int64_t len) { return (int64_t)write((int)fd, buf, (size_t)len); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_net_write(int64_t fd, const void *buf, int64_t len) { return (int64_t)write((int)fd, buf, (size_t)len); }\n")
+  }
+  if str_index_of(body, "axm_sys_close", 0) >= 0 || str_index_of(body, "axm_net_close", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_sys_close(int64_t fd) { return (int64_t)close((int)fd); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_net_close(int64_t fd) { return (int64_t)close((int)fd); }\n")
+  }
+  if str_index_of(body, "axm_net_socket", 0) >= 0 || str_index_of(body, "axm_sys_socket", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_net_socket(int64_t dom, int64_t ty, int64_t proto) { return (int64_t)socket((int)dom, (int)ty, (int)proto); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_sys_socket(int64_t dom, int64_t ty, int64_t proto) { return (int64_t)socket((int)dom, (int)ty, (int)proto); }\n")
+  }
+  if str_index_of(body, "axm_net_bind", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_net_bind_ipv4(int64_t fd, int64_t ip_be32, int64_t port) { int one = 1; setsockopt((int)fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)); struct sockaddr_in a; memset(&a, 0, sizeof(a)); a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = (uint32_t)ip_be32; return (int64_t)bind((int)fd, (struct sockaddr *)&a, sizeof(a)); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_net_bind(int64_t fd, int64_t ip_be32, int64_t port) { return axm_net_bind_ipv4(fd, ip_be32, port); }\n")
+  }
+  if str_index_of(body, "axm_net_connect", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_net_connect_ipv4(int64_t fd, int64_t ip_be32, int64_t port) { struct sockaddr_in a; memset(&a, 0, sizeof(a)); a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = (uint32_t)ip_be32; return (int64_t)connect((int)fd, (struct sockaddr *)&a, sizeof(a)); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_net_connect(int64_t fd, int64_t ip_be32, int64_t port) { return axm_net_connect_ipv4(fd, ip_be32, port); }\n")
+  }
+  if str_index_of(body, "axm_net_listen", 0) >= 0 || str_index_of(body, "axm_sys_listen", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_net_listen(int64_t fd, int64_t bl) { return (int64_t)listen((int)fd, (int)bl); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_sys_listen(int64_t fd, int64_t bl) { return (int64_t)listen((int)fd, (int)bl); }\n")
+  }
+  if str_index_of(body, "axm_net_accept", 0) >= 0 || str_index_of(body, "axm_sys_accept", 0) >= 0 {
+    strbuf_push(hdr, "static inline int64_t axm_net_accept(int64_t fd) { return (int64_t)accept((int)fd, NULL, NULL); }\n")
+    strbuf_push(hdr, "static inline int64_t axm_sys_accept(int64_t fd) { return (int64_t)accept((int)fd, NULL, NULL); }\n")
   }
   strbuf_push(hdr, "\n")
 
@@ -3465,7 +3586,9 @@ fn emit_single_fn_body(
   }
 
   let head_sb: StrBuf = strbuf_new()
-  strbuf_push(head_sb, "static ")
+  if (mask & 16384) == 0 {
+    strbuf_push(head_sb, "static ")
+  }
   strbuf_push(head_sb, c_storage(ret_c))
   strbuf_push(head_sb, " ")
   strbuf_push(head_sb, c_fn_name)
@@ -3966,4 +4089,85 @@ pub fn emit_c11(p: AstPool, debug_mode: i64) -> str {
 pub fn emit_c11_test(p: AstPool, debug_mode: i64) -> str {
   return emit_c11_ext(p, debug_mode, 1)
 }
+
+pub fn emit_c_header(p: AstPool) -> str {
+  let sb: StrBuf = strbuf_new()
+  let structs: HashMapStrI64 = map_str_i64_new()
+  let nd: i64 = vec_i64_len(p.d_kind)
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) == dk_struct() {
+      map_str_i64_set(structs, vec_str_get(p.d_s1, di), 1)
+    }
+  }
+  strbuf_push(sb, "/* Auto-generated C-ABI header by AXM-LANG v0.2.0-beta (axmc --emit-header) */\n")
+  strbuf_push(sb, "#ifndef AXM_EXPORT_H\n#define AXM_EXPORT_H\n\n")
+  strbuf_push(sb, "#include <stdint.h>\n#include <stddef.h>\n\n")
+  strbuf_push(sb, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+  let mut emitted: i64 = 0
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) == dk_fn() {
+      let mask: i64 = vec_i64_get(p.d_e, di)
+      if (mask & 16384) != 0 {
+        let fnm: str = vec_str_get(p.d_s1, di)
+        let rty: str = c_storage(axm_type_to_c(vec_str_get(p.d_s2, di), structs))
+        strbuf_push(sb, rty)
+        strbuf_push(sb, " ")
+        strbuf_push(sb, fnm)
+        strbuf_push(sb, "(")
+        let pstart: i64 = vec_i64_get(p.d_a, di)
+        let pcnt: i64 = vec_i64_get(p.d_b, di)
+        if pcnt == 0 {
+          strbuf_push(sb, "void")
+        } else {
+          for pi in 0..pcnt {
+            if pi > 0 { strbuf_push(sb, ", ") }
+            let pn: str = vec_str_get(p.str_a, pstart + pi)
+            let pt: str = c_storage(axm_type_to_c(vec_str_get(p.str_b, pstart + pi), structs))
+            strbuf_push(sb, pt)
+            strbuf_push(sb, " ")
+            strbuf_push(sb, pn)
+          }
+        }
+        strbuf_push(sb, ");\n")
+        emitted = emitted + 1
+      }
+    }
+  }
+  if emitted == 0 {
+    for di in 0..nd {
+      if vec_i64_get(p.d_kind, di) == dk_fn() {
+        let mask: i64 = vec_i64_get(p.d_e, di)
+        let fnm: str = vec_str_get(p.d_s1, di)
+        if (mask & 1) != 0 && !str_eq(fnm, "main") {
+          let rty: str = c_storage(axm_type_to_c(vec_str_get(p.d_s2, di), structs))
+          strbuf_push(sb, rty)
+          strbuf_push(sb, " ")
+          strbuf_push(sb, fnm)
+          strbuf_push(sb, "(")
+          let pstart: i64 = vec_i64_get(p.d_a, di)
+          let pcnt: i64 = vec_i64_get(p.d_b, di)
+          if pcnt == 0 {
+            strbuf_push(sb, "void")
+          } else {
+            for pi in 0..pcnt {
+              if pi > 0 { strbuf_push(sb, ", ") }
+              let pn: str = vec_str_get(p.str_a, pstart + pi)
+              let pt: str = c_storage(axm_type_to_c(vec_str_get(p.str_b, pstart + pi), structs))
+              strbuf_push(sb, pt)
+              strbuf_push(sb, " ")
+              strbuf_push(sb, pn)
+            }
+          }
+          strbuf_push(sb, ");\n")
+        }
+      }
+    }
+  }
+  strbuf_push(sb, "\n#ifdef __cplusplus\n}\n#endif\n\n#endif /* AXM_EXPORT_H */\n")
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  map_str_i64_free(structs)
+  return res
+}
+
 

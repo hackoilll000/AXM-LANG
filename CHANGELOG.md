@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [0.2.0-beta] - 2026-12-30
+### Added
+- **AI & Math SIMD Intrinsics (`f32x8`, `dot_i8`, `dot_i4_q4_0`):** Added native AVX2+FMA `vfmadd231ps` (`f32x8_fma`), `f32x8_max`, `f32x8_sqrt`, `f32x8_hsum`, and INT8/INT4 GGML Q4_0 dot products (`vpmaddubsw`/`vpmaddwd` with exact `(-128, -128)` fixup and scalar fallback via `g_cpu_caps`) on `native-x64`, ARM64 NEON/`SDOT` lowering on `native-arm64`, matching C11 oracle shims, and `std/simd.axm` wrappers.
+- **Zero-Libc Multi-Core `par for`:** Lowered inline threshold from `4096` to `1024` in `codegen_x64_elf.axm` with static zero-`pthread`/zero-`libc` deterministic reductions.
+- **Native OS Syscall Intrinsics & Stdlib Wrappers:** Exposed capability-gated `sys_clock_ns`, `sys_mmap`, `sys_munmap`, `sys_open`, `net_socket`, `net_bind_ipv4`, `net_connect_ipv4`, `net_listen`, `net_accept`, `net_read`, `net_write`, and `net_close` as direct `syscall`/`svc #0` on native targets (POSIX shims on `--target=c11`), plus wrappers in `std/sys.axm`, `std/fs.axm`, and `std/net.axm`.
+- **Android ARM64 Shared Library Export (`--target=android-arm64 --emit=so --emit-header`):** Added `export fn` / `extern "C" fn` parsing, direct PIC `ET_DYN` `EM_AARCH64` shared object emission (`.hash`, `.dynsym`, `.dynstr`, `.dynamic`, zero `DT_NEEDED` / zero glibc), and C-ABI `.h` header generation.
+- **Clean 1-Line Short Syntax:** Added expression-bodied functions (`fn add(a: i64, b: i64) -> i64 = a + b`) alongside type-inferred `let` bindings (`let x = 42`).
+- **3-Stage Bit-Exact Bootstrap:** Raised self-hosted `axmc` binary cap to `2,097,152` B (`build/axmc_stage2`: `1,407,352` B). Verified `stage2.c == stage3.c` (`SHA-256: 23c49545d971b2f231c5d0438e08164a1e06c0b200d5e4b1f3da8a7a1a38cf49`), `axmc_stage2 == axmc_stage3` (`SHA-256: c7035456327060ac9351e7e871251d09065c365ff558df89d447a2d0b91bcef1`), `0` GCC `-std=c11 -O2 -Wall -Wextra` warnings, Node-free execution, and `AXM-SEC-201` rejection.
+
 ## [10.0.0-alpha] - 2026-12-27
 ### Added
 - **Zero-GC Ownership & Linear Types (Self-Hosted `compiler_axm/`):** Added call-site `mut` / `move` ownership (`AXM-MEM-301`, `AXM-MEM-302`) and linear resource enforcement for `linear struct`, `Fd`, and concurrency `Task` handles across branches and early returns (`AXM-LIN-303`, `AXM-LIN-304`).

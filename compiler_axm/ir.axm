@@ -61,6 +61,9 @@ pub fn axm_ty_to_ir(t: str) -> i64 {
   if str_eq(t, "u64") || str_eq(t, "usize") { return irt_u64() }
   if str_eq(t, "f32") { return irt_f32() }
   if str_eq(t, "f64") || str_eq(t, "float") { return irt_f64() }
+  if str_eq(t, "f32x8") { return irt_v8f32() }
+  if str_eq(t, "f64x4") { return irt_v4f64() }
+  if str_eq(t, "i32x8") { return irt_v8i32() }
   if str_eq(t, "StrSlice") { return irt_slice() }
   if str_eq(t, "str") { return irt_ptr() }
   if str_starts_with(t, "[") && str_ends_with(t, "]") { return irt_ptr() }
@@ -244,6 +247,33 @@ pub fn iop_par_dgemm_f64() -> i64 { return 152 }
 pub fn iop_f64_to_bits() -> i64 { return 153 }
 pub fn iop_bits_to_f64() -> i64 { return 154 }
 
+# v0.2.0-beta: AI SIMD (f32x8 AVX2/NEON FMA + INT4/INT8 dot products)
+pub fn iop_v8f32_splat() -> i64 { return 155 }
+pub fn iop_v8f32_load() -> i64 { return 156 }
+pub fn iop_v8f32_store() -> i64 { return 157 }
+pub fn iop_v8f32_add() -> i64 { return 158 }
+pub fn iop_v8f32_mul() -> i64 { return 159 }
+pub fn iop_v8f32_fma() -> i64 { return 160 }
+pub fn iop_v8f32_max() -> i64 { return 161 }
+pub fn iop_v8f32_sqrt() -> i64 { return 162 }
+pub fn iop_v8f32_hsum() -> i64 { return 163 }
+pub fn iop_dot_i8() -> i64 { return 164 }
+pub fn iop_dot_i4_q4_0() -> i64 { return 165 }
+
+# v0.2.0-beta: Zero-libc Native OS Syscalls (mmap, TCP sockets, clock_gettime)
+pub fn iop_rt_clock_ns() -> i64 { return 166 }
+pub fn iop_net_bind() -> i64 { return 167 }
+pub fn iop_net_connect() -> i64 { return 168 }
+pub fn iop_os_mmap() -> i64 { return 169 }
+pub fn iop_os_munmap() -> i64 { return 170 }
+pub fn iop_os_socket() -> i64 { return 171 }
+pub fn iop_os_listen() -> i64 { return 172 }
+pub fn iop_os_accept() -> i64 { return 173 }
+pub fn iop_os_read() -> i64 { return 174 }
+pub fn iop_os_write() -> i64 { return 175 }
+pub fn iop_os_close() -> i64 { return 176 }
+pub fn iop_os_open() -> i64 { return 177 }
+
 pub fn iop_is_terminator(op: i64) -> bool {
   return op == iop_br() || op == iop_cond_br() || op == iop_switch() || op == iop_ret() || op == iop_trap() || op == iop_tail_call()
 }
@@ -257,6 +287,8 @@ pub fn iop_is_pinned(op: i64) -> bool {
   if op == iop_vec_u8_push() || op == iop_vec_u8_get() || op == iop_vec_u8_set() || op == iop_vec_u8_free() { return true }
   if op == iop_vstore() || op == iop_gpu_barrier() || op == iop_gpu_dispatch() || op == iop_par_exec() { return true }
   if op == iop_par_dot_f64() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { return true }
+  if op == iop_v8f32_store() || op == iop_dot_i8() || op == iop_dot_i4_q4_0() { return true }
+  if op >= 166 && op <= 177 { return true }
   return iop_is_terminator(op)
 }
 
@@ -268,7 +300,7 @@ pub fn iop_has_result(op: i64) -> bool {
   if op == iop_vec_push() || op == iop_vec_set() || op == iop_vec_free() { return false }
   if op == iop_raw_store_i64() || op == iop_raw_store_u8() { return false }
   if op == iop_vec_u8_push() || op == iop_vec_u8_set() || op == iop_vec_u8_free() { return false }
-  if op == iop_vstore() || op == iop_gpu_barrier() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { return false }
+  if op == iop_vstore() || op == iop_v8f32_store() || op == iop_gpu_barrier() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { return false }
   return true
 }
 
@@ -391,6 +423,29 @@ pub fn iop_name(op: i64) -> str {
   if op == iop_par_dgemm_f64() { return "par_dgemm_f64" }
   if op == iop_f64_to_bits() { return "f64_to_bits" }
   if op == iop_bits_to_f64() { return "bits_to_f64" }
+  if op == iop_v8f32_splat() { return "v8f32_splat" }
+  if op == iop_v8f32_load() { return "v8f32_load" }
+  if op == iop_v8f32_store() { return "v8f32_store" }
+  if op == iop_v8f32_add() { return "v8f32_add" }
+  if op == iop_v8f32_mul() { return "v8f32_mul" }
+  if op == iop_v8f32_fma() { return "v8f32_fma" }
+  if op == iop_v8f32_max() { return "v8f32_max" }
+  if op == iop_v8f32_sqrt() { return "v8f32_sqrt" }
+  if op == iop_v8f32_hsum() { return "v8f32_hsum" }
+  if op == iop_dot_i8() { return "dot_i8" }
+  if op == iop_dot_i4_q4_0() { return "dot_i4_q4_0" }
+  if op == iop_rt_clock_ns() { return "rt_clock_ns" }
+  if op == iop_net_bind() { return "net_bind" }
+  if op == iop_net_connect() { return "net_connect" }
+  if op == iop_os_mmap() { return "os_mmap" }
+  if op == iop_os_munmap() { return "os_munmap" }
+  if op == iop_os_socket() { return "os_socket" }
+  if op == iop_os_listen() { return "os_listen" }
+  if op == iop_os_accept() { return "os_accept" }
+  if op == iop_os_read() { return "os_read" }
+  if op == iop_os_write() { return "os_write" }
+  if op == iop_os_close() { return "os_close" }
+  if op == iop_os_open() { return "os_open" }
   return "op?"
 }
 
@@ -1769,6 +1824,152 @@ fn ir_lower_expr(ib: IrBuilder, eid: i64, hint_ty: i64) -> i64 {
       ib_emit(ib, iop_store(), ety, ep, bv, -1, -1, 0, 0, "")
       return -1
     }
+    if (str_eq(cname, "buf_get_i8") || str_eq(cname, "buf_get_u8")) && acnt >= 2 {
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let bi: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let ep: i64 = ib_emit(ib, iop_gep(), irt_ptr(), bp, bi, 1, -1, 0, 0, "")
+      let mut ety: i64 = irt_u8()
+      if str_eq(cname, "buf_get_i8") { ety = irt_i8() }
+      let lv: i64 = ib_emit(ib, iop_load(), ety, ep, -1, -1, -1, 0, 0, "")
+      return ib_coerce(ib, lv, irt_i64())
+    }
+    if (str_eq(cname, "buf_set_i8") || str_eq(cname, "buf_set_u8")) && acnt >= 3 {
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let bi: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let bv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_u8())
+      let ep: i64 = ib_emit(ib, iop_gep(), irt_ptr(), bp, bi, 1, -1, 0, 0, "")
+      ib_emit(ib, iop_store(), irt_u8(), ep, bv, -1, -1, 0, 0, "")
+      return -1
+    }
+    # v0.2.0-beta: f32x8 SIMD intrinsics
+    if str_eq(cname, "f32x8_splat") && acnt >= 1 {
+      let fv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_f32()), irt_f32())
+      return ib_emit(ib, iop_v8f32_splat(), irt_v8f32(), fv, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "f32x8_load") && acnt >= 2 {
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let bi: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_v8f32_load(), irt_v8f32(), bp, bi, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "f32x8_store") && acnt >= 3 {
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let bi: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let vv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_v8f32())
+      ib_emit(ib, iop_v8f32_store(), irt_void(), bp, bi, vv, -1, 0, 0, "")
+      return -1
+    }
+    if str_eq(cname, "f32x8_add") && acnt >= 2 {
+      let av: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_v8f32())
+      let bv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_v8f32())
+      return ib_emit(ib, iop_v8f32_add(), irt_v8f32(), av, bv, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "f32x8_mul") && acnt >= 2 {
+      let av: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_v8f32())
+      let bv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_v8f32())
+      return ib_emit(ib, iop_v8f32_mul(), irt_v8f32(), av, bv, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "f32x8_fma") && acnt >= 3 {
+      let av: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_v8f32())
+      let bv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_v8f32())
+      let cv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_v8f32())
+      return ib_emit(ib, iop_v8f32_fma(), irt_v8f32(), av, bv, cv, -1, 0, 0, "")
+    }
+    if str_eq(cname, "f32x8_max") && acnt >= 2 {
+      let av: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_v8f32())
+      let bv: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_v8f32())
+      return ib_emit(ib, iop_v8f32_max(), irt_v8f32(), av, bv, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "f32x8_sqrt") && acnt >= 1 {
+      let av: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_v8f32())
+      return ib_emit(ib, iop_v8f32_sqrt(), irt_v8f32(), av, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "f32x8_hsum") && acnt >= 1 {
+      let av: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_v8f32())
+      return ib_emit(ib, iop_v8f32_hsum(), irt_f32(), av, -1, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "dot_i8") && acnt >= 3 {
+      let ap: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      let nv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_dot_i8(), irt_i64(), ap, bp, nv, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "dot_i4_q4_0") || str_eq(cname, "dot_i4_i8")) && acnt >= 3 {
+      let qp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let xp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      let nv: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_dot_i4_q4_0(), irt_i64(), qp, xp, nv, -1, 0, ifl_volatile(), "")
+    }
+    # v0.2.0-beta: Native OS Syscall intrinsics
+    if str_eq(cname, "sys_clock_ns") {
+      return ib_emit(ib, iop_rt_clock_ns(), irt_i64(), -1, -1, -1, -1, 0, ifl_volatile(), "")
+    }
+    if str_eq(cname, "sys_time_ms") {
+      let ns: i64 = ib_emit(ib, iop_rt_clock_ns(), irt_i64(), -1, -1, -1, -1, 0, ifl_volatile(), "")
+      let d: i64 = ib_emit(ib, iop_iconst(), irt_i64(), 1000000, 0, -1, -1, 0, 0, "")
+      return ib_emit(ib, iop_sdiv(), irt_i64(), ns, d, -1, -1, 0, 0, "")
+    }
+    if str_eq(cname, "sys_mmap") && acnt >= 6 {
+      let a_st: i64 = vec_i64_len(ib.m.arg_pool)
+      for ai in 0..6 {
+        let av: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + ai), irt_i64()), irt_i64())
+        vec_i64_push(ib.m.arg_pool, av)
+      }
+      return ib_emit(ib, iop_os_mmap(), irt_ptr(), a_st, 6, -1, -1, 0, ifl_volatile(), "")
+    }
+    if str_eq(cname, "sys_munmap") && acnt >= 2 {
+      let ap: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let ln: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_os_munmap(), irt_i64(), ap, ln, -1, -1, 0, ifl_volatile(), "")
+    }
+    if str_eq(cname, "sys_open") && acnt >= 3 {
+      let fp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_ptr())
+      let fl: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let md: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_os_open(), irt_i64(), fp, fl, md, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "net_socket") || str_eq(cname, "sys_socket")) && acnt >= 3 {
+      let dm: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      let ty_: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let pr: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_os_socket(), irt_i64(), dm, ty_, pr, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "net_bind_ipv4") || str_eq(cname, "net_bind")) && acnt >= 3 {
+      let fd: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      let ip: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let pt: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_net_bind(), irt_i64(), fd, ip, pt, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "net_connect_ipv4") || str_eq(cname, "net_connect")) && acnt >= 3 {
+      let fd: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      let ip: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      let pt: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_net_connect(), irt_i64(), fd, ip, pt, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "net_listen") || str_eq(cname, "sys_listen")) && acnt >= 2 {
+      let fd: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      let bl: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_os_listen(), irt_i64(), fd, bl, -1, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "net_accept") || str_eq(cname, "sys_accept")) && acnt >= 1 {
+      let fd: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_os_accept(), irt_i64(), fd, -1, -1, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "net_read") || str_eq(cname, "sys_read")) && acnt >= 3 {
+      let fd: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      let ln: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_os_read(), irt_i64(), fd, bp, ln, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "net_write") || str_eq(cname, "sys_write")) && acnt >= 3 {
+      let fd: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      let bp: i64 = ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_ptr())
+      let ln: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 2), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_os_write(), irt_i64(), fd, bp, ln, -1, 0, ifl_volatile(), "")
+    }
+    if (str_eq(cname, "net_close") || str_eq(cname, "sys_close")) && acnt >= 1 {
+      let fd: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_i64())
+      return ib_emit(ib, iop_os_close(), irt_i64(), fd, -1, -1, -1, 0, ifl_volatile(), "")
+    }
 
     # Regular function call
     let mut rty: i64 = irt_i64()
@@ -2401,7 +2602,9 @@ pub fn ir_lower_ast(p: AstPool) -> IrModule {
       vec_i64_push(m.fn_blk_start, 0)
       vec_i64_push(m.fn_blk_cnt, 0)
       let dm: i64 = vec_i64_get(p.d_e, di)
-      vec_i64_push(m.fn_is_pub, dm & 1)
+      let mut pub_f: i64 = dm & 1
+      if (dm & 16384) != 0 { pub_f = pub_f | 2 }
+      vec_i64_push(m.fn_is_pub, pub_f)
       let mut is_k: i64 = 0
       let mut k_wg: i64 = 0
       if (dm & 8192) != 0 {

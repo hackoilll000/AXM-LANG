@@ -173,7 +173,7 @@ fn cap_for_call(cname: str) -> str {
   if str_eq(cname, "fs.read_file") || str_eq(cname, "fs.exists") || str_eq(cname, "fs.file_size") {
     return "fs.read"
   }
-  if str_eq(cname, "fs_read_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_file_size") || str_eq(cname, "fs_mmap_read") || str_eq(cname, "fs_mmap_close") || str_eq(cname, "read_file_slice") {
+  if str_eq(cname, "fs_read_file") || str_eq(cname, "fs_exists") || str_eq(cname, "fs_file_size") || str_eq(cname, "fs_mmap_read") || str_eq(cname, "fs_mmap_close") || str_eq(cname, "read_file_slice") || str_eq(cname, "sys_mmap") || str_eq(cname, "sys_munmap") || str_eq(cname, "fs_mmap") || str_eq(cname, "fs_munmap") {
     return "fs.read"
   }
   if str_eq(cname, "fs.write_file") || str_eq(cname, "fs_write_file") || str_eq(cname, "fs_chmod_exec") {

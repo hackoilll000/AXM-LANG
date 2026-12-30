@@ -38,3 +38,12 @@ pub fn close_file_slice(s: StrSlice) -> void uses fs.read {
 pub fn write_text_file(path: str, content: str) -> bool uses fs.write {
   return fs.write_file(path, content)
 }
+
+# Zero-libc file mapping wrappers (PROT_READ=1, MAP_PRIVATE=2)
+pub fn mmap_fd_read(fd: i64, len: i64) -> [u8] uses fs.read {
+  return sys_mmap(0, len, 1, 2, fd, 0)
+}
+
+pub fn munmap_file(ptr: [u8], len: i64) -> i64 uses fs.read {
+  return sys_munmap(ptr, len)
+}
