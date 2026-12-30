@@ -151,6 +151,18 @@ fn fold_expr(p: AstPool, eid: i64, comptime_fns: HashMapStrI64, tmp_ok: VecI64) 
     }
     return
   }
+
+  if k == ek_match() {
+    fold_expr(p, vec_i64_get(p.e_a, eid), comptime_fns, tmp_ok)
+    let astart: i64 = vec_i64_get(p.e_b, eid)
+    let acnt: i64 = vec_i64_get(p.e_c, eid)
+    for ai in 0..acnt {
+      let arm: i64 = vec_i64_get(p.list_idx, astart + ai)
+      fold_expr(p, vec_i64_get(p.s_a, arm), comptime_fns, tmp_ok)
+      fold_stmts(p, vec_i64_get(p.s_b, arm), vec_i64_get(p.s_c, arm), comptime_fns, tmp_ok)
+    }
+    return
+  }
 }
 
 fn fold_stmts(p: AstPool, start: i64, cnt: i64, comptime_fns: HashMapStrI64, tmp_ok: VecI64) -> void {
@@ -191,6 +203,21 @@ fn fold_stmts(p: AstPool, start: i64, cnt: i64, comptime_fns: HashMapStrI64, tmp
       fold_expr(p, vec_i64_get(p.s_a, sid), comptime_fns, tmp_ok)
       fold_expr(p, vec_i64_get(p.s_b, sid), comptime_fns, tmp_ok)
       fold_stmts(p, vec_i64_get(p.s_d, sid), vec_i64_get(p.s_e, sid), comptime_fns, tmp_ok)
+      continue
+    }
+    if k == sk_match() {
+      fold_expr(p, vec_i64_get(p.s_a, sid), comptime_fns, tmp_ok)
+      let astart: i64 = vec_i64_get(p.s_b, sid)
+      let acnt: i64 = vec_i64_get(p.s_c, sid)
+      for ai in 0..acnt {
+        let arm: i64 = vec_i64_get(p.list_idx, astart + ai)
+        fold_expr(p, vec_i64_get(p.s_a, arm), comptime_fns, tmp_ok)
+        fold_stmts(p, vec_i64_get(p.s_b, arm), vec_i64_get(p.s_c, arm), comptime_fns, tmp_ok)
+      }
+      continue
+    }
+    if k == sk_forall() {
+      fold_stmts(p, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), comptime_fns, tmp_ok)
       continue
     }
   }

@@ -31,6 +31,7 @@ pub fn ek_call_arg_move() -> i64 { return 17 }
 pub fn ek_spawn() -> i64 { return 18 }
 pub fn ek_race() -> i64 { return 19 }
 pub fn ek_timeout() -> i64 { return 20 }
+pub fn ek_match() -> i64 { return 21 }
 
 pub fn sk_let() -> i64 { return 1 }
 pub fn sk_assign() -> i64 { return 2 }
@@ -49,6 +50,9 @@ pub fn sk_comptime() -> i64 { return 14 }
 pub fn sk_provide() -> i64 { return 15 }
 pub fn sk_scope() -> i64 { return 16 }
 pub fn sk_par_for() -> i64 { return 17 }
+pub fn sk_match() -> i64 { return 18 }
+pub fn sk_match_arm() -> i64 { return 19 }
+pub fn sk_forall() -> i64 { return 20 }
 
 pub fn dk_fn() -> i64 { return 1 }
 pub fn dk_struct() -> i64 { return 2 }
@@ -56,6 +60,11 @@ pub fn dk_const() -> i64 { return 3 }
 pub fn dk_trait() -> i64 { return 4 }
 pub fn dk_type_ref() -> i64 { return 5 }
 pub fn dk_test() -> i64 { return 6 }
+pub fn dk_enum() -> i64 { return 7 }
+pub fn dk_extern_fn() -> i64 { return 8 }
+pub fn dk_generic_fn() -> i64 { return 9 }
+pub fn dk_generic_struct() -> i64 { return 10 }
+pub fn dk_impl_trait() -> i64 { return 11 }
 
 struct LexerTokens {
   kind: VecI64,

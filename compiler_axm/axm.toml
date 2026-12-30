@@ -1,6 +1,6 @@
 [package]
 name = "axmc"
-version = "0.2.0-beta"
+version = "0.3.0-beta"
 edition = "2026"
 entry = "compiler_axm/main.axm"
 license = "Apache-2.0"

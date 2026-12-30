@@ -1971,6 +1971,25 @@ fn ir_lower_expr(ib: IrBuilder, eid: i64, hint_ty: i64) -> i64 {
       return ib_emit(ib, iop_os_close(), irt_i64(), fd, -1, -1, -1, 0, ifl_volatile(), "")
     }
 
+    if str_eq(cname, "mmio_read32") && acnt >= 1 {
+      let addr: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_ptr())
+      return ib_emit(ib, iop_load(), irt_u32(), addr, -1, -1, -1, 0, ifl_volatile(), "")
+    }
+    if str_eq(cname, "mmio_read8") && acnt >= 1 {
+      let addr: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_ptr())
+      return ib_emit(ib, iop_load(), irt_u8(), addr, -1, -1, -1, 0, ifl_volatile(), "")
+    }
+    if str_eq(cname, "mmio_write32") && acnt >= 2 {
+      let addr: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_ptr())
+      let val: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_u32()), irt_u32())
+      return ib_emit(ib, iop_store(), irt_u32(), addr, val, -1, -1, 0, ifl_volatile(), "")
+    }
+    if str_eq(cname, "mmio_write8") && acnt >= 2 {
+      let addr: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart), irt_i64()), irt_ptr())
+      let val: i64 = ib_coerce(ib, ir_lower_expr(ib, vec_i64_get(p.list_idx, astart + 1), irt_u8()), irt_u8())
+      return ib_emit(ib, iop_store(), irt_u8(), addr, val, -1, -1, 0, ifl_volatile(), "")
+    }
+
     # Regular function call
     let mut rty: i64 = irt_i64()
     let mut callee_fi: i64 = -1
@@ -2130,6 +2149,37 @@ fn ir_lower_stmts(ib: IrBuilder, start: i64, cnt: i64) -> void {
 
     if k == sk_expr() {
       ir_lower_expr(ib, vec_i64_get(p.s_a, sid), irt_void())
+      continue
+    }
+
+    if k == sk_match() {
+      let scrut_e: i64 = vec_i64_get(p.s_a, sid)
+      let astart: i64 = vec_i64_get(p.s_b, sid)
+      let acnt: i64 = vec_i64_get(p.s_c, sid)
+      let sv: i64 = ib_coerce(ib, ir_lower_expr(ib, scrut_e, irt_i64()), irt_i64())
+      let end_b: i64 = ib_new_blk(ib)
+      for ai in 0..acnt {
+        let aid: i64 = vec_i64_get(p.list_idx, astart + ai)
+        let pat: str = vec_str_get(p.s_s1, aid)
+        let ae: i64 = vec_i64_get(p.s_a, aid)
+        let abs_: i64 = vec_i64_get(p.s_b, aid)
+        let abc_: i64 = vec_i64_get(p.s_c, aid)
+        if str_eq(pat, "_") || ai == acnt - 1 {
+          if abc_ > 0 { ir_lower_stmts(ib, abs_, abc_) } else if ae >= 0 { ir_lower_expr(ib, ae, irt_void()) }
+          ib_emit(ib, iop_br(), irt_void(), end_b, -1, -1, -1, 0, 0, "")
+        } else {
+          let pv: i64 = ib_emit(ib, iop_iconst(), irt_i64(), str_to_i64(pat), 0, -1, -1, 0, 0, "")
+          let cmp: i64 = ib_emit(ib, iop_icmp(), irt_i1(), sv, pv, ic_eq(), -1, 0, 0, "")
+          let hit_b: i64 = ib_new_blk(ib)
+          let nxt_b: i64 = ib_new_blk(ib)
+          ib_emit(ib, iop_cond_br(), irt_void(), cmp, hit_b, nxt_b, -1, 0, 0, "")
+          ib_set_blk(ib, hit_b)
+          if abc_ > 0 { ir_lower_stmts(ib, abs_, abc_) } else if ae >= 0 { ir_lower_expr(ib, ae, irt_void()) }
+          ib_emit(ib, iop_br(), irt_void(), end_b, -1, -1, -1, 0, 0, "")
+          ib_set_blk(ib, nxt_b)
+        }
+      }
+      ib_set_blk(ib, end_b)
       continue
     }
 

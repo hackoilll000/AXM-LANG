@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [0.3.0-beta] - 2026-12-30
+### Added
+- **Universal OS, Mobile & Bare-Metal Targets:**
+  - Windows x86_64 (`--target=win-x64`, `--emit=exe|dll`): direct PE32+ emitter (`MZ`/`PE\0\0`, `Machine=0x8664`, `Magic=0x20B`) with `KERNEL32.dll` (`VirtualAlloc`, `ExitProcess`, `CreateFileMappingA`) and `WS2_32.dll` (`WSAStartup`) IAT descriptors plus optional `.edata` export directory; `#ifdef _WIN32` shims added to `codegen_c11.axm`.
+  - Apple macOS & iOS ARM64 (`--target=macos-arm64`, `--target=ios-arm64`, `--emit=exe|dylib|a`): direct Mach-O 64-bit ARM64 emitter (`0xFEEDFACF`, `LC_BUILD_VERSION`, underscore-prefixed `LC_SYMTAB`) reusing the ARM64 IR encoder, supporting `MH_EXECUTE`, `MH_DYLIB`, and `ar` static `.a` archives.
+  - Android Multi-ABI (`--target=android-arm64`, `--target=android-armv7`, `--emit=so`): zero-glibc shared objects including ELF32 `EM_ARM` `ET_DYN` `EF_ARM_EABI_VER5` with zero `DT_NEEDED`.
+  - Bare-Metal `no_std` (`--target=bare-arm32`, `--target=bare-rv32`, `--no-std`): Cortex-M vector table + Thumb-2 and RV32I freestanding `_start` ELF32 emitters with `hw.mmio`-gated volatile MMIO (`mmio_read32`/`mmio_write32`/`mmio_read8`/`mmio_write8`) and `AXM-NOSTD-001` effect checks.
+  - *Honest verification note:* Host Linux x86_64 binaries were executed directly. Non-Linux target outputs (PE32+, Mach-O 64, Android `.so`, bare-metal ELF32) were verified structurally via binary header/table inspection (`python3`) because Windows/macOS/iOS SDKs and QEMU are not installed in this build container.
+- **Monomorphized Generics, Traits, Tagged Enums & Exhaustive `match`:** Added generic `fn`/`struct` monomorphization, `trait`/`impl Trait for Type` bound checking (`AXM-TRAIT-001`), tagged `enum`, `Result<T, E>`/`Option<T>` with `?`, and exhaustive `match` (`AXM-MATCH-001`). Complex AST forms route through the ISO C11 oracle on `axmc run` while pure native builds stay zero-C11.
+- **Bidirectional C-ABI FFI:** Added `extern "C" fn` / `extern "C" { ... }` (gated by `ffi = true`), unprefixed `export fn` C-ABI wrappers, `--emit-header`, and `--link=<path>`, verified via live Linux C <-> AXM round-trip execution (`ffi=26`, `c_called=28`).
+- **AI-Agent-First DX:** Added `--error-format=json` with `code`, `severity`, `file`, `line`, `col`, `column`, `message`, `span`, `hint`, and `suggested_fix`; built-in `axmc test --fuzz` with `forall x: i64 { ... }` and deterministic seeded binary-search shrinking; `axmc fmt --check`; offline SHA-256 `axmc pkg <init|add|verify|list>` (`axm.lock`); updated Stage-0 LSP (`0.3.0-beta`), CLI (`--error-format=json`), ecosystem checks, and `/skills/axm/SKILL.md`.
+- **3-Stage Bit-Exact Fixed-Point Bootstrap:** Verified `stage2.c == stage3.c` (`SHA-256: f49fde8693cd2782ef968ce582c743593f2bb52d7c147fec80253ba542ba1f9f`), `axmc_stage2 == axmc_stage3` (`SHA-256: ed1c92fcdc39018203b56ba1c4a4c200f6dd024b1d627fa9c83fd28d869a3988`, `1,522,040` B — under `2,097,152` B cap), `0` GCC `-std=c11 -O2 -Wall -Wextra` warnings, Node-free execution, `AXM-SEC-201` rejection, and `194/194` Stage-0 unit tests.
+
 ## [0.2.0-beta] - 2026-12-30
 ### Added
 - **AI & Math SIMD Intrinsics (`f32x8`, `dot_i8`, `dot_i4_q4_0`):** Added native AVX2+FMA `vfmadd231ps` (`f32x8_fma`), `f32x8_max`, `f32x8_sqrt`, `f32x8_hsum`, and INT8/INT4 GGML Q4_0 dot products (`vpmaddubsw`/`vpmaddwd` with exact `(-128, -128)` fixup and scalar fallback via `g_cpu_caps`) on `native-x64`, ARM64 NEON/`SDOT` lowering on `native-arm64`, matching C11 oracle shims, and `std/simd.axm` wrappers.

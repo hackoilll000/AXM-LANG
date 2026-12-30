@@ -109,7 +109,7 @@ function parseArgs(argv: string[]): ParsedArgs {
 }
 
 function getFormat(flags: Record<string, string | boolean>): OutputFormat {
-  return flags.format === 'json' ? 'json' : 'human';
+  return flags.format === 'json' || flags['error-format'] === 'json' ? 'json' : 'human';
 }
 
 function loadToml(sourceFile: string, tomlFlag?: string | boolean): { content: string; pathLabel: string } {

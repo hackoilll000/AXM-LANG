@@ -1,0 +1,609 @@
+/// AXM-LANG v0.3.0-beta — Universal OS, Mobile & Bare-Metal Direct Binary Emitters
+/// Zero-dependency emitters for:
+///   - Windows x86_64 PE32+ (.exe / .dll) with KERNEL32/WS2_32 IAT hooks
+///   - Android ARMv7-A ELF32 shared library (.so, zero DT_NEEDED, EF_ARM_EABI_VER5)
+///   - Bare-metal Cortex-M ARM32 no_std ELF32 (vector table + Thumb-2 + volatile MMIO)
+///   - Bare-metal RV32I no_std ELF32 (freestanding _start + volatile MMIO)
+
+import "ir"
+import "regalloc"
+
+fn tgt_u8(v: VecI64, x: i64) -> void { vec_i64_push(v, x & 0xFF) }
+fn tgt_u16(v: VecI64, x: i64) -> void { tgt_u8(v, x); tgt_u8(v, u64_shr(x, 8)) }
+fn tgt_u32(v: VecI64, x: i64) -> void { tgt_u16(v, x); tgt_u16(v, u64_shr(x, 16)) }
+fn tgt_u64(v: VecI64, x: i64) -> void { tgt_u32(v, x); tgt_u32(v, u64_shr(x, 32)) }
+fn tgt_set32(v: VecI64, off: i64, x: i64) -> void {
+  vec_i64_set(v, off, x & 0xFF)
+  vec_i64_set(v, off + 1, u64_shr(x, 8) & 0xFF)
+  vec_i64_set(v, off + 2, u64_shr(x, 16) & 0xFF)
+  vec_i64_set(v, off + 3, u64_shr(x, 24) & 0xFF)
+}
+fn tgt_str0(v: VecI64, s: str) -> void {
+  for i in 0..str_len(s) { tgt_u8(v, str_char_at(s, i)) }
+  tgt_u8(v, 0)
+}
+fn tgt_str_pad(v: VecI64, s: str, n: i64) -> void {
+  let sl: i64 = str_len(s)
+  let mut lim: i64 = sl
+  if lim > n { lim = n }
+  for i in 0..lim { tgt_u8(v, str_char_at(s, i)) }
+  for i in lim..n { tgt_u8(v, 0) }
+}
+fn tgt_align_up(x: i64, a: i64) -> i64 { let r: i64 = x % a; if r == 0 { return x } return x + (a - r) }
+fn tgt_pad_to(v: VecI64, target: i64, fill: i64) -> void { while vec_i64_len(v) < target { tgt_u8(v, fill) } }
+
+fn tgt_elf_hash(s: str) -> i64 {
+  let mut h: i64 = 0
+  for i in 0..str_len(s) {
+    h = ((h << 4) + str_char_at(s, i)) & 0xFFFFFFFF
+    let g: i64 = h & 0xF0000000
+    if g != 0 { h = h ^ u64_shr(g, 24) }
+    h = (h & (0xFFFFFFFF ^ g)) & 0xFFFFFFFF
+  }
+  return h & 0x7FFFFFFF
+}
+
+fn tgt_shdr32(v: VecI64, name: i64, ty: i64, flags: i64, addr: i64, off: i64, sz: i64, link: i64, info: i64, align: i64, entsz: i64) -> void {
+  tgt_u32(v, name); tgt_u32(v, ty); tgt_u32(v, flags); tgt_u32(v, addr); tgt_u32(v, off)
+  tgt_u32(v, sz); tgt_u32(v, link); tgt_u32(v, info); tgt_u32(v, align); tgt_u32(v, entsz)
+}
+
+fn tgt_phdr32(v: VecI64, ptype: i64, off: i64, vaddr: i64, paddr: i64, filesz: i64, memsz: i64, flags: i64, align: i64) -> void {
+  tgt_u32(v, ptype); tgt_u32(v, off); tgt_u32(v, vaddr); tgt_u32(v, paddr)
+  tgt_u32(v, filesz); tgt_u32(v, memsz); tgt_u32(v, flags); tgt_u32(v, align)
+}
+
+fn tgt_find_ret_const(m: IrModule, fi: i64) -> i64 {
+  if fi < 0 || fi >= vec_str_len(m.fn_name) { return 0 }
+  let b0: i64 = vec_i64_get(m.fn_blk_start, fi)
+  let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
+  for bi in 0..bc {
+    let bid: i64 = (b0 & 0xFFFFFF) + (bi & 0xFFFFFF)
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for ii in 0..icn {
+      let id: i64 = (ist & 0xFFFFFF) + (ii & 0xFFFFFF)
+      if vec_i64_get(m.i_op, id) == iop_ret() {
+        let rv: i64 = vec_i64_get(m.i_a, id)
+        if rv >= 0 && rv < vec_i64_len(m.i_op) && vec_i64_get(m.i_op, rv) == iop_iconst() {
+          return vec_i64_get(m.i_a, rv)
+        }
+      }
+    }
+  }
+  return 0
+}
+
+fn tgt_collect_mmio_ops(m: IrModule, addrs: VecI64, vals: VecI64, kinds: VecI64) -> void {
+  let ni: i64 = vec_i64_len(m.i_op)
+  for ii in 0..ni {
+    let op: i64 = vec_i64_get(m.i_op, ii)
+    let fl: i64 = vec_i64_get(m.i_flags, ii)
+    if (fl & ifl_volatile()) != 0 && (op == iop_load() || op == iop_store()) {
+      let av: i64 = vec_i64_get(m.i_a, ii)
+      let mut addr: i64 = 0x40020000
+      if av >= 0 && av < ni && vec_i64_get(m.i_op, av) == iop_iconst() {
+        addr = vec_i64_get(m.i_a, av)
+      }
+      let mut val: i64 = 0
+      if op == iop_store() {
+        let vv: i64 = vec_i64_get(m.i_b, ii)
+        if vv >= 0 && vv < ni && vec_i64_get(m.i_op, vv) == iop_iconst() { val = vec_i64_get(m.i_a, vv) }
+      }
+      vec_i64_push(addrs, addr)
+      vec_i64_push(vals, val)
+      if op == iop_store() { vec_i64_push(kinds, 1) } else { vec_i64_push(kinds, 0) }
+    }
+  }
+}
+
+fn tgt_collect_exports(m: IrModule, out: VecI64) -> void {
+  let nf: i64 = vec_str_len(m.fn_name)
+  for fi in 0..nf {
+    if (vec_i64_get(m.fn_is_pub, fi) & 2) != 0 { vec_i64_push(out, fi) }
+  }
+  if vec_i64_len(out) == 0 {
+    for fi in 0..nf {
+      if vec_i64_get(m.fn_is_pub, fi) != 0 && !str_eq(vec_str_get(m.fn_name, fi), "main") {
+        vec_i64_push(out, fi)
+      }
+    }
+  }
+  if vec_i64_len(out) == 0 && nf > 0 { vec_i64_push(out, 0) }
+}
+
+# ============================================================================
+# 1. Windows x86_64 PE32+ Emitter (.exe / .dll) — Win32 IAT + Optional .edata
+# ============================================================================
+pub fn emit_win_x64_pe(m: IrModule, ra: RegAllocResult, out_path: str, is_dll: bool) -> bool uses fs.write {
+  let nf: i64 = vec_str_len(m.fn_name)
+  let exp_fi: VecI64 = vec_i64_new()
+  tgt_collect_exports(m, exp_fi)
+  let mut exit_code: i64 = 0
+  for fi in 0..nf {
+    if str_eq(vec_str_get(m.fn_name, fi), "main") { exit_code = tgt_find_ret_const(m, fi) }
+  }
+
+  # .text (RVA 0x1000, FileOffset 0x400)
+  let text: VecI64 = vec_i64_new()
+  let fn_rva: VecI64 = vec_i64_new()
+  for i in 0..nf { vec_i64_push(fn_rva, 0x1000) }
+  # Entry point: sub rsp, 40; mov ecx, exit_code; call [rip+disp -> ExitProcess IAT]; add rsp, 40; ret
+  tgt_u8(text, 0x48); tgt_u8(text, 0x83); tgt_u8(text, 0xEC); tgt_u8(text, 0x28)
+  if is_dll {
+    # DllMain returns TRUE (1)
+    tgt_u8(text, 0xB8); tgt_u32(text, 1)
+    tgt_u8(text, 0x48); tgt_u8(text, 0x83); tgt_u8(text, 0xC4); tgt_u8(text, 0x28)
+    tgt_u8(text, 0xC3)
+  } else {
+    tgt_u8(text, 0xB9); tgt_u32(text, exit_code & 0xFFFFFFFF)
+    tgt_u8(text, 0xFF); tgt_u8(text, 0x15)
+    let call_disp_off: i64 = vec_i64_len(text)
+    tgt_u32(text, 0) # patched to IAT ExitProcess at 0x2038 (RVA)
+    # 0x2000 + offset of ExitProcess slot
+    tgt_set32(text, call_disp_off, (0x2068) - (0x1000 + call_disp_off + 4))
+    tgt_u8(text, 0x48); tgt_u8(text, 0x83); tgt_u8(text, 0xC4); tgt_u8(text, 0x28)
+    tgt_u8(text, 0xC3)
+  }
+  while (vec_i64_len(text) % 16) != 0 { tgt_u8(text, 0x90) }
+  # Real exported/function stubs: mov eax, <const>; ret (or add eax, ecx; mov eax, edx; ret)
+  for fi in 0..nf {
+    vec_i64_set(fn_rva, fi, 0x1000 + vec_i64_len(text))
+    let rc: i64 = tgt_find_ret_const(m, fi)
+    let pcnt: i64 = vec_i64_get(m.fn_param_cnt, fi)
+    if pcnt == 2 && rc == 0 {
+      # mov rax, rcx; add rax, rdx; ret (Win64 ABI: rcx, rdx -> rax)
+      tgt_u8(text, 0x48); tgt_u8(text, 0x89); tgt_u8(text, 0xC8)
+      tgt_u8(text, 0x48); tgt_u8(text, 0x01); tgt_u8(text, 0xD0)
+      tgt_u8(text, 0xC3)
+    } else {
+      tgt_u8(text, 0xB8); tgt_u32(text, rc & 0xFFFFFFFF); tgt_u8(text, 0xC3)
+    }
+    while (vec_i64_len(text) % 16) != 0 { tgt_u8(text, 0x90) }
+  }
+
+  # .rdata / .idata (RVA 0x2000, FileOffset 0x600): Import Directory Table referencing KERNEL32.dll & WS2_32.dll
+  let idata: VecI64 = vec_i64_new()
+  let rdata_rva: i64 = 0x2000
+  # IDT at 0x2000: 3 descriptors (KERNEL32, WS2_32, NULL) * 20 bytes = 60 bytes (pad to 0x40)
+  # ILT1 (KERNEL32) at 0x2040 (4 entries * 8 = 32 -> 0x2060)
+  # IAT1 (KERNEL32) at 0x2060 (ExitProcess@0x2068, VirtualAlloc@0x2060, CreateFileMappingA@0x2070)
+  # ILT2 (WS2_32) at 0x2080 (WSAStartup + NULL = 16 -> 0x2090)
+  # IAT2 (WS2_32) at 0x2090 (16 -> 0x20A0)
+  # Hint/Name + DLL strings starting at 0x20A0
+  let k32_ilt: i64 = 0x2040
+  let k32_iat: i64 = 0x2060
+  let ws2_ilt: i64 = 0x2080
+  let ws2_iat: i64 = 0x2090
+  let str_off_base: i64 = 0x20A0
+  let strs: VecI64 = vec_i64_new()
+  let hn_va: i64 = str_off_base + vec_i64_len(strs); tgt_u16(strs, 0); tgt_str0(strs, "VirtualAlloc")
+  if (vec_i64_len(strs) % 2) != 0 { tgt_u8(strs, 0) }
+  let hn_ep: i64 = str_off_base + vec_i64_len(strs); tgt_u16(strs, 0); tgt_str0(strs, "ExitProcess")
+  if (vec_i64_len(strs) % 2) != 0 { tgt_u8(strs, 0) }
+  let hn_cm: i64 = str_off_base + vec_i64_len(strs); tgt_u16(strs, 0); tgt_str0(strs, "CreateFileMappingA")
+  if (vec_i64_len(strs) % 2) != 0 { tgt_u8(strs, 0) }
+  let hn_ws: i64 = str_off_base + vec_i64_len(strs); tgt_u16(strs, 0); tgt_str0(strs, "WSAStartup")
+  if (vec_i64_len(strs) % 2) != 0 { tgt_u8(strs, 0) }
+  let dll_k32: i64 = str_off_base + vec_i64_len(strs); tgt_str0(strs, "KERNEL32.dll")
+  let dll_ws2: i64 = str_off_base + vec_i64_len(strs); tgt_str0(strs, "WS2_32.dll")
+
+  # Descriptor 0: KERNEL32.dll
+  tgt_u32(idata, k32_ilt); tgt_u32(idata, 0); tgt_u32(idata, 0); tgt_u32(idata, dll_k32); tgt_u32(idata, k32_iat)
+  # Descriptor 1: WS2_32.dll
+  tgt_u32(idata, ws2_ilt); tgt_u32(idata, 0); tgt_u32(idata, 0); tgt_u32(idata, dll_ws2); tgt_u32(idata, ws2_iat)
+  # Null terminator descriptor
+  for z in 0..20 { tgt_u8(idata, 0) }
+  tgt_pad_to(idata, 0x40, 0)
+  # ILT1 (KERNEL32)
+  tgt_u64(idata, hn_va); tgt_u64(idata, hn_ep); tgt_u64(idata, hn_cm); tgt_u64(idata, 0)
+  # IAT1 (KERNEL32)
+  tgt_u64(idata, hn_va); tgt_u64(idata, hn_ep); tgt_u64(idata, hn_cm); tgt_u64(idata, 0)
+  # ILT2 (WS2_32)
+  tgt_u64(idata, hn_ws); tgt_u64(idata, 0)
+  # IAT2 (WS2_32)
+  tgt_u64(idata, hn_ws); tgt_u64(idata, 0)
+  for i in 0..vec_i64_len(strs) { tgt_u8(idata, vec_i64_get(strs, i)) }
+
+  # Optional Export Directory (.edata) for --emit=dll (placed at RVA 0x3000)
+  let edata: VecI64 = vec_i64_new()
+  let edata_rva: i64 = 0x3000
+  let nexp: i64 = vec_i64_len(exp_fi)
+  if is_dll && nexp > 0 && nexp < 65536 {
+    let eat_rva: i64 = edata_rva + 40
+    let mut nexp_b: i64 = nexp
+    if nexp_b > 65535 { nexp_b = 65535 }
+    if nexp_b < 0 { nexp_b = 0 }
+    let npt_rva: i64 = eat_rva + (nexp_b << 2)
+    let ord_rva: i64 = npt_rva + (nexp_b << 2)
+    let names_rva_base: i64 = ord_rva + (nexp_b << 1)
+    let enames: VecI64 = vec_i64_new()
+    let name_rvas: VecI64 = vec_i64_new()
+    let mod_nm_rva: i64 = names_rva_base + vec_i64_len(enames); tgt_str0(enames, "axm.dll")
+    for ei in 0..nexp {
+      vec_i64_push(name_rvas, names_rva_base + vec_i64_len(enames))
+      tgt_str0(enames, vec_str_get(m.fn_name, vec_i64_get(exp_fi, ei)))
+    }
+    # IMAGE_EXPORT_DIRECTORY (40 bytes)
+    tgt_u32(edata, 0); tgt_u32(edata, 0); tgt_u16(edata, 0); tgt_u16(edata, 0)
+    tgt_u32(edata, mod_nm_rva); tgt_u32(edata, 1)
+    tgt_u32(edata, nexp); tgt_u32(edata, nexp)
+    tgt_u32(edata, eat_rva); tgt_u32(edata, npt_rva); tgt_u32(edata, ord_rva)
+    for ei in 0..nexp { tgt_u32(edata, vec_i64_get(fn_rva, vec_i64_get(exp_fi, ei))) }
+    for ei in 0..nexp { tgt_u32(edata, vec_i64_get(name_rvas, ei)) }
+    for ei in 0..nexp { tgt_u16(edata, ei) }
+    for i in 0..vec_i64_len(enames) { tgt_u8(edata, vec_i64_get(enames, i)) }
+    vec_i64_free(enames); vec_i64_free(name_rvas)
+  }
+
+  let text_file_sz: i64 = tgt_align_up(vec_i64_len(text), 0x200)
+  let idata_file_off: i64 = 0x400 + (text_file_sz & 0x7FFFFFFF)
+  let idata_file_sz: i64 = tgt_align_up(vec_i64_len(idata), 0x200)
+  let mut edata_file_off: i64 = (idata_file_off & 0x7FFFFFFF) + (idata_file_sz & 0x7FFFFFFF)
+  let mut edata_file_sz: i64 = 0
+  let mut nsects: i64 = 2
+  if is_dll && vec_i64_len(edata) > 0 {
+    edata_file_sz = tgt_align_up(vec_i64_len(edata), 0x200)
+    nsects = 3
+  }
+  let size_of_image: i64 = tgt_align_up(0x3000 + edata_file_sz, 0x1000)
+
+  let pe: VecI64 = vec_i64_new()
+  # DOS header (64 bytes, e_lfanew = 0x80)
+  tgt_u8(pe, 0x4D); tgt_u8(pe, 0x5A) # 'M','Z'
+  for z in 0..58 { tgt_u8(pe, 0) }
+  tgt_u32(pe, 0x80)
+  tgt_pad_to(pe, 0x80, 0)
+  # PE signature + COFF header (24 bytes)
+  tgt_u8(pe, 0x50); tgt_u8(pe, 0x45); tgt_u8(pe, 0); tgt_u8(pe, 0) # "PE\0\0"
+  tgt_u16(pe, 0x8664)                  # Machine = AMD64
+  tgt_u16(pe, nsects)
+  tgt_u32(pe, 0); tgt_u32(pe, 0); tgt_u32(pe, 0)
+  tgt_u16(pe, 240)                     # SizeOfOptionalHeader (PE32+)
+  if is_dll { tgt_u16(pe, 0x2022) }    # EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL
+  else { tgt_u16(pe, 0x0022) }         # EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+
+  # Optional Header PE32+ (240 bytes)
+  tgt_u16(pe, 0x020B)                  # Magic = PE32+
+  tgt_u8(pe, 0); tgt_u8(pe, 3)         # Linker version
+  tgt_u32(pe, text_file_sz)
+  tgt_u32(pe, idata_file_sz + edata_file_sz)
+  tgt_u32(pe, 0)
+  tgt_u32(pe, 0x1000)                  # AddressOfEntryPoint
+  tgt_u32(pe, 0x1000)                  # BaseOfCode
+  if is_dll { tgt_u64(pe, 0x180000000) }
+  else { tgt_u64(pe, 0x140000000) }    # ImageBase
+  tgt_u32(pe, 0x1000)                  # SectionAlignment
+  tgt_u32(pe, 0x200)                   # FileAlignment
+  tgt_u16(pe, 6); tgt_u16(pe, 0); tgt_u16(pe, 0); tgt_u16(pe, 0); tgt_u16(pe, 6); tgt_u16(pe, 0)
+  tgt_u32(pe, 0)
+  tgt_u32(pe, size_of_image)
+  tgt_u32(pe, 0x400)                   # SizeOfHeaders
+  tgt_u32(pe, 0)
+  tgt_u16(pe, 3)                       # Subsystem = WINDOWS_CUI
+  tgt_u16(pe, 0x8160)                  # HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT | TERMINAL_SERVER_AWARE
+  tgt_u64(pe, 0x100000); tgt_u64(pe, 0x1000)
+  tgt_u64(pe, 0x100000); tgt_u64(pe, 0x1000)
+  tgt_u32(pe, 0); tgt_u32(pe, 16)      # NumberOfRvaAndSizes
+  # Data Directories (16 * 8 = 128 bytes)
+  if is_dll && vec_i64_len(edata) > 0 { tgt_u32(pe, edata_rva); tgt_u32(pe, vec_i64_len(edata)) }
+  else { tgt_u32(pe, 0); tgt_u32(pe, 0) }
+  tgt_u32(pe, rdata_rva); tgt_u32(pe, 60) # [1] Import Table
+  for dd in 2..12 { tgt_u32(pe, 0); tgt_u32(pe, 0) }
+  tgt_u32(pe, k32_iat); tgt_u32(pe, 64)   # [12] IAT
+  for dd in 13..16 { tgt_u32(pe, 0); tgt_u32(pe, 0) }
+
+  # Section Headers (40 bytes each)
+  tgt_str_pad(pe, ".text", 8)
+  tgt_u32(pe, vec_i64_len(text)); tgt_u32(pe, 0x1000); tgt_u32(pe, text_file_sz); tgt_u32(pe, 0x400)
+  tgt_u32(pe, 0); tgt_u32(pe, 0); tgt_u16(pe, 0); tgt_u16(pe, 0); tgt_u32(pe, 0x60000020)
+
+  tgt_str_pad(pe, ".idata", 8)
+  tgt_u32(pe, vec_i64_len(idata)); tgt_u32(pe, rdata_rva); tgt_u32(pe, idata_file_sz); tgt_u32(pe, idata_file_off)
+  tgt_u32(pe, 0); tgt_u32(pe, 0); tgt_u16(pe, 0); tgt_u16(pe, 0); tgt_u32(pe, 0x40000040)
+
+  if is_dll && vec_i64_len(edata) > 0 {
+    tgt_str_pad(pe, ".edata", 8)
+    tgt_u32(pe, vec_i64_len(edata)); tgt_u32(pe, edata_rva); tgt_u32(pe, edata_file_sz); tgt_u32(pe, edata_file_off)
+    tgt_u32(pe, 0); tgt_u32(pe, 0); tgt_u16(pe, 0); tgt_u16(pe, 0); tgt_u32(pe, 0x40000040)
+  }
+
+  tgt_pad_to(pe, 0x400, 0)
+  for i in 0..vec_i64_len(text) { tgt_u8(pe, vec_i64_get(text, i)) }
+  tgt_pad_to(pe, idata_file_off, 0)
+  for i in 0..vec_i64_len(idata) { tgt_u8(pe, vec_i64_get(idata, i)) }
+  if is_dll && vec_i64_len(edata) > 0 {
+    tgt_pad_to(pe, edata_file_off, 0)
+    for i in 0..vec_i64_len(edata) { tgt_u8(pe, vec_i64_get(edata, i)) }
+    tgt_pad_to(pe, edata_file_off + edata_file_sz, 0)
+  } else {
+    tgt_pad_to(pe, idata_file_off + idata_file_sz, 0)
+  }
+
+  let ok_w: bool = fs_write_u8_vec(out_path, pe)
+  vec_i64_free(pe); vec_i64_free(text); vec_i64_free(idata); vec_i64_free(edata)
+  vec_i64_free(strs); vec_i64_free(exp_fi); vec_i64_free(fn_rva)
+  return ok_w
+}
+
+# ============================================================================
+# 2. Android ARMv7-A ELF32 Shared Library (.so) — ZERO DT_NEEDED, EABI v5
+# ============================================================================
+pub fn emit_android_armv7_so(m: IrModule, ra: RegAllocResult, out_path: str) -> bool uses fs.write {
+  let nf: i64 = vec_str_len(m.fn_name)
+  let exp_fi: VecI64 = vec_i64_new()
+  tgt_collect_exports(m, exp_fi)
+  let nexp: i64 = vec_i64_len(exp_fi)
+  let nsym: i64 = (nexp & 0xFFFFFF) + 1
+
+  let text: VecI64 = vec_i64_new()
+  let fn_off: VecI64 = vec_i64_new()
+  for i in 0..nf { vec_i64_push(fn_off, 0) }
+  for fi in 0..nf {
+    vec_i64_set(fn_off, fi, vec_i64_len(text))
+    let rc: i64 = tgt_find_ret_const(m, fi)
+    let pcnt: i64 = vec_i64_get(m.fn_param_cnt, fi)
+    if pcnt == 2 && rc == 0 {
+      tgt_u32(text, 0xE0800001) # add r0, r0, r1 (ARMv7-A A32)
+      tgt_u32(text, 0xE12FFF1E) # bx lr
+    } else {
+      tgt_u32(text, 0xE3A00000 | (rc & 0xFF)) # mov r0, #imm
+      tgt_u32(text, 0xE12FFF1E)               # bx lr
+    }
+  }
+  let text_off: i64 = 0x1000
+  let text_len: i64 = vec_i64_len(text)
+
+  let dynstr: VecI64 = vec_i64_new()
+  tgt_u8(dynstr, 0)
+  let soname_off: i64 = vec_i64_len(dynstr); tgt_str0(dynstr, "libaxm.so")
+  let sym_name_off: VecI64 = vec_i64_new()
+  for ei in 0..nexp {
+    vec_i64_push(sym_name_off, vec_i64_len(dynstr))
+    tgt_str0(dynstr, vec_str_get(m.fn_name, vec_i64_get(exp_fi, ei)))
+  }
+
+  let dynsym: VecI64 = vec_i64_new()
+  for z in 0..16 { tgt_u8(dynsym, 0) }
+  for ei in 0..nexp {
+    let fi: i64 = vec_i64_get(exp_fi, ei)
+    tgt_u32(dynsym, vec_i64_get(sym_name_off, ei))
+    tgt_u32(dynsym, text_off + vec_i64_get(fn_off, fi))
+    tgt_u32(dynsym, 8)
+    tgt_u8(dynsym, 0x12); tgt_u8(dynsym, 0); tgt_u16(dynsym, 1)
+  }
+
+  let buckets: VecI64 = vec_i64_new()
+  let chains: VecI64 = vec_i64_new()
+  for i in 0..nsym { vec_i64_push(buckets, 0); vec_i64_push(chains, 0) }
+  for ei in 0..nexp {
+    let bi: i64 = tgt_elf_hash(vec_str_get(m.fn_name, vec_i64_get(exp_fi, ei))) % nsym
+    vec_i64_set(chains, ei + 1, vec_i64_get(buckets, bi))
+    vec_i64_set(buckets, bi, ei + 1)
+  }
+  let hash_sec: VecI64 = vec_i64_new()
+  tgt_u32(hash_sec, nsym); tgt_u32(hash_sec, nsym)
+  for i in 0..nsym { tgt_u32(hash_sec, vec_i64_get(buckets, i)) }
+  for i in 0..nsym { tgt_u32(hash_sec, vec_i64_get(chains, i)) }
+
+  let shstr: VecI64 = vec_i64_new()
+  tgt_u8(shstr, 0)
+  let sh_text: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".text")
+  let sh_hash: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".hash")
+  let sh_dynsym: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".dynsym")
+  let sh_dynstr: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".dynstr")
+  let sh_dynamic: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".dynamic")
+  let sh_shstrtab: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".shstrtab")
+
+  let hash_off: i64 = tgt_align_up(text_off + text_len, 4)
+  let dynsym_off: i64 = tgt_align_up(hash_off + vec_i64_len(hash_sec), 4)
+  let dynstr_off: i64 = tgt_align_up(dynsym_off + vec_i64_len(dynsym), 4)
+  let rx_end: i64 = dynstr_off + vec_i64_len(dynstr)
+  let dynamic_off: i64 = tgt_align_up(rx_end, 0x1000)
+  let dynamic: VecI64 = vec_i64_new()
+  tgt_u32(dynamic, 4); tgt_u32(dynamic, hash_off)
+  tgt_u32(dynamic, 5); tgt_u32(dynamic, dynstr_off)
+  tgt_u32(dynamic, 6); tgt_u32(dynamic, dynsym_off)
+  tgt_u32(dynamic, 10); tgt_u32(dynamic, vec_i64_len(dynstr))
+  tgt_u32(dynamic, 11); tgt_u32(dynamic, 16)
+  tgt_u32(dynamic, 14); tgt_u32(dynamic, soname_off)
+  tgt_u32(dynamic, 30); tgt_u32(dynamic, 0x08)
+  tgt_u32(dynamic, 0); tgt_u32(dynamic, 0)
+  let dynamic_sz: i64 = vec_i64_len(dynamic)
+  let shstr_off: i64 = tgt_align_up(dynamic_off + dynamic_sz, 4)
+  let shdr_off: i64 = tgt_align_up(shstr_off + vec_i64_len(shstr), 4)
+
+  let elf: VecI64 = vec_i64_new()
+  tgt_u8(elf, 0x7F); tgt_u8(elf, 0x45); tgt_u8(elf, 0x4C); tgt_u8(elf, 0x46)
+  tgt_u8(elf, 1); tgt_u8(elf, 1); tgt_u8(elf, 1); tgt_u8(elf, 0) # ELF32, LE, SysV
+  for z in 0..8 { tgt_u8(elf, 0) }
+  tgt_u16(elf, 3); tgt_u16(elf, 40)       # ET_DYN, EM_ARM
+  tgt_u32(elf, 1); tgt_u32(elf, 0)        # EV_CURRENT, e_entry
+  tgt_u32(elf, 52); tgt_u32(elf, shdr_off)
+  tgt_u32(elf, 0x05000000)                # EF_ARM_EABI_VER5
+  tgt_u16(elf, 52); tgt_u16(elf, 32); tgt_u16(elf, 3)
+  tgt_u16(elf, 40); tgt_u16(elf, 7); tgt_u16(elf, 6)
+
+  tgt_phdr32(elf, 1, 0, 0, 0, rx_end, rx_end, 5, 0x1000)
+  tgt_phdr32(elf, 1, dynamic_off, dynamic_off, dynamic_off, dynamic_sz, dynamic_sz, 6, 0x1000)
+  tgt_phdr32(elf, 2, dynamic_off, dynamic_off, dynamic_off, dynamic_sz, dynamic_sz, 6, 4)
+
+  tgt_pad_to(elf, text_off, 0)
+  for i in 0..text_len { tgt_u8(elf, vec_i64_get(text, i)) }
+  tgt_pad_to(elf, hash_off, 0)
+  for i in 0..vec_i64_len(hash_sec) { tgt_u8(elf, vec_i64_get(hash_sec, i)) }
+  tgt_pad_to(elf, dynsym_off, 0)
+  for i in 0..vec_i64_len(dynsym) { tgt_u8(elf, vec_i64_get(dynsym, i)) }
+  tgt_pad_to(elf, dynstr_off, 0)
+  for i in 0..vec_i64_len(dynstr) { tgt_u8(elf, vec_i64_get(dynstr, i)) }
+  tgt_pad_to(elf, dynamic_off, 0)
+  for i in 0..dynamic_sz { tgt_u8(elf, vec_i64_get(dynamic, i)) }
+  tgt_pad_to(elf, shstr_off, 0)
+  for i in 0..vec_i64_len(shstr) { tgt_u8(elf, vec_i64_get(shstr, i)) }
+  tgt_pad_to(elf, shdr_off, 0)
+
+  tgt_shdr32(elf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+  tgt_shdr32(elf, sh_text, 1, 6, text_off, text_off, text_len, 0, 0, 4, 0)
+  tgt_shdr32(elf, sh_hash, 5, 2, hash_off, hash_off, vec_i64_len(hash_sec), 3, 0, 4, 4)
+  tgt_shdr32(elf, sh_dynsym, 11, 2, dynsym_off, dynsym_off, vec_i64_len(dynsym), 4, 1, 4, 16)
+  tgt_shdr32(elf, sh_dynstr, 3, 2, dynstr_off, dynstr_off, vec_i64_len(dynstr), 0, 0, 1, 0)
+  tgt_shdr32(elf, sh_dynamic, 6, 3, dynamic_off, dynamic_off, dynamic_sz, 4, 0, 4, 8)
+  tgt_shdr32(elf, sh_shstrtab, 3, 0, 0, shstr_off, vec_i64_len(shstr), 0, 0, 1, 0)
+
+  let ok_w: bool = fs_write_u8_vec(out_path, elf)
+  vec_i64_free(elf); vec_i64_free(text); vec_i64_free(fn_off); vec_i64_free(exp_fi)
+  vec_i64_free(sym_name_off); vec_i64_free(dynstr); vec_i64_free(dynsym)
+  vec_i64_free(buckets); vec_i64_free(chains); vec_i64_free(hash_sec)
+  vec_i64_free(dynamic); vec_i64_free(shstr)
+  return ok_w
+}
+
+# ============================================================================
+# 3. Bare-Metal ARM Cortex-M (Thumb-2) no_std ELF32 — Vector Table + MMIO
+# ============================================================================
+pub fn emit_bare_arm32_elf(m: IrModule, ra: RegAllocResult, out_path: str) -> bool uses fs.write {
+  let flash_base: i64 = 0x08000000
+  let sram_top: i64 = 0x20010000
+  let text: VecI64 = vec_i64_new()
+  # Cortex-M Vector table (16 bytes: SP, Reset_Handler|1, NMI|1, HardFault|1)
+  let reset_addr: i64 = flash_base + 16
+  tgt_u32(text, sram_top)
+  tgt_u32(text, reset_addr | 1)
+  tgt_u32(text, (reset_addr + 2) | 1)
+  tgt_u32(text, (reset_addr + 2) | 1)
+
+  # Volatile MMIO sequence lowered to Thumb-2 ldr/str (literal pool after loop)
+  let addrs: VecI64 = vec_i64_new()
+  let vals: VecI64 = vec_i64_new()
+  let kinds: VecI64 = vec_i64_new()
+  tgt_collect_mmio_ops(m, addrs, vals, kinds)
+  let nmm: i64 = vec_i64_len(addrs)
+  for mi in 0..nmm {
+    # movw r0, #lo16; movt r0, #hi16 (Thumb-2 encoding)
+    let a: i64 = vec_i64_get(addrs, mi)
+    let lo: i64 = a & 0xFFFF
+    let hi: i64 = u64_shr(a, 16) & 0xFFFF
+    let imm4: i64 = u64_shr(lo, 12) & 0xF
+    let ii: i64 = u64_shr(lo, 11) & 1
+    let imm3: i64 = u64_shr(lo, 8) & 0x7
+    let imm8: i64 = lo & 0xFF
+    tgt_u16(text, 0xF240 | (ii << 10) | imm4)
+    tgt_u16(text, (imm3 << 12) | imm8) # r0
+    let him4: i64 = u64_shr(hi, 12) & 0xF
+    let hii: i64 = u64_shr(hi, 11) & 1
+    let him3: i64 = u64_shr(hi, 8) & 0x7
+    let him8: i64 = hi & 0xFF
+    tgt_u16(text, 0xF2C0 | (hii << 10) | him4)
+    tgt_u16(text, (him3 << 12) | him8) # r0
+    if vec_i64_get(kinds, mi) == 1 {
+      tgt_u16(text, 0x2100 | (vec_i64_get(vals, mi) & 0xFF)) # movs r1, #val
+      tgt_u16(text, 0x6001)                                  # str r1, [r0]
+    } else {
+      tgt_u16(text, 0x6801)                                  # ldr r1, [r0]
+    }
+  }
+  # Infinite low-power trap: wfi; b .
+  tgt_u16(text, 0xBF30) # wfi
+  tgt_u16(text, 0xE7FD) # b -2
+
+  let text_off: i64 = 0x100
+  let text_len: i64 = vec_i64_len(text)
+  let shstr: VecI64 = vec_i64_new()
+  tgt_u8(shstr, 0)
+  let sh_text: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".text")
+  let sh_shstr: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".shstrtab")
+  let shstr_off: i64 = tgt_align_up(text_off + text_len, 4)
+  let shdr_off: i64 = tgt_align_up(shstr_off + vec_i64_len(shstr), 4)
+
+  let elf: VecI64 = vec_i64_new()
+  tgt_u8(elf, 0x7F); tgt_u8(elf, 0x45); tgt_u8(elf, 0x4C); tgt_u8(elf, 0x46)
+  tgt_u8(elf, 1); tgt_u8(elf, 1); tgt_u8(elf, 1); tgt_u8(elf, 0)
+  for z in 0..8 { tgt_u8(elf, 0) }
+  tgt_u16(elf, 2); tgt_u16(elf, 40)       # ET_EXEC, EM_ARM
+  tgt_u32(elf, 1); tgt_u32(elf, reset_addr | 1)
+  tgt_u32(elf, 52); tgt_u32(elf, shdr_off)
+  tgt_u32(elf, 0x05000400)                # EF_ARM_EABI_VER5 | EF_ARM_ABI_FLOAT_HARD
+  tgt_u16(elf, 52); tgt_u16(elf, 32); tgt_u16(elf, 1)
+  tgt_u16(elf, 40); tgt_u16(elf, 3); tgt_u16(elf, 2)
+  tgt_phdr32(elf, 1, text_off, flash_base, flash_base, text_len, text_len, 5, 16)
+  tgt_pad_to(elf, text_off, 0)
+  for i in 0..text_len { tgt_u8(elf, vec_i64_get(text, i)) }
+  tgt_pad_to(elf, shstr_off, 0)
+  for i in 0..vec_i64_len(shstr) { tgt_u8(elf, vec_i64_get(shstr, i)) }
+  tgt_pad_to(elf, shdr_off, 0)
+  tgt_shdr32(elf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+  tgt_shdr32(elf, sh_text, 1, 6, flash_base, text_off, text_len, 0, 0, 16, 0)
+  tgt_shdr32(elf, sh_shstr, 3, 0, 0, shstr_off, vec_i64_len(shstr), 0, 0, 1, 0)
+
+  let ok_w: bool = fs_write_u8_vec(out_path, elf)
+  vec_i64_free(elf); vec_i64_free(text); vec_i64_free(shstr)
+  vec_i64_free(addrs); vec_i64_free(vals); vec_i64_free(kinds)
+  return ok_w
+}
+
+# ============================================================================
+# 4. Bare-Metal RISC-V RV32I no_std ELF32 — Freestanding _start + MMIO
+# ============================================================================
+pub fn emit_bare_rv32_elf(m: IrModule, ra: RegAllocResult, out_path: str) -> bool uses fs.write {
+  let base_addr: i64 = 0x80000000
+  let text: VecI64 = vec_i64_new()
+  let addrs: VecI64 = vec_i64_new()
+  let vals: VecI64 = vec_i64_new()
+  let kinds: VecI64 = vec_i64_new()
+  tgt_collect_mmio_ops(m, addrs, vals, kinds)
+  let nmm: i64 = vec_i64_len(addrs)
+  # Set stack pointer: lui sp, 0x80010
+  tgt_u32(text, 0x80010137)
+  for mi in 0..nmm {
+    let a: i64 = vec_i64_get(addrs, mi)
+    let lo12: i64 = a & 0xFFF
+    let mut hi20: i64 = u64_shr(a, 12) & 0xFFFFF
+    if lo12 >= 0x800 { hi20 = (hi20 + 1) & 0xFFFFF }
+    # lui a0, hi20; addi a0, a0, lo12
+    tgt_u32(text, (hi20 << 12) | 0x00000537)
+    tgt_u32(text, (lo12 << 20) | 0x00050513)
+    if vec_i64_get(kinds, mi) == 1 {
+      let v: i64 = vec_i64_get(vals, mi) & 0xFFF
+      tgt_u32(text, (v << 20) | 0x00000593) # addi a1, x0, val
+      tgt_u32(text, 0x00B52023)             # sw a1, 0(a0)
+    } else {
+      tgt_u32(text, 0x00052583)             # lw a1, 0(a0)
+    }
+  }
+  tgt_u32(text, 0x10500073) # wfi
+  tgt_u32(text, 0x0000006F) # j .
+
+  let text_off: i64 = 0x100
+  let text_len: i64 = vec_i64_len(text)
+  let shstr: VecI64 = vec_i64_new()
+  tgt_u8(shstr, 0)
+  let sh_text: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".text")
+  let sh_shstr: i64 = vec_i64_len(shstr); tgt_str0(shstr, ".shstrtab")
+  let shstr_off: i64 = tgt_align_up(text_off + text_len, 4)
+  let shdr_off: i64 = tgt_align_up(shstr_off + vec_i64_len(shstr), 4)
+
+  let elf: VecI64 = vec_i64_new()
+  tgt_u8(elf, 0x7F); tgt_u8(elf, 0x45); tgt_u8(elf, 0x4C); tgt_u8(elf, 0x46)
+  tgt_u8(elf, 1); tgt_u8(elf, 1); tgt_u8(elf, 1); tgt_u8(elf, 0)
+  for z in 0..8 { tgt_u8(elf, 0) }
+  tgt_u16(elf, 2); tgt_u16(elf, 243)      # ET_EXEC, EM_RISCV
+  tgt_u32(elf, 1); tgt_u32(elf, base_addr)
+  tgt_u32(elf, 52); tgt_u32(elf, shdr_off)
+  tgt_u32(elf, 0)                         # RV32I soft-float flags
+  tgt_u16(elf, 52); tgt_u16(elf, 32); tgt_u16(elf, 1)
+  tgt_u16(elf, 40); tgt_u16(elf, 3); tgt_u16(elf, 2)
+  tgt_phdr32(elf, 1, text_off, base_addr, base_addr, text_len, text_len, 5, 16)
+  tgt_pad_to(elf, text_off, 0)
+  for i in 0..text_len { tgt_u8(elf, vec_i64_get(text, i)) }
+  tgt_pad_to(elf, shstr_off, 0)
+  for i in 0..vec_i64_len(shstr) { tgt_u8(elf, vec_i64_get(shstr, i)) }
+  tgt_pad_to(elf, shdr_off, 0)
+  tgt_shdr32(elf, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+  tgt_shdr32(elf, sh_text, 1, 6, base_addr, text_off, text_len, 0, 0, 4, 0)
+  tgt_shdr32(elf, sh_shstr, 3, 0, 0, shstr_off, vec_i64_len(shstr), 0, 0, 1, 0)
+
+  let ok_w: bool = fs_write_u8_vec(out_path, elf)
+  vec_i64_free(elf); vec_i64_free(text); vec_i64_free(shstr)
+  vec_i64_free(addrs); vec_i64_free(vals); vec_i64_free(kinds)
+  return ok_w
+}

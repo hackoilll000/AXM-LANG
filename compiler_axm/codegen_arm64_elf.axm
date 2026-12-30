@@ -1518,3 +1518,248 @@ pub fn emit_arm64_so(m: IrModule, ra: RegAllocResult, out_path: str) -> bool use
   vec_i64_free(ctx.rt_off); vec_i64_free(ctx.rt_patch_off); vec_i64_free(ctx.rt_patch_id)
   return ok_w
 }
+
+fn macho_pad_str(v: VecI64, s: str, n: i64) -> void {
+  let sl: i64 = str_len(s)
+  let mut lim: i64 = sl
+  if lim > n { lim = n }
+  for i in 0..lim { a64_u8(v, str_char_at(s, i)) }
+  for i in lim..n { a64_u8(v, 0) }
+}
+
+fn macho_seg64(v: VecI64, name: str, vmaddr: i64, vmsize: i64, fileoff: i64, filesize: i64, maxprot: i64, initprot: i64, nsects: i64) -> void {
+  a64_u32(v, 0x19)                          # LC_SEGMENT_64
+  a64_u32(v, 72 + nsects * 80)              # cmdsize
+  macho_pad_str(v, name, 16)
+  a64_u64(v, vmaddr)
+  a64_u64(v, vmsize)
+  a64_u64(v, fileoff)
+  a64_u64(v, filesize)
+  a64_u32(v, maxprot)
+  a64_u32(v, initprot)
+  a64_u32(v, nsects)
+  a64_u32(v, 0)
+}
+
+fn macho_sect64(v: VecI64, sectname: str, segname: str, addr: i64, size: i64, offset: i64, align: i64, flags: i64) -> void {
+  macho_pad_str(v, sectname, 16)
+  macho_pad_str(v, segname, 16)
+  a64_u64(v, addr)
+  a64_u64(v, size)
+  a64_u32(v, offset)
+  a64_u32(v, align)
+  a64_u32(v, 0); a64_u32(v, 0)              # reloff, nreloc
+  a64_u32(v, flags)
+  a64_u32(v, 0); a64_u32(v, 0); a64_u32(v, 0)
+}
+
+# macOS / iOS ARM64 Mach-O 64 emitter: mode 0=exe (MH_EXECUTE), 1=dylib (MH_DYLIB), 2=static .a archive (ar + MH_OBJECT)
+pub fn emit_macho_arm64(m: IrModule, ra: RegAllocResult, out_path: str, is_ios: bool, mode: i64) -> bool uses fs.write {
+  let nf: i64 = vec_str_len(m.fn_name)
+  let nb: i64 = vec_i64_len(m.b_fn)
+  let ctx: A64Ctx = A64Ctx {
+    text: vec_i64_new(), rodata: vec_i64_new(), ro_str_off: vec_i64_new(),
+    ro_patch_off: vec_i64_new(), ro_patch_sid: vec_i64_new(),
+    bss_patch_off: vec_i64_new(), bss_patch_disp: vec_i64_new(),
+    fn_off: vec_i64_new(), blk_off: vec_i64_new(),
+    call_patch_off: vec_i64_new(), call_patch_fi: vec_i64_new(),
+    jmp_patch_off: vec_i64_new(), jmp_patch_bid: vec_i64_new(),
+    cb_patch_off: vec_i64_new(), cb_patch_bid: vec_i64_new(),
+    rt_off: vec_i64_new(), rt_patch_off: vec_i64_new(), rt_patch_id: vec_i64_new(),
+  }
+  for i in 0..nf { vec_i64_push(ctx.fn_off, 0) }
+  for i in 0..nb { vec_i64_push(ctx.blk_off, 0) }
+  for i in 0..64 { vec_i64_push(ctx.rt_off, 0) }
+  for si in 0..vec_str_len(m.rodata) {
+    vec_i64_push(ctx.ro_str_off, vec_i64_len(ctx.rodata))
+    a64_str_bytes(ctx.rodata, vec_str_get(m.rodata, si))
+  }
+  if vec_i64_len(ctx.rodata) == 0 { a64_u8(ctx.rodata, 0) }
+
+  let b: VecI64 = ctx.text
+  a64_emit_runtime(ctx)
+  for fi in 0..nf { a64_emit_fn(ctx, m, ra, fi) }
+
+  let mut main_off: i64 = 0
+  let exp_fi: VecI64 = vec_i64_new()
+  for fi in 0..nf {
+    let fnm: str = vec_str_get(m.fn_name, fi)
+    if str_eq(fnm, "main") { main_off = vec_i64_get(ctx.fn_off, fi) }
+    let pf: i64 = vec_i64_get(m.fn_is_pub, fi)
+    if (pf & 2) != 0 || (pf != 0 && !str_eq(fnm, "main")) { vec_i64_push(exp_fi, fi) }
+  }
+  if vec_i64_len(exp_fi) == 0 && nf > 0 { vec_i64_push(exp_fi, 0) }
+
+  let text_len: i64 = vec_i64_len(ctx.text)
+  let ro_len: i64 = vec_i64_len(ctx.rodata)
+  let mut vm_base: i64 = 0x100000000
+  if mode == 1 { vm_base = 0 }
+  let mut text_off: i64 = 0x1000
+  if mode == 2 { text_off = 0x200; vm_base = 0 }
+  let text_vm: i64 = vm_base + text_off
+  let ro_off: i64 = a64_align_up(text_off + text_len, 16)
+  let ro_vm: i64 = vm_base + (ro_off & 0x7FFFFFFF)
+  let link_off: i64 = a64_align_up(ro_off + ro_len, 0x1000)
+  let sym_base: i64 = a64_align_up(ro_off + ro_len, 8)
+  let mut actual_link_off: i64 = link_off
+  if mode == 2 { actual_link_off = sym_base }
+  let bss_vm: i64 = vm_base + (a64_align_up(actual_link_off + 0x1000, 0x1000) & 0x7FFFFFFF)
+
+  # Patch branches & PC-relative references
+  for i in 0..vec_i64_len(ctx.call_patch_off) {
+    let tfi: i64 = vec_i64_get(ctx.call_patch_fi, i)
+    if tfi >= 0 && tfi < nf { a64_patch_b(b, vec_i64_get(ctx.call_patch_off, i), vec_i64_get(ctx.fn_off, tfi)) }
+  }
+  for i in 0..vec_i64_len(ctx.jmp_patch_off) {
+    a64_patch_b(b, vec_i64_get(ctx.jmp_patch_off, i), vec_i64_get(ctx.blk_off, vec_i64_get(ctx.jmp_patch_bid, i)))
+  }
+  for i in 0..vec_i64_len(ctx.cb_patch_off) {
+    a64_patch_cbz(b, vec_i64_get(ctx.cb_patch_off, i), vec_i64_get(ctx.blk_off, vec_i64_get(ctx.cb_patch_bid, i)))
+  }
+  for i in 0..vec_i64_len(ctx.rt_patch_off) {
+    a64_patch_b(b, vec_i64_get(ctx.rt_patch_off, i), vec_i64_get(ctx.rt_off, vec_i64_get(ctx.rt_patch_id, i)))
+  }
+  for i in 0..vec_i64_len(ctx.ro_patch_off) {
+    let po: i64 = vec_i64_get(ctx.ro_patch_off, i)
+    let addr: i64 = ro_vm + vec_i64_get(ctx.ro_str_off, vec_i64_get(ctx.ro_patch_sid, i))
+    a64_patch_adrp_add(b, po, addr, text_vm + po)
+  }
+  for i in 0..vec_i64_len(ctx.bss_patch_off) {
+    let po: i64 = vec_i64_get(ctx.bss_patch_off, i)
+    let addr: i64 = bss_vm + vec_i64_get(ctx.bss_patch_disp, i)
+    a64_patch_adrp_add(b, po, addr, text_vm + po)
+  }
+
+  # Build LC_SYMTAB nlist_64 table & string table (underscore-prefixed Apple ABI)
+  let strtab: VecI64 = vec_i64_new()
+  a64_u8(strtab, 0)
+  let nsyms: i64 = vec_i64_len(exp_fi)
+  let symtab: VecI64 = vec_i64_new()
+  for ei in 0..nsyms {
+    let fi: i64 = vec_i64_get(exp_fi, ei)
+    let noff: i64 = vec_i64_len(strtab)
+    a64_u8(strtab, 95) # '_'
+    a64_str_bytes(strtab, vec_str_get(m.fn_name, fi))
+    a64_u32(symtab, noff)
+    a64_u8(symtab, 0x0F)                    # N_SECT | N_EXT
+    a64_u8(symtab, 1)                       # sect 1 (__text)
+    a64_u16(symtab, 0)                      # n_desc
+    a64_u64(symtab, text_vm + vec_i64_get(ctx.fn_off, fi))
+  }
+  while (vec_i64_len(strtab) % 4) != 0 { a64_u8(strtab, 0) }
+  let symoff: i64 = actual_link_off
+  let stroff: i64 = symoff + vec_i64_len(symtab)
+  let strsize: i64 = vec_i64_len(strtab)
+
+  # Build load commands
+  let cmds: VecI64 = vec_i64_new()
+  let mut ncmds: i64 = 0
+  if mode == 2 {
+    macho_seg64(cmds, "", 0, ro_off + ro_len - text_off, text_off, ro_off + ro_len - text_off, 7, 5, 2)
+    macho_sect64(cmds, "__text", "__TEXT", text_vm, text_len, text_off, 4, 0x80000400)
+    macho_sect64(cmds, "__cstring", "__TEXT", ro_vm, ro_len, ro_off, 0, 0x02)
+    ncmds = ncmds + 1
+  } else {
+    if mode == 0 {
+      macho_seg64(cmds, "__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0, 0)
+      ncmds = ncmds + 1
+    }
+    macho_seg64(cmds, "__TEXT", vm_base, link_off, 0, link_off, 5, 5, 2)
+    macho_sect64(cmds, "__text", "__TEXT", text_vm, text_len, text_off, 4, 0x80000400)
+    macho_sect64(cmds, "__cstring", "__TEXT", ro_vm, ro_len, ro_off, 0, 0x02)
+    ncmds = ncmds + 1
+    let le_sz: i64 = a64_align_up(vec_i64_len(symtab) + strsize, 0x1000)
+    macho_seg64(cmds, "__LINKEDIT", vm_base + link_off, le_sz, link_off, vec_i64_len(symtab) + strsize, 1, 1, 0)
+    ncmds = ncmds + 1
+    if mode == 1 {
+      # LC_ID_DYLIB
+      let dylib_nm: str = "@rpath/libaxm.dylib"
+      let dsz: i64 = a64_align_up(24 + str_len(dylib_nm) + 1, 8)
+      a64_u32(cmds, 0x0D); a64_u32(cmds, dsz); a64_u32(cmds, 24)
+      a64_u32(cmds, 0); a64_u32(cmds, 0x00030000); a64_u32(cmds, 0x00030000)
+      a64_str_bytes(cmds, dylib_nm)
+      while (vec_i64_len(cmds) % 8) != 0 { a64_u8(cmds, 0) }
+      ncmds = ncmds + 1
+    } else {
+      # LC_MAIN
+      a64_u32(cmds, 0x80000028); a64_u32(cmds, 24)
+      a64_u64(cmds, text_off + main_off); a64_u64(cmds, 0)
+      ncmds = ncmds + 1
+    }
+    # LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib
+    let syslib: str = "/usr/lib/libSystem.B.dylib"
+    let lsz: i64 = a64_align_up(24 + str_len(syslib) + 1, 8)
+    a64_u32(cmds, 0x0C); a64_u32(cmds, lsz); a64_u32(cmds, 24)
+    a64_u32(cmds, 2); a64_u32(cmds, 0x05280000); a64_u32(cmds, 0x00010000)
+    a64_str_bytes(cmds, syslib)
+    while (vec_i64_len(cmds) % 8) != 0 { a64_u8(cmds, 0) }
+    ncmds = ncmds + 1
+  }
+  # LC_BUILD_VERSION (platform: macOS=1, iOS=2)
+  a64_u32(cmds, 0x32); a64_u32(cmds, 24)
+  if is_ios { a64_u32(cmds, 2); a64_u32(cmds, 0x000F0000); a64_u32(cmds, 0x00110000) }
+  else { a64_u32(cmds, 1); a64_u32(cmds, 0x000D0000); a64_u32(cmds, 0x000E0000) }
+  a64_u32(cmds, 0)
+  ncmds = ncmds + 1
+  # LC_SYMTAB
+  a64_u32(cmds, 0x02); a64_u32(cmds, 24)
+  a64_u32(cmds, symoff); a64_u32(cmds, nsyms); a64_u32(cmds, stroff); a64_u32(cmds, strsize)
+  ncmds = ncmds + 1
+
+  let macho: VecI64 = vec_i64_new()
+  # mach_header_64 (32 bytes)
+  a64_u32(macho, 0xFEEDFACF)                # MH_MAGIC_64
+  a64_u32(macho, 0x0100000C)                # CPU_TYPE_ARM64
+  a64_u32(macho, 0)                         # CPU_SUBTYPE_ARM64_ALL
+  if mode == 2 { a64_u32(macho, 1) }        # MH_OBJECT
+  else if mode == 1 { a64_u32(macho, 6) }   # MH_DYLIB
+  else { a64_u32(macho, 2) }                # MH_EXECUTE
+  a64_u32(macho, ncmds)
+  a64_u32(macho, vec_i64_len(cmds))
+  if mode == 2 { a64_u32(macho, 0x2000) }   # MH_SUBSECTIONS_VIA_SYMBOLS
+  else { a64_u32(macho, 0x00200085) }       # MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
+  a64_u32(macho, 0)                         # reserved
+  for i in 0..vec_i64_len(cmds) { a64_u8(macho, vec_i64_get(cmds, i)) }
+  a64_pad_to(macho, text_off, 0)
+  for i in 0..text_len { a64_u8(macho, vec_i64_get(ctx.text, i)) }
+  a64_pad_to(macho, ro_off, 0)
+  for i in 0..ro_len { a64_u8(macho, vec_i64_get(ctx.rodata, i)) }
+  a64_pad_to(macho, symoff, 0)
+  for i in 0..vec_i64_len(symtab) { a64_u8(macho, vec_i64_get(symtab, i)) }
+  for i in 0..strsize { a64_u8(macho, vec_i64_get(strtab, i)) }
+
+  let mut ok_w: bool = false
+  if mode == 2 {
+    # Wrap MH_OBJECT in Unix ar static library archive ("!<arch>\n")
+    let ar: VecI64 = vec_i64_new()
+    let magic: str = "!<arch>\n"
+    for i in 0..8 { a64_u8(ar, str_char_at(magic, i)) }
+    let mlen: i64 = vec_i64_len(macho)
+    let sz_s: str = i64_to_str(mlen)
+    let hdr_sb: StrBuf = strbuf_new()
+    strbuf_push(hdr_sb, "axm_obj.o/      0           0     0     100644  ")
+    strbuf_push(hdr_sb, sz_s)
+    for k in str_len(sz_s)..10 { strbuf_push(hdr_sb, " ") }
+    strbuf_push(hdr_sb, "`\n")
+    let ah: str = strbuf_finish(hdr_sb)
+    strbuf_free(hdr_sb)
+    for i in 0..str_len(ah) { a64_u8(ar, str_char_at(ah, i)) }
+    for i in 0..mlen { a64_u8(ar, vec_i64_get(macho, i)) }
+    if (mlen % 2) != 0 { a64_u8(ar, 10) }
+    ok_w = fs_write_u8_vec(out_path, ar)
+    vec_i64_free(ar)
+  } else {
+    ok_w = fs_write_u8_vec(out_path, macho)
+  }
+  vec_i64_free(macho); vec_i64_free(cmds); vec_i64_free(symtab); vec_i64_free(strtab); vec_i64_free(exp_fi)
+  vec_i64_free(ctx.text); vec_i64_free(ctx.rodata)
+  vec_i64_free(ctx.ro_str_off); vec_i64_free(ctx.ro_patch_off); vec_i64_free(ctx.ro_patch_sid)
+  vec_i64_free(ctx.bss_patch_off); vec_i64_free(ctx.bss_patch_disp)
+  vec_i64_free(ctx.fn_off); vec_i64_free(ctx.blk_off)
+  vec_i64_free(ctx.call_patch_off); vec_i64_free(ctx.call_patch_fi)
+  vec_i64_free(ctx.jmp_patch_off); vec_i64_free(ctx.jmp_patch_bid)
+  vec_i64_free(ctx.cb_patch_off); vec_i64_free(ctx.cb_patch_bid)
+  vec_i64_free(ctx.rt_off); vec_i64_free(ctx.rt_patch_off); vec_i64_free(ctx.rt_patch_id)
+  return ok_w
+}
+

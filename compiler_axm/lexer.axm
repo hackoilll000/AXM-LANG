@@ -33,7 +33,7 @@ fn is_keyword(w: str) -> bool {
   if str_eq(w, "continue") || str_eq(w, "import") || str_eq(w, "defer") || str_eq(w, "require") { return true }
   if str_eq(w, "ensure") || str_eq(w, "comptime") || str_eq(w, "region") || str_eq(w, "uses") { return true }
   if str_eq(w, "as") || str_eq(w, "match") || str_eq(w, "true") || str_eq(w, "false") { return true }
-  if str_eq(w, "none") || str_eq(w, "None") { return true }
+  if str_eq(w, "none") || str_eq(w, "None") || str_eq(w, "forall") { return true }
   return false
 }
 

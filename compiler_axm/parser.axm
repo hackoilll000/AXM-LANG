@@ -388,9 +388,94 @@ fn parse_primary(p: AstPool, t: LexerTokens, file: str, allow_struct: i64) -> i6
     return add_expr(p, ek_ident(), 0, 0, 0, tx, ln, cl)
   }
 
+  if k == tk_kw() && str_eq(tx, "match") {
+    return parse_match_expr(p, t, file)
+  }
+
   add_diag(p, "AXM-SYN-002", str_concat("Unexpected token '", str_concat(tx, "' in expression")), file, ln, cl, 1)
   advance(t)
   return add_expr(p, ek_int(), 0, 0, 0, "0", ln, cl)
+}
+
+fn parse_match_arms(p: AstPool, t: LexerTokens, file: str, out_sc: VecI64) -> void {
+  expect_text(p, t, file, "{")
+  let arms: VecI64 = vec_i64_new()
+  while peek_kind(t, 0) != tk_eof() && !at_text(t, "}") {
+    let aln: i64 = cur_line(t)
+    let acl: i64 = cur_col(t)
+    let psb: StrBuf = strbuf_new()
+    if at_text(t, "_") {
+      strbuf_push(psb, "_")
+      advance(t)
+    } else if peek_kind(t, 0) == tk_int() || peek_kind(t, 0) == tk_str() || at_text(t, "true") || at_text(t, "false") || at_text(t, "None") || at_text(t, "none") {
+      if at_text(t, "none") { strbuf_push(psb, "None") } else { strbuf_push(psb, peek_text(t, 0)) }
+      advance(t)
+    } else {
+      if at_text(t, "-") && peek_kind(t, 1) == tk_int() {
+        strbuf_push(psb, "-")
+        advance(t)
+        strbuf_push(psb, peek_text(t, 0))
+        advance(t)
+      } else {
+        strbuf_push(psb, peek_text(t, 0))
+        advance(t)
+        while eat_text(t, ".") || eat_text(t, "::") {
+          strbuf_push(psb, ".")
+          strbuf_push(psb, peek_text(t, 0))
+          advance(t)
+        }
+      }
+    }
+    let pat_s: str = strbuf_finish(psb)
+    strbuf_free(psb)
+    let mut bind_s: str = ""
+    if eat_text(t, "(") {
+      if !at_text(t, ")") {
+        bind_s = peek_text(t, 0)
+        advance(t)
+      }
+      expect_text(p, t, file, ")")
+    }
+    expect_text(p, t, file, "=>")
+    let mut arm_e: i64 = -1
+    let mut bs: i64 = 0
+    let mut bc: i64 = 0
+    if at_text(t, "{") {
+      let sc: VecI64 = vec_i64_new()
+      vec_i64_push(sc, 0)
+      vec_i64_push(sc, 0)
+      parse_block(p, t, file, sc)
+      bs = vec_i64_get(sc, 0)
+      bc = vec_i64_get(sc, 1)
+      vec_i64_free(sc)
+    } else {
+      arm_e = parse_expr(p, t, file, 1)
+    }
+    eat_text(t, ",")
+    let aid: i64 = add_stmt(p, sk_match_arm(), arm_e, bs, bc, 0, 0, 0, pat_s, bind_s, aln, acl)
+    vec_i64_push(arms, aid)
+  }
+  expect_text(p, t, file, "}")
+  let start: i64 = commit_idx_list(p, arms)
+  let cnt: i64 = vec_i64_len(arms)
+  vec_i64_free(arms)
+  vec_i64_set(out_sc, 0, start)
+  vec_i64_set(out_sc, 1, cnt)
+}
+
+fn parse_match_expr(p: AstPool, t: LexerTokens, file: str) -> i64 {
+  let ln: i64 = cur_line(t)
+  let cl: i64 = cur_col(t)
+  advance(t)
+  let scrut: i64 = parse_expr(p, t, file, 0)
+  let sc: VecI64 = vec_i64_new()
+  vec_i64_push(sc, 0)
+  vec_i64_push(sc, 0)
+  parse_match_arms(p, t, file, sc)
+  let start: i64 = vec_i64_get(sc, 0)
+  let cnt: i64 = vec_i64_get(sc, 1)
+  vec_i64_free(sc)
+  return add_expr(p, ek_match(), scrut, start, cnt, "", ln, cl)
 }
 
 fn parse_block(p: AstPool, t: LexerTokens, file: str, out_start_cnt: VecI64) -> void {
@@ -766,6 +851,37 @@ fn parse_stmt(p: AstPool, t: LexerTokens, file: str) -> i64 {
     return add_stmt(p, sk_scope(), 0, bs, bc, 0, 0, 0, svar, "", ln, cl)
   }
 
+  if at_text(t, "match") {
+    advance(t)
+    let scrut: i64 = parse_expr(p, t, file, 0)
+    let sc: VecI64 = vec_i64_new()
+    vec_i64_push(sc, 0)
+    vec_i64_push(sc, 0)
+    parse_match_arms(p, t, file, sc)
+    let astart: i64 = vec_i64_get(sc, 0)
+    let acnt: i64 = vec_i64_get(sc, 1)
+    vec_i64_free(sc)
+    return add_stmt(p, sk_match(), scrut, astart, acnt, 0, 0, 0, "", "", ln, cl)
+  }
+
+  if at_text(t, "forall") {
+    advance(t)
+    let vname: str = peek_text(t, 0)
+    advance(t)
+    let mut vty: str = "i64"
+    if eat_text(t, ":") {
+      vty = parse_type_str(t)
+    }
+    let sc: VecI64 = vec_i64_new()
+    vec_i64_push(sc, 0)
+    vec_i64_push(sc, 0)
+    parse_block(p, t, file, sc)
+    let bs: i64 = vec_i64_get(sc, 0)
+    let bc: i64 = vec_i64_get(sc, 1)
+    vec_i64_free(sc)
+    return add_stmt(p, sk_forall(), 0, bs, bc, 0, 0, 0, vname, vty, ln, cl)
+  }
+
   if at_text(t, "query") && str_eq(peek_text(t, 1), "{") {
     scan_query_block(p, t, file)
     return add_stmt(p, sk_expr(), add_expr(p, ek_int(), 0, 0, 0, "0", ln, cl), 0, 0, 0, 0, 0, "", "", ln, cl)
@@ -805,9 +921,42 @@ fn resolve_import_path(cur_dir: str, entry_dir: str, target: str) -> str uses fs
   return norm
 }
 
+fn rebuild_tok_slice(t: LexerTokens, from_idx: i64, to_idx: i64) -> str {
+  let sb: StrBuf = strbuf_with_capacity(128)
+  let mut i: i64 = from_idx
+  while i < to_idx {
+    let k: i64 = vec_i64_get(t.kind, i)
+    let tx: str = vec_str_get(t.text, i)
+    if i > from_idx {
+      strbuf_push_char(sb, 32)
+    }
+    if k == tk_str() {
+      strbuf_push_char(sb, 34)
+      for ci in 0..str_len(tx) {
+        let ch: i64 = str_char_at(tx, ci)
+        if ch == 34 { strbuf_push(sb, "\\\"") }
+        else if ch == 92 { strbuf_push(sb, "\\\\") }
+        else if ch == 10 { strbuf_push(sb, "\\n") }
+        else { strbuf_push_char(sb, ch) }
+      }
+      strbuf_push_char(sb, 34)
+    } else if k == tk_attr() {
+      strbuf_push_char(sb, 64)
+      strbuf_push(sb, tx)
+    } else {
+      strbuf_push(sb, tx)
+    }
+    i = i + 1
+  }
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
 fn parse_fn_decl(
   p: AstPool, t: LexerTokens, file: str, attrs_mask: i64, is_root: i64, owner_type: str
 ) -> void {
+  let fn_start_tok: i64 = vec_i64_get(t.pos, 0)
   let ln: i64 = cur_line(t)
   let cl: i64 = cur_col(t)
   advance(t)
@@ -821,18 +970,23 @@ fn parse_fn_decl(
   }
 
   let mut is_generic: i64 = 0
+  let mut gen_tparam: str = ""
+  let mut gen_bound: str = ""
   if eat_text(t, "<") {
     is_generic = 1
+    gen_tparam = peek_text(t, 0)
     let mut gd: i64 = 1
     while peek_kind(t, 0) != tk_eof() && gd > 0 {
       if eat_text(t, "<") {
         gd = gd + 1
-      } else {
-        if eat_text(t, ">") {
-          gd = gd - 1
-        } else {
-          advance(t)
+      } else if eat_text(t, ">") {
+        gd = gd - 1
+      } else if gd == 1 && eat_text(t, ":") {
+        if peek_kind(t, 0) == tk_ident() {
+          gen_bound = peek_text(t, 0)
         }
+      } else {
+        advance(t)
       }
     }
   }
@@ -867,11 +1021,11 @@ fn parse_fn_decl(
   let uses_sb: StrBuf = strbuf_new()
   if eat_text(t, "uses") {
     let mut first_u: bool = true
-    while peek_kind(t, 0) != tk_eof() && !at_text(t, "{") && !at_text(t, "=") && !at_text(t, "needs") {
+    while peek_kind(t, 0) != tk_eof() && !at_text(t, "{") && !at_text(t, "=") && !at_text(t, ";") && !at_text(t, "needs") {
       if !first_u { strbuf_push(uses_sb, ",") }
       first_u = false
       let c_sb: StrBuf = strbuf_new()
-      while peek_kind(t, 0) != tk_eof() && !at_text(t, ",") && !at_text(t, "{") && !at_text(t, "=") && !at_text(t, "needs") {
+      while peek_kind(t, 0) != tk_eof() && !at_text(t, ",") && !at_text(t, "{") && !at_text(t, "=") && !at_text(t, ";") && !at_text(t, "needs") {
         strbuf_push(c_sb, peek_text(t, 0))
         advance(t)
       }
@@ -899,6 +1053,22 @@ fn parse_fn_decl(
   let needs_str: str = strbuf_finish(needs_sb)
   strbuf_free(needs_sb)
 
+  # Foreign C-ABI import: extern "C" fn foo(a: i64) -> i64; (no body)
+  let is_bodyless: bool = (attrs_mask & 16384) != 0 && !at_text(t, "{") && !at_text(t, "=")
+  if is_bodyless {
+    eat_semi(t)
+    let pstart_e: i64 = commit_str_pairs(p, pnames, ptypes)
+    let pcnt_e: i64 = vec_str_len(pnames)
+    vec_str_free(pnames)
+    vec_str_free(ptypes)
+    let ekey: str = str_concat("extern:", name)
+    if !map_str_i64_has(p.seen_decls, ekey) {
+      map_str_i64_set(p.seen_decls, ekey, 1)
+      add_decl(p, dk_extern_fn(), pstart_e, pcnt_e, 0, 0, attrs_mask, name, ret, uses_str, file, ln, cl)
+    }
+    return
+  }
+
   let mut bs: i64 = 0
   let mut bc: i64 = 0
   if eat_text(t, "=") {
@@ -921,6 +1091,7 @@ fn parse_fn_decl(
     bc = vec_i64_get(sc, 1)
     vec_i64_free(sc)
   }
+  let fn_end_tok: i64 = vec_i64_get(t.pos, 0)
 
   if is_root == 0 && str_eq(name, "main") {
     vec_str_free(pnames)
@@ -928,6 +1099,15 @@ fn parse_fn_decl(
     return
   }
   if is_generic != 0 {
+    let gkey: str = str_concat("gfn:", name)
+    if !map_str_i64_has(p.seen_decls, gkey) && !str_eq(gen_tparam, "") {
+      map_str_i64_set(p.seen_decls, gkey, 1)
+      let raw_src: str = rebuild_tok_slice(t, fn_start_tok, fn_end_tok)
+      let g_ps: i64 = commit_str_pairs(p, pnames, ptypes)
+      let g_pc: i64 = vec_str_len(pnames)
+      let gid: i64 = add_decl(p, dk_generic_fn(), g_ps, g_pc, 0, 0, attrs_mask, name, gen_tparam, gen_bound, file, ln, cl)
+      set_decl_needs(p, gid, raw_src)
+    }
     vec_str_free(pnames)
     vec_str_free(ptypes)
     return
@@ -1031,6 +1211,17 @@ pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: 
       if peek_kind(t, 0) == tk_str() { advance(t) }
       if (mask & 16384) == 0 { mask = mask + 16384 }
       if (mask & 1) == 0 { mask = mask + 1 }
+      if eat_text(t, "{") {
+        while peek_kind(t, 0) != tk_eof() && !at_text(t, "}") {
+          if at_text(t, "fn") {
+            parse_fn_decl(p, t, file_path, mask, is_root, "")
+          } else {
+            advance(t)
+          }
+        }
+        expect_text(p, t, file_path, "}")
+        continue
+      }
     }
     if eat_text(t, "pub") && (mask & 1) == 0 { mask = mask + 1 }
     if eat_text(t, "comptime") { mask = mask + 2 }
@@ -1114,11 +1305,25 @@ pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: 
       continue
     }
 
-    if eat_text(t, "struct") {
+    if at_text(t, "struct") {
+      let st_start_tok: i64 = vec_i64_get(t.pos, 0)
       let ln: i64 = cur_line(t)
       let cl: i64 = cur_col(t)
+      advance(t)
       let sname: str = peek_text(t, 0)
       advance(t)
+      let mut is_gstruct: i64 = 0
+      let mut gs_tparam: str = ""
+      if eat_text(t, "<") {
+        is_gstruct = 1
+        gs_tparam = peek_text(t, 0)
+        let mut gd: i64 = 1
+        while peek_kind(t, 0) != tk_eof() && gd > 0 {
+          if eat_text(t, "<") { gd = gd + 1 }
+          else if eat_text(t, ">") { gd = gd - 1 }
+          else { advance(t) }
+        }
+      }
       expect_text(p, t, file_path, "{")
       let fnames: VecStr = vec_str_new()
       let ftypes: VecStr = vec_str_new()
@@ -1132,15 +1337,69 @@ pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: 
         eat_text(t, ",")
       }
       expect_text(p, t, file_path, "}")
-      let skey: str = str_concat("struct:", sname)
-      if !map_str_i64_has(p.seen_decls, skey) {
-        map_str_i64_set(p.seen_decls, skey, 1)
-        let fs_off: i64 = commit_str_pairs(p, fnames, ftypes)
-        let fc: i64 = vec_str_len(fnames)
-        add_decl(p, dk_struct(), fs_off, fc, 0, 0, mask, sname, "", "", file_path, ln, cl)
+      let st_end_tok: i64 = vec_i64_get(t.pos, 0)
+      if is_gstruct != 0 {
+        let gkey: str = str_concat("gstruct:", sname)
+        if !map_str_i64_has(p.seen_decls, gkey) && !str_eq(gs_tparam, "") {
+          map_str_i64_set(p.seen_decls, gkey, 1)
+          let raw_st: str = rebuild_tok_slice(t, st_start_tok, st_end_tok)
+          let gsid: i64 = add_decl(p, dk_generic_struct(), 0, 0, 0, 0, mask, sname, gs_tparam, "", file_path, ln, cl)
+          set_decl_needs(p, gsid, raw_st)
+        }
+      } else {
+        let skey: str = str_concat("struct:", sname)
+        if !map_str_i64_has(p.seen_decls, skey) {
+          map_str_i64_set(p.seen_decls, skey, 1)
+          let fs_off: i64 = commit_str_pairs(p, fnames, ftypes)
+          let fc: i64 = vec_str_len(fnames)
+          add_decl(p, dk_struct(), fs_off, fc, 0, 0, mask, sname, "", "", file_path, ln, cl)
+        }
       }
       vec_str_free(fnames)
       vec_str_free(ftypes)
+      continue
+    }
+
+    if eat_text(t, "enum") {
+      let ln: i64 = cur_line(t)
+      let cl: i64 = cur_col(t)
+      let ename: str = peek_text(t, 0)
+      advance(t)
+      if eat_text(t, "<") {
+        let mut gd: i64 = 1
+        while peek_kind(t, 0) != tk_eof() && gd > 0 {
+          if eat_text(t, "<") { gd = gd + 1 }
+          else if eat_text(t, ">") { gd = gd - 1 }
+          else { advance(t) }
+        }
+      }
+      expect_text(p, t, file_path, "{")
+      let vnames: VecStr = vec_str_new()
+      let vtypes: VecStr = vec_str_new()
+      while peek_kind(t, 0) != tk_eof() && !at_text(t, "}") {
+        let vn: str = peek_text(t, 0)
+        advance(t)
+        let mut vt: str = ""
+        if eat_text(t, "(") {
+          if !at_text(t, ")") {
+            vt = parse_type_str(t)
+          }
+          expect_text(p, t, file_path, ")")
+        }
+        vec_str_push(vnames, vn)
+        vec_str_push(vtypes, vt)
+        eat_text(t, ",")
+      }
+      expect_text(p, t, file_path, "}")
+      let ekey: str = str_concat("enum:", ename)
+      if !map_str_i64_has(p.seen_decls, ekey) {
+        map_str_i64_set(p.seen_decls, ekey, 1)
+        let vs_off: i64 = commit_str_pairs(p, vnames, vtypes)
+        let vc: i64 = vec_str_len(vnames)
+        add_decl(p, dk_enum(), vs_off, vc, 0, 0, mask, ename, "", "", file_path, ln, cl)
+      }
+      vec_str_free(vnames)
+      vec_str_free(vtypes)
       continue
     }
 
@@ -1165,11 +1424,21 @@ pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: 
     }
 
     if eat_text(t, "impl") {
-      let mut target: str = peek_text(t, 0)
+      let ln: i64 = cur_line(t)
+      let cl: i64 = cur_col(t)
+      let first_nm: str = peek_text(t, 0)
       advance(t)
+      let mut target: str = first_nm
+      let mut trait_nm: str = ""
       if eat_text(t, "for") {
+        trait_nm = first_nm
         target = peek_text(t, 0)
         advance(t)
+        let ikey: str = str_concat("impl:", str_concat(trait_nm, str_concat(":", target)))
+        if !map_str_i64_has(p.seen_decls, ikey) {
+          map_str_i64_set(p.seen_decls, ikey, 1)
+          add_decl(p, dk_impl_trait(), 0, 0, 0, 0, 0, trait_nm, target, "", file_path, ln, cl)
+        }
       }
       expect_text(p, t, file_path, "{")
       while peek_kind(t, 0) != tk_eof() && !at_text(t, "}") {
@@ -1186,15 +1455,35 @@ pub fn parse_source_into_pool(p: AstPool, file_path: str, source: str, is_root: 
     }
 
     if eat_text(t, "trait") {
+      let ln: i64 = cur_line(t)
+      let cl: i64 = cur_col(t)
+      let tr_name: str = peek_text(t, 0)
       advance(t)
+      let msb: StrBuf = strbuf_new()
       if eat_text(t, "{") {
         let mut d: i64 = 1
+        let mut first_m: i64 = 1
         while peek_kind(t, 0) != tk_eof() && d > 0 {
+          if d == 1 && at_text(t, "fn") {
+            advance(t)
+            if first_m == 0 { strbuf_push(msb, ",") }
+            first_m = 0
+            strbuf_push(msb, peek_text(t, 0))
+            advance(t)
+            continue
+          }
           if eat_text(t, "{") { d = d + 1 }
           else {
             if eat_text(t, "}") { d = d - 1 } else { advance(t) }
           }
         }
+      }
+      let mcsv: str = strbuf_finish(msb)
+      strbuf_free(msb)
+      let trkey: str = str_concat("trait:", tr_name)
+      if !map_str_i64_has(p.seen_decls, trkey) {
+        map_str_i64_set(p.seen_decls, trkey, 1)
+        add_decl(p, dk_trait(), 0, 0, 0, 0, mask, tr_name, mcsv, "", file_path, ln, cl)
       }
       continue
     }
@@ -1310,4 +1599,207 @@ pub fn load_manifest_toml(p: AstPool, source_path: str, explicit_toml: str) -> v
       }
     }
   }
+}
+
+fn sanitize_mangle_ty(ty: str) -> str {
+  let sb: StrBuf = strbuf_new()
+  for i in 0..str_len(ty) {
+    let ch: i64 = str_char_at(ty, i)
+    let ok: bool = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+    if ok { strbuf_push_char(sb, ch) } else { strbuf_push_char(sb, 95) }
+  }
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
+fn is_builtin_trait_sat(bound: str, ty: str) -> bool {
+  let is_num: bool = str_eq(ty, "i8") || str_eq(ty, "i16") || str_eq(ty, "i32") || str_eq(ty, "i64") || str_eq(ty, "u8") || str_eq(ty, "u16") || str_eq(ty, "u32") || str_eq(ty, "u64") || str_eq(ty, "f32") || str_eq(ty, "f64")
+  if str_eq(bound, "Numeric") || str_eq(bound, "Add") || str_eq(bound, "Ord") || str_eq(bound, "Mul") {
+    return is_num
+  }
+  if str_eq(bound, "Eq") || str_eq(bound, "Copy") || str_eq(bound, "Clone") || str_eq(bound, "Display") {
+    return is_num || str_eq(ty, "bool") || str_eq(ty, "str")
+  }
+  return false
+}
+
+fn specialize_template_src(raw_src: str, orig_name: str, mangle_name: str, tparam: str, concrete_ty: str) -> str {
+  let t: LexerTokens = tokenize_axm(raw_src)
+  let nt: i64 = vec_i64_len(t.kind)
+  let sb: StrBuf = strbuf_with_capacity(str_len(raw_src) + 32)
+  let mut i: i64 = 0
+  let mut skipped_hdr: i64 = 0
+  while i < nt {
+    let k: i64 = vec_i64_get(t.kind, i)
+    if k == tk_eof() { break }
+    let tx: str = vec_str_get(t.text, i)
+    if skipped_hdr == 0 && str_eq(tx, orig_name) && i + 1 < nt && str_eq(vec_str_get(t.text, i + 1), "<") {
+      if i > 0 { strbuf_push_char(sb, 32) }
+      strbuf_push(sb, mangle_name)
+      i = i + 2
+      let mut gd: i64 = 1
+      while i < nt && gd > 0 {
+        let gt: str = vec_str_get(t.text, i)
+        if str_eq(gt, "<") { gd = gd + 1 }
+        else if str_eq(gt, ">") { gd = gd - 1 }
+        i = i + 1
+      }
+      skipped_hdr = 1
+      continue
+    }
+    if i > 0 { strbuf_push_char(sb, 32) }
+    if k == tk_str() {
+      strbuf_push_char(sb, 34)
+      strbuf_push(sb, tx)
+      strbuf_push_char(sb, 34)
+    } else if k == tk_attr() {
+      strbuf_push_char(sb, 64)
+      strbuf_push(sb, tx)
+    } else if k == tk_ident() && str_eq(tx, tparam) {
+      strbuf_push(sb, concrete_ty)
+    } else {
+      strbuf_push(sb, tx)
+    }
+    i = i + 1
+  }
+  vec_i64_free(t.kind); vec_i64_free(t.line); vec_i64_free(t.col); vec_str_free(t.text); vec_i64_free(t.pos)
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
+fn infer_arg_type_mono(p: AstPool, eid: i64) -> str {
+  if eid < 0 { return "i64" }
+  let k: i64 = vec_i64_get(p.e_kind, eid)
+  if k == ek_float() { return "f64" }
+  if k == ek_bool() { return "bool" }
+  if k == ek_str() { return "str" }
+  if k == ek_struct_lit() { return vec_str_get(p.e_s1, eid) }
+  if k == ek_cast() { return vec_str_get(p.e_s1, eid) }
+  return "i64"
+}
+
+fn rewrite_generic_ty(ty: str, gstruct_map: HashMapStrI64) -> str {
+  let lt: i64 = str_index_of(ty, "<", 0)
+  if lt <= 0 || !str_ends_with(ty, ">") { return ty }
+  let base: str = str_substr(ty, 0, lt)
+  if !map_str_i64_has(gstruct_map, base) { return ty }
+  let targ: str = str_substr(ty, lt + 1, str_len(ty) - 1)
+  return str_concat(base, str_concat("__", sanitize_mangle_ty(targ)))
+}
+
+pub fn monomorphize_ast(p: AstPool) -> void uses fs.read {
+  let gfn_map: HashMapStrI64 = map_str_i64_new()
+  let gst_map: HashMapStrI64 = map_str_i64_new()
+  let impl_map: HashMapStrI64 = map_str_i64_new()
+  let inst_done: HashMapStrI64 = map_str_i64_new()
+  let nd0: i64 = vec_i64_len(p.d_kind)
+  for di in 0..nd0 {
+    let dk: i64 = vec_i64_get(p.d_kind, di)
+    if dk == dk_generic_fn() { map_str_i64_set(gfn_map, vec_str_get(p.d_s1, di), di) }
+    if dk == dk_generic_struct() { map_str_i64_set(gst_map, vec_str_get(p.d_s1, di), di) }
+    if dk == dk_impl_trait() {
+      let ik: str = str_concat(vec_str_get(p.d_s1, di), str_concat(":", vec_str_get(p.d_s2, di)))
+      map_str_i64_set(impl_map, ik, 1)
+    }
+  }
+  if vec_i64_len(p.d_kind) == 0 { return }
+
+  # Instantiate generic structs referenced in type annotations
+  let n_sb: i64 = vec_str_len(p.str_b)
+  for si in 0..n_sb {
+    let ty: str = vec_str_get(p.str_b, si)
+    let lt: i64 = str_index_of(ty, "<", 0)
+    if lt > 0 && str_ends_with(ty, ">") {
+      let base: str = str_substr(ty, 0, lt)
+      if map_str_i64_has(gst_map, base) {
+        let targ: str = str_substr(ty, lt + 1, str_len(ty) - 1)
+        let mname: str = str_concat(base, str_concat("__", sanitize_mangle_ty(targ)))
+        if !map_str_i64_has(inst_done, mname) {
+          map_str_i64_set(inst_done, mname, 1)
+          let gdi: i64 = map_str_i64_get(gst_map, base)
+          let spec: str = specialize_template_src(vec_str_get(p.d_needs, gdi), base, mname, vec_str_get(p.d_s2, gdi), targ)
+          parse_source_into_pool(p, vec_str_get(p.d_file, gdi), spec, 0, "", 0)
+        }
+        vec_str_set(p.str_b, si, mname)
+      }
+    }
+  }
+  let n_ss2: i64 = vec_str_len(p.s_s2)
+  for si in 0..n_ss2 {
+    let ty: str = vec_str_get(p.s_s2, si)
+    let lt: i64 = str_index_of(ty, "<", 0)
+    if lt > 0 && str_ends_with(ty, ">") {
+      let base: str = str_substr(ty, 0, lt)
+      if map_str_i64_has(gst_map, base) {
+        let targ: str = str_substr(ty, lt + 1, str_len(ty) - 1)
+        let mname: str = str_concat(base, str_concat("__", sanitize_mangle_ty(targ)))
+        if !map_str_i64_has(inst_done, mname) {
+          map_str_i64_set(inst_done, mname, 1)
+          let gdi: i64 = map_str_i64_get(gst_map, base)
+          let spec: str = specialize_template_src(vec_str_get(p.d_needs, gdi), base, mname, vec_str_get(p.d_s2, gdi), targ)
+          parse_source_into_pool(p, vec_str_get(p.d_file, gdi), spec, 0, "", 0)
+        }
+        vec_str_set(p.s_s2, si, mname)
+        let init_e: i64 = vec_i64_get(p.s_b, si)
+        if init_e >= 0 && init_e < vec_i64_len(p.e_kind) && vec_i64_get(p.e_kind, init_e) == ek_struct_lit() {
+          if str_eq(vec_str_get(p.e_s1, init_e), base) {
+            vec_str_set(p.e_s1, init_e, mname)
+          }
+        }
+      }
+    }
+  }
+  let n_d: i64 = vec_i64_len(p.d_kind)
+  for di in 0..n_d {
+    if vec_i64_get(p.d_kind, di) == dk_fn() {
+      let rt: str = vec_str_get(p.d_s2, di)
+      let nr: str = rewrite_generic_ty(rt, gst_map)
+      if !str_eq(nr, rt) { vec_str_set(p.d_s2, di, nr) }
+    }
+  }
+
+  # Instantiate generic functions from explicit foo<T>(...) or inferred foo(arg) call sites
+  let ne: i64 = vec_i64_len(p.e_kind)
+  for ei in 0..ne {
+    if vec_i64_get(p.e_kind, ei) == ek_call() {
+      let cal: i64 = vec_i64_get(p.e_a, ei)
+      if cal >= 0 && vec_i64_get(p.e_kind, cal) == ek_ident() {
+        let fnm: str = vec_str_get(p.e_s1, cal)
+        if map_str_i64_has(gfn_map, fnm) {
+          let mut targ: str = vec_str_get(p.e_s1, ei)
+          if str_eq(targ, "") {
+            let acnt: i64 = vec_i64_get(p.e_c, ei)
+            if acnt > 0 {
+              targ = infer_arg_type_mono(p, vec_i64_get(p.list_idx, vec_i64_get(p.e_b, ei)))
+            } else {
+              targ = "i64"
+            }
+          }
+          let gdi: i64 = map_str_i64_get(gfn_map, fnm)
+          let bound: str = vec_str_get(p.d_s3, gdi)
+          if !str_eq(bound, "") {
+            let ik: str = str_concat(bound, str_concat(":", targ))
+            if !map_str_i64_has(impl_map, ik) && !is_builtin_trait_sat(bound, targ) {
+              add_diag(p, "AXM-TRAIT-001", str_concat("Type '", str_concat(targ, str_concat("' does not satisfy trait bound '", str_concat(bound, str_concat("' on generic fn '", str_concat(fnm, "'")))))), vec_str_get(p.d_file, gdi), vec_i64_get(p.e_line, ei), vec_i64_get(p.e_col, ei), 1)
+            }
+          }
+          let mname: str = str_concat(fnm, str_concat("__", sanitize_mangle_ty(targ)))
+          if !map_str_i64_has(inst_done, mname) {
+            map_str_i64_set(inst_done, mname, 1)
+            let spec: str = specialize_template_src(vec_str_get(p.d_needs, gdi), fnm, mname, vec_str_get(p.d_s2, gdi), targ)
+            parse_source_into_pool(p, vec_str_get(p.d_file, gdi), spec, 0, "", 0)
+          }
+          vec_str_set(p.e_s1, cal, mname)
+          vec_str_set(p.e_s1, ei, "")
+        }
+      }
+    }
+  }
+
+  map_str_i64_free(gfn_map)
+  map_str_i64_free(gst_map)
+  map_str_i64_free(impl_map)
+  map_str_i64_free(inst_done)
 }

@@ -188,7 +188,113 @@ fn cap_for_call(cname: str) -> str {
   if str_starts_with(cname, "net.") || str_starts_with(cname, "net_") {
     return "net"
   }
+  if str_eq(cname, "mmio_read32") || str_eq(cname, "mmio_write32") || str_eq(cname, "mmio_read8") || str_eq(cname, "mmio_write8") {
+    return "hw.mmio"
+  }
   return ""
+}
+
+fn is_extern_c_fn(p: AstPool, cname: str) -> bool {
+  let nd: i64 = vec_i64_len(p.d_kind)
+  for di in 0..nd {
+    if vec_i64_get(p.d_kind, di) == dk_extern_fn() && str_eq(vec_str_get(p.d_s1, di), cname) {
+      return true
+    }
+  }
+  return false
+}
+
+fn pat_strip_prefix(pat: str) -> str {
+  let dot: i64 = str_index_of(pat, ".", 0)
+  if dot >= 0 && dot + 1 < str_len(pat) {
+    return str_substr(pat, dot + 1, str_len(pat))
+  }
+  return pat
+}
+
+fn pat_get_prefix(pat: str) -> str {
+  let dot: i64 = str_index_of(pat, ".", 0)
+  if dot > 0 {
+    return str_substr(pat, 0, dot)
+  }
+  return ""
+}
+
+fn check_match_exhaustiveness(
+  p: AstPool, scrut: i64, astart: i64, acnt: i64, file: str, ln: i64, cl: i64,
+  var_types: HashMapStrI64, var_type_pool: VecStr
+) -> void {
+  let mut has_wild: i64 = 0
+  let covered: HashMapStrI64 = map_str_i64_new()
+  let mut hint_enum: str = ""
+  for ai in 0..acnt {
+    let arm: i64 = vec_i64_get(p.list_idx, astart + ai)
+    let pat: str = vec_str_get(p.s_s1, arm)
+    if str_eq(pat, "_") {
+      has_wild = 1
+    } else {
+      let pref: str = pat_get_prefix(pat)
+      if !str_eq(pref, "") && str_eq(hint_enum, "") { hint_enum = pref }
+      map_str_i64_set(covered, pat_strip_prefix(pat), 1)
+    }
+  }
+  if has_wild != 0 {
+    map_str_i64_free(covered)
+    return
+  }
+
+  let mut scrut_ty: str = ""
+  if scrut >= 0 && vec_i64_get(p.e_kind, scrut) == ek_ident() {
+    let vnm: str = vec_str_get(p.e_s1, scrut)
+    if map_str_i64_has(var_types, vnm) {
+      scrut_ty = vec_str_get(var_type_pool, map_str_i64_get(var_types, vnm))
+    }
+  }
+  if str_starts_with(scrut_ty, "Result<") || (str_eq(scrut_ty, "") && (map_str_i64_has(covered, "Ok") || map_str_i64_has(covered, "Err"))) {
+    if !map_str_i64_has(covered, "Ok") || !map_str_i64_has(covered, "Err") {
+      let mut miss: str = "Ok"
+      if map_str_i64_has(covered, "Ok") { miss = "Err" }
+      add_diag(p, "AXM-MATCH-001", str_concat("Non-exhaustive match on Result: missing arm '", str_concat(miss, "'.")), file, ln, cl, 1)
+    }
+    map_str_i64_free(covered)
+    return
+  }
+  if str_starts_with(scrut_ty, "Option<") || (str_eq(scrut_ty, "") && (map_str_i64_has(covered, "Some") || map_str_i64_has(covered, "None"))) {
+    if !map_str_i64_has(covered, "Some") || !map_str_i64_has(covered, "None") {
+      let mut miss: str = "Some"
+      if map_str_i64_has(covered, "Some") { miss = "None" }
+      add_diag(p, "AXM-MATCH-001", str_concat("Non-exhaustive match on Option: missing arm '", str_concat(miss, "'.")), file, ln, cl, 1)
+    }
+    map_str_i64_free(covered)
+    return
+  }
+  let mut ename: str = scrut_ty
+  if str_eq(ename, "") { ename = hint_enum }
+  if !str_eq(ename, "") {
+    let nd: i64 = vec_i64_len(p.d_kind)
+    for di in 0..nd {
+      if vec_i64_get(p.d_kind, di) == dk_enum() && str_eq(vec_str_get(p.d_s1, di), ename) {
+        let vs: i64 = vec_i64_get(p.d_a, di)
+        let vc: i64 = vec_i64_get(p.d_b, di)
+        let msb: StrBuf = strbuf_new()
+        let mut nmiss: i64 = 0
+        for vi in 0..vc {
+          let vn: str = vec_str_get(p.str_a, vs + vi)
+          if !map_str_i64_has(covered, vn) {
+            if nmiss > 0 { strbuf_push(msb, ", ") }
+            strbuf_push(msb, vn)
+            nmiss = nmiss + 1
+          }
+        }
+        if nmiss > 0 {
+          add_diag(p, "AXM-MATCH-001", str_concat("Non-exhaustive match on enum '", str_concat(ename, str_concat("': missing variant(s): ", strbuf_finish(msb)))), file, ln, cl, 1)
+        }
+        strbuf_free(msb)
+        break
+      }
+    }
+  }
+  map_str_i64_free(covered)
 }
 
 fn expr_has_str_char_at(p: AstPool, eid: i64) -> i64 {
@@ -773,14 +879,33 @@ fn check_expr_sema(
     return
   }
 
+  if k == ek_match() {
+    let scrut: i64 = vec_i64_get(p.e_a, eid)
+    let astart: i64 = vec_i64_get(p.e_b, eid)
+    let acnt: i64 = vec_i64_get(p.e_c, eid)
+    check_expr_sema(ctx, scrut, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+    check_match_exhaustiveness(p, scrut, astart, acnt, file, ln, cl, var_types, var_type_pool)
+    for ai in 0..acnt {
+      let arm: i64 = vec_i64_get(p.list_idx, astart + ai)
+      let ae: i64 = vec_i64_get(p.s_a, arm)
+      if ae >= 0 {
+        check_expr_sema(ctx, ae, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      }
+    }
+    return
+  }
+
   if k == ek_call() {
     let cname: str = call_name_str(p, vec_i64_get(p.e_a, eid))
-    let req_cap: str = cap_for_call(cname)
+    let mut req_cap: str = cap_for_call(cname)
+    if str_eq(req_cap, "") && is_extern_c_fn(p, cname) {
+      req_cap = "ffi"
+    }
     if !str_eq(req_cap, "") {
       if !is_cap_allowed(p, req_cap) {
         add_diag(p, "AXM-CAP-001", str_concat("Call '", str_concat(cname, str_concat("' requires capability '", str_concat(req_cap, "' in axm.toml")))), file, ln, cl, 1)
       }
-      if !has_effect(active_effects, req_cap) {
+      if !str_eq(req_cap, "ffi") && !has_effect(active_effects, req_cap) {
         add_diag(p, "AXM-EFF-501", str_concat("Effect error: call '", str_concat(cname, str_concat("' requires effect '", str_concat(req_cap, "'; declare 'uses ...'.")))), file, ln, cl, 1)
       }
     }
@@ -1194,8 +1319,32 @@ fn check_stmts_sema(
       continue
     }
 
-    if k == sk_region() || k == sk_comptime() {
+    if k == sk_region() || k == sk_comptime() || k == sk_forall() {
+      if k == sk_forall() {
+        let fv: str = vec_str_get(p.s_s1, sid)
+        let fvt: str = vec_str_get(p.s_s2, sid)
+        let ftidx: i64 = vec_str_len(var_type_pool)
+        vec_str_push(var_type_pool, fvt)
+        map_str_i64_set(var_types, fv, ftidx)
+      }
       check_stmts_sema(ctx, vec_i64_get(p.s_b, sid), vec_i64_get(p.s_c, sid), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
+      continue
+    }
+    if k == sk_match() {
+      let scrut: i64 = vec_i64_get(p.s_a, sid)
+      let astart: i64 = vec_i64_get(p.s_b, sid)
+      let acnt: i64 = vec_i64_get(p.s_c, sid)
+      check_expr_sema(ctx, scrut, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      check_match_exhaustiveness(p, scrut, astart, acnt, file, sln, scl, var_types, var_type_pool)
+      for ai in 0..acnt {
+        let arm: i64 = vec_i64_get(p.list_idx, astart + ai)
+        let ae: i64 = vec_i64_get(p.s_a, arm)
+        if ae >= 0 {
+          check_expr_sema(ctx, ae, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+        } else {
+          check_stmts_sema(ctx, vec_i64_get(p.s_b, arm), vec_i64_get(p.s_c, arm), file, tainted, const_ok, const_val, moved, linear_keys, linear_vars, lin_state, var_types, var_type_pool, active_effects, cur_ret_type, all_keys)
+        }
+      }
       continue
     }
     if k == sk_while() {
