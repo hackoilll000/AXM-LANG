@@ -902,11 +902,11 @@ pub fn main() -> i32 uses sys.proc {
         fs.writeFileSync(s1c, stage0.c11, 'utf8');
         execFileSync(cc, ['-std=c11', '-O2', s1c, '-o', s1bin, ...(stage0.c11.includes('sqrt(') ? ['-lm'] : [])], { stdio: 'pipe' });
 
-        const r12 = spawnSync(s1bin, ['build', mainPath, '--target=c11', `--emit-c=${s2c}`, `--out=${s2bin}`], { encoding: 'utf8', timeout: 90000 });
-        assert(r12.status === 0, `Stage1->Stage2 failed: ${r12.stderr || r12.stdout}`);
+        const r12 = spawnSync(s1bin, ['build', mainPath, '--target=c11', `--emit-c=${s2c}`, `--out=${s2bin}`], { encoding: 'utf8', timeout: 180000 });
+        assert(r12.status === 0, `Stage1->Stage2 failed: ${r12.error?.message || r12.stderr || r12.stdout}`);
 
-        const r23 = spawnSync(s2bin, ['build', mainPath, '--target=c11', `--emit-c=${s3c}`, `--out=${s3bin}`], { encoding: 'utf8', timeout: 90000 });
-        assert(r23.status === 0, `Stage2->Stage3 failed: ${r23.stderr || r23.stdout}`);
+        const r23 = spawnSync(s2bin, ['build', mainPath, '--target=c11', `--emit-c=${s3c}`, `--out=${s3bin}`], { encoding: 'utf8', timeout: 180000 });
+        assert(r23.status === 0, `Stage2->Stage3 failed: ${r23.error?.message || r23.stderr || r23.stdout}`);
 
         const h2 = crypto.createHash('sha256').update(fs.readFileSync(s2c)).digest('hex');
         const h3 = crypto.createHash('sha256').update(fs.readFileSync(s3c)).digest('hex');

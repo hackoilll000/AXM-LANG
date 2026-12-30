@@ -16,7 +16,7 @@ import "ir"
 fn opt_is_pure(op: i64, flags: i64) -> bool {
   if (flags & ifl_volatile()) != 0 { return false }
   if iop_is_terminator(op) || iop_is_pinned(op) { return false }
-  if op == iop_store() || op == iop_call() || op == iop_tail_call() { return false }
+  if op == iop_store() || op == iop_call() || op == iop_tail_call() || op == iop_par_exec() { return false }
   if op == iop_alloca() { return false }
   if op >= iop_rt_print_cstr() && op <= iop_rt_print_raw_len() {
     # Pure read-only runtime helpers: strlen, streq, slice_make/ptr/len, argc, argv, ct_eq, fs_exists
@@ -67,7 +67,7 @@ fn opt_resolve_val(rep: VecI64, v: i64) -> i64 {
 }
 
 # Check which operand slots (a, b, c, d) are virtual value IDs for a given opcode
-fn opt_uses_a_as_val(op: i64) -> bool {
+pub fn opt_uses_a_as_val(op: i64) -> bool {
   if op == iop_iconst() || op == iop_fconst() || op == iop_const_rodata() || op == iop_param() { return false }
   if op == iop_alloca() || op == iop_phi() || op == iop_br() || op == iop_call() || op == iop_tail_call() { return false }
   if op == iop_syscall() || op == iop_trap() || op == iop_noop() { return false }
@@ -79,7 +79,7 @@ fn opt_uses_a_as_val(op: i64) -> bool {
   return true
 }
 
-fn opt_uses_b_as_val(op: i64) -> bool {
+pub fn opt_uses_b_as_val(op: i64) -> bool {
   if op >= iop_add() && op <= iop_ashr() {
     return op != iop_neg() && op != iop_not()
   }
@@ -96,7 +96,7 @@ fn opt_uses_b_as_val(op: i64) -> bool {
   return false
 }
 
-fn opt_uses_c_as_val(op: i64) -> bool {
+pub fn opt_uses_c_as_val(op: i64) -> bool {
   if op == iop_simd_memchr() || op == iop_simd_rmemchr() || op == iop_simd_memcmp() || op == iop_simd_memmem() { return true }
   if op == iop_fma() || op == iop_vfma() || op == iop_vec_set() || op == iop_raw_store_i64() { return true }
   if op == iop_vec_u8_set() || op == iop_raw_store_u8() || op == iop_par_dot_f64() { return true }
@@ -1094,7 +1094,7 @@ fn opt_fold_and_strength_fn(m: IrModule, fi: i64, enable_magic: bool) -> i64 {
               # q = (t >> sh) - (a >> 63)  where t = mulhs(a, mg) (+ a if af == 1)
               let c_mg: i64 = opt_new_inst(m, bid, iop_iconst(), ty, mg, 0, -1, -1, 0, 0, "")
               vec_i64_push(new_list, c_mg)
-              let t1_i: i64 = opt_new_inst(m, bid, iop_mulh_s(), ty, a, vec_i64_get(m.i_def, c_mg), -1, -1, sec, 0, "")
+              let t1_i: i64 = opt_new_inst(m, bid, iop_mulh_s(), ty, a, vec_i64_get(m.i_def, c_mg), -1, vb, sec, 0, "")
               vec_i64_push(new_list, t1_i)
               let mut q_hi: i64 = vec_i64_get(m.i_def, t1_i)
               if af != 0 {
@@ -1143,7 +1143,7 @@ fn opt_fold_and_strength_fn(m: IrModule, fi: i64, enable_magic: bool) -> i64 {
               let af: i64 = vec_i64_get(magic_out, 2)
               let c_mg: i64 = opt_new_inst(m, bid, iop_iconst(), ty, mg, 0, -1, -1, 0, 0, "")
               vec_i64_push(new_list, c_mg)
-              let t1_i: i64 = opt_new_inst(m, bid, iop_mulh_u(), ty, a, vec_i64_get(m.i_def, c_mg), -1, -1, sec, 0, "")
+              let t1_i: i64 = opt_new_inst(m, bid, iop_mulh_u(), ty, a, vec_i64_get(m.i_def, c_mg), -1, vb, sec, 0, "")
               vec_i64_push(new_list, t1_i)
               let mut q_val_i: i64 = vec_i64_get(m.i_def, t1_i)
               if af != 0 {
@@ -1478,79 +1478,82 @@ fn opt_tail_calls_fn(m: IrModule, fi: i64) -> i64 {
 # =============================================================================
 # Pass 6: Dead Code Elimination (preserves pinned/volatile/side-effect ops)
 # =============================================================================
+fn opt_dce_mark_val(m: IrModule, fi: i64, v: i64, nv: i64, live: HashMapI64, work: VecI64) -> void {
+  if v < 0 || v >= nv { return }
+  let di: i64 = vec_i64_get(m.v_def_inst, v)
+  if di < 0 || opt_is_dead(m, di) { return }
+  if map_i64_has(live, di) { return }
+  let blk: i64 = vec_i64_get(m.i_blk, di)
+  if blk < 0 || vec_i64_get(m.b_fn, blk) != fi { return }
+  map_i64_set(live, di, 1)
+  vec_i64_push(work, di)
+}
+
 fn opt_dce_fn(m: IrModule, fi: i64) -> i64 {
   let bs: i64 = vec_i64_get(m.fn_blk_start, fi)
   let bc: i64 = vec_i64_get(m.fn_blk_cnt, fi)
   let nv: i64 = vec_i64_len(m.v_ty)
-  let mut total_killed: i64 = 0
-  let mut changed: bool = true
-  let mut iters: i64 = 0
-  while changed && iters < 8 {
-    changed = false
-    iters = iters + 1
-    let used: VecI64 = vec_i64_new()
-    for i in 0..nv { vec_i64_push(used, 0) }
-    for bi in 0..bc {
-      let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
-      if vec_i64_get(m.b_dead, bid) != 0 { continue }
-      let ist: i64 = vec_i64_get(m.b_inst_start, bid)
-      let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
-      for k in 0..icn {
-        let iid: i64 = vec_i64_get(m.b_insts, ist + k)
-        if opt_is_dead(m, iid) { continue }
-        let op: i64 = vec_i64_get(m.i_op, iid)
-        if op == iop_phi() {
-          let ps: i64 = vec_i64_get(m.i_a, iid)
-          let pc: i64 = vec_i64_get(m.i_b, iid)
-          let dv: i64 = vec_i64_get(m.i_def, iid)
-          for pi in 0..pc {
-            let pv: i64 = vec_i64_get(m.phi_val_pool, ps + pi)
-            if pv >= 0 && pv < nv && pv != dv { vec_i64_set(used, pv, 1) }
-          }
-        } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
-          let mut ast: i64 = vec_i64_get(m.i_b, iid)
-          let mut acn: i64 = vec_i64_get(m.i_c, iid)
-          if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
-          for ai in 0..acn {
-            let av: i64 = vec_i64_get(m.arg_pool, ast + ai)
-            if av >= 0 && av < nv { vec_i64_set(used, av, 1) }
-          }
-        } else {
-          if opt_uses_a_as_val(op) {
-            let a: i64 = vec_i64_get(m.i_a, iid)
-            if a >= 0 && a < nv { vec_i64_set(used, a, 1) }
-          }
-          if opt_uses_b_as_val(op) {
-            let b: i64 = vec_i64_get(m.i_b, iid)
-            if b >= 0 && b < nv { vec_i64_set(used, b, 1) }
-          }
-          if opt_uses_c_as_val(op) {
-            let c: i64 = vec_i64_get(m.i_c, iid)
-            if c >= 0 && c < nv { vec_i64_set(used, c, 1) }
-          }
+  let live: HashMapI64 = map_i64_new()
+  let work: VecI64 = vec_i64_new()
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) { continue }
+      let op: i64 = vec_i64_get(m.i_op, iid)
+      let fl: i64 = vec_i64_get(m.i_flags, iid)
+      if !opt_is_pure(op, fl) || op == iop_param() {
+        if !map_i64_has(live, iid) {
+          map_i64_set(live, iid, 1)
+          vec_i64_push(work, iid)
         }
       }
     }
-    for bi in 0..bc {
-      let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
-      if vec_i64_get(m.b_dead, bid) != 0 { continue }
-      let ist: i64 = vec_i64_get(m.b_inst_start, bid)
-      let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
-      for k in 0..icn {
-        let iid: i64 = vec_i64_get(m.b_insts, ist + k)
-        if opt_is_dead(m, iid) { continue }
-        let op: i64 = vec_i64_get(m.i_op, iid)
-        let fl: i64 = vec_i64_get(m.i_flags, iid)
-        let dv: i64 = vec_i64_get(m.i_def, iid)
-        if dv >= 0 && vec_i64_get(used, dv) == 0 && opt_is_pure(op, fl) {
-          opt_kill_inst(m, iid)
-          total_killed = total_killed + 1
-          changed = true
-        }
-      }
-    }
-    vec_i64_free(used)
   }
+  let mut wi: i64 = 0
+  while wi < vec_i64_len(work) {
+    let iid: i64 = vec_i64_get(work, wi)
+    wi = wi + 1
+    let op: i64 = vec_i64_get(m.i_op, iid)
+    if op == iop_phi() {
+      let ps: i64 = vec_i64_get(m.i_a, iid)
+      let pc: i64 = vec_i64_get(m.i_b, iid)
+      for pi in 0..pc {
+        opt_dce_mark_val(m, fi, vec_i64_get(m.phi_val_pool, ps + pi), nv, live, work)
+      }
+    } else if op == iop_call() || op == iop_tail_call() || op == iop_syscall() || op == iop_par_exec() || op == iop_gpu_dispatch() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() {
+      let mut ast: i64 = vec_i64_get(m.i_b, iid)
+      let mut acn: i64 = vec_i64_get(m.i_c, iid)
+      if op == iop_syscall() || op == iop_par_saxpy_f64() || op == iop_par_dgemm_f64() { ast = vec_i64_get(m.i_a, iid); acn = vec_i64_get(m.i_b, iid) }
+      for ai in 0..acn {
+        opt_dce_mark_val(m, fi, vec_i64_get(m.arg_pool, ast + ai), nv, live, work)
+      }
+    } else {
+      if opt_uses_a_as_val(op) { opt_dce_mark_val(m, fi, vec_i64_get(m.i_a, iid), nv, live, work) }
+      if opt_uses_b_as_val(op) { opt_dce_mark_val(m, fi, vec_i64_get(m.i_b, iid), nv, live, work) }
+      if opt_uses_c_as_val(op) { opt_dce_mark_val(m, fi, vec_i64_get(m.i_c, iid), nv, live, work) }
+    }
+  }
+  let mut total_killed: i64 = 0
+  for bi in 0..bc {
+    let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
+    if vec_i64_get(m.b_dead, bid) != 0 { continue }
+    let ist: i64 = vec_i64_get(m.b_inst_start, bid)
+    let icn: i64 = vec_i64_get(m.b_inst_cnt, bid)
+    for k in 0..icn {
+      let iid: i64 = vec_i64_get(m.b_insts, ist + k)
+      if opt_is_dead(m, iid) { continue }
+      if !map_i64_has(live, iid) {
+        opt_kill_inst(m, iid)
+        total_killed = total_killed + 1
+      }
+    }
+  }
+  map_i64_free(live)
+  vec_i64_free(work)
   return total_killed
 }
 

@@ -177,20 +177,57 @@ fn ra_alloc_fn(m: IrModule, fi: i64, ra: RegAllocResult, callee_gpr: VecI64, cal
   let entry: i64 = vec_i64_get(m.fn_entry_blk, fi)
   let nv: i64 = vec_i64_len(m.v_ty)
 
-  # Build clean block order: entry first, then remaining live blocks
+  # Build loop-aware DFS block order from entry so loop bodies stay contiguous
+  # and post-loop exit blocks (e.g. rt_free/ret) sit AFTER loops (prevents false xcall spills!)
   let ord_st: i64 = vec_i64_len(ra.blk_order)
   let ord: VecI64 = vec_i64_new()
+  let nb_ord: i64 = vec_i64_len(m.b_fn)
+  let vis: VecI64 = vec_i64_new()
+  for bi in 0..nb_ord { vec_i64_push(vis, 0) }
   if entry >= 0 && vec_i64_get(m.b_dead, entry) == 0 {
-    vec_i64_push(ord, entry)
-    vec_i64_push(ra.blk_order, entry)
+    let stk: VecI64 = vec_i64_new()
+    vec_i64_push(stk, entry)
+    while vec_i64_len(stk) > 0 {
+      let top_i: i64 = vec_i64_len(stk) - 1
+      let cur_b: i64 = vec_i64_get(stk, top_i)
+      vec_i64_pop(stk)
+      if cur_b < 0 || cur_b >= nb_ord { continue }
+      if vec_i64_get(vis, cur_b) != 0 || vec_i64_get(m.b_dead, cur_b) != 0 { continue }
+      vec_i64_set(vis, cur_b, 1)
+      vec_i64_push(ord, cur_b)
+      vec_i64_push(ra.blk_order, cur_b)
+      let scs_o: i64 = vec_i64_get(m.b_succ_start, cur_b)
+      let scc_o: i64 = vec_i64_get(m.b_succ_cnt, cur_b)
+      # Push lower-loop-depth (exit) successors first so deeper/body successors pop first!
+      let mut si_pass: i64 = 0
+      while si_pass < 2 {
+        let mut si_o: i64 = scc_o
+        while si_o > 0 {
+          si_o = si_o - 1
+          let su_o: i64 = vec_i64_get(m.succ_pool, scs_o + si_o)
+          if su_o >= 0 && su_o < nb_ord && vec_i64_get(vis, su_o) == 0 && vec_i64_get(m.b_dead, su_o) == 0 {
+            let su_d: i64 = vec_i64_get(m.b_loop_depth, su_o)
+            let cur_d: i64 = vec_i64_get(m.b_loop_depth, cur_b)
+            let is_deeper: bool = su_d > 0 && su_d >= cur_d
+            if (si_pass == 0 && !is_deeper) || (si_pass == 1 && is_deeper) {
+              vec_i64_push(stk, su_o)
+            }
+          }
+        }
+        si_pass = si_pass + 1
+      }
+    }
+    vec_i64_free(stk)
   }
   for bi in 0..bc {
     let bid: i64 = vec_i64_get(m.fn_blks, bs + bi)
-    if bid != entry && vec_i64_get(m.b_dead, bid) == 0 {
+    if bid >= 0 && bid < nb_ord && vec_i64_get(vis, bid) == 0 && vec_i64_get(m.b_dead, bid) == 0 {
+      vec_i64_set(vis, bid, 1)
       vec_i64_push(ord, bid)
       vec_i64_push(ra.blk_order, bid)
     }
   }
+  vec_i64_free(vis)
   let no: i64 = vec_i64_len(ord)
   vec_i64_set(ra.fn_ord_start, fi, ord_st)
   vec_i64_set(ra.fn_ord_cnt, fi, no)
@@ -374,13 +411,18 @@ fn ra_alloc_fn(m: IrModule, fi: i64, ra: RegAllocResult, callee_gpr: VecI64, cal
       continue
     }
     if ty == irt_void() { continue }
-    # On x86_64, non-secret integer constants stay as loc_imm() — zero GPR pressure!
+    # On x86_64, non-secret integer constants stay as loc_imm() — EXCEPT 64-bit constants
+    # used inside loops (v_cost >= 10), which stay in GPRs so movabs is hoisted by LICM!
     if ra.arch == ra_arch_x64() && sec == 0 && !irt_is_float(ty) {
       let di_c: i64 = vec_i64_get(m.v_def_inst, v)
       if di_c >= 0 && vec_i64_get(m.i_op, di_c) == iop_iconst() {
-        vec_i64_set(ra.v_loc_kind, v, loc_imm())
-        vec_i64_set(ra.v_loc_val, v, vec_i64_get(m.i_a, di_c))
-        continue
+        let imm_v: i64 = vec_i64_get(m.i_a, di_c)
+        let fits_i32: bool = imm_v >= -2147483648 && imm_v <= 2147483647
+        if fits_i32 || vec_i64_get(v_cost, v) < 10 {
+          vec_i64_set(ra.v_loc_kind, v, loc_imm())
+          vec_i64_set(ra.v_loc_val, v, imm_v)
+          continue
+        }
       }
     }
     if vec_i64_get(istart, v) >= 0 {
