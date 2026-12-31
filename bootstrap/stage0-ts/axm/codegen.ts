@@ -1036,9 +1036,9 @@ export function emitC11WithDiagnostics(
       if (name === 'sqrt' || name === 'floor' || name === 'ceil') return 'double';
       if (name === 'strbuf_new' || name === 'strbuf_with_capacity') return 'AxmStrBuf *';
       if (name === 'strbuf_len' || name === 'str_char_at' || name === 'str_index_of' || name === 'str_to_i64' || name === 'sys_argc' || name === 'sys_time_ms' || name === 'sys_time_us') return 'int64_t';
-      if (name === 'strbuf_finish' || name === 'str_substr' || name === 'str_concat' || name === 'i64_to_str' || name === 'char_to_str' || name === 'sys_argv' || name === 'sys_getenv' || name === 'sys_tmp_path' || name === 'sys_path_dir' || name === 'sys_path_join') return 'const char *';
+      if (name === 'strbuf_finish' || name === 'str_substr' || name === 'str_concat' || name === 'i64_to_str' || name === 'char_to_str' || name === 'sys_argv' || name === 'sys_getenv' || name === 'sys_stdin_line' || name === 'sys_stdin_read' || name === 'sys_tmp_path' || name === 'sys_path_dir' || name === 'sys_path_join') return 'const char *';
       if (name === 'sys_exec' || name === 'sys_remove_file') return 'int32_t';
-      if (name === 'strbuf_push' || name === 'strbuf_push_char' || name === 'strbuf_push_i64' || name === 'strbuf_clear' || name === 'strbuf_free' || name === 'sys_eprintln' || name === 'sys_eprint' || name === 'sys_print_raw' || name === 'vec_str_set') return 'void';
+      if (name === 'strbuf_push' || name === 'strbuf_push_char' || name === 'strbuf_push_i64' || name === 'strbuf_clear' || name === 'strbuf_free' || name === 'sys_eprintln' || name === 'sys_eprint' || name === 'sys_print_raw' || name === 'sys_flush' || name === 'vec_str_set') return 'void';
       if (name === 'abs' || name === 'min' || name === 'max') {
         const arg0 = expr.args[0] ? inferExprCType(expr.args[0], localTypes, closureMap) : 'int64_t';
         return arg0 === 'double' || arg0 === 'float' ? arg0 : 'int64_t';
@@ -1387,6 +1387,9 @@ export function emitC11WithDiagnostics(
           if (fn === 'sys_eprintln') return `axm_sys_eprintln(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_eprint') return `axm_sys_eprint(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_print_raw') return `axm_sys_print_raw(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sys_flush') return 'axm_sys_flush()';
+          if (fn === 'sys_stdin_line') return 'axm_sys_stdin_line()';
+          if (fn === 'sys_stdin_read') return `axm_sys_stdin_read((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'sys_tmp_path') return `axm_sys_tmp_path(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_remove_file') return `axm_sys_remove_file(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'sys_path_dir') return `axm_sys_path_dir(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
@@ -3544,6 +3547,15 @@ export function emitC11WithDiagnostics(
   }
   if (uses('axm_sys_print_raw')) {
     shimLines.push('static inline void axm_sys_print_raw(const char *s) { fputs(s ? s : "", stdout); }', '');
+  }
+  if (uses('axm_sys_flush')) {
+    shimLines.push('static inline void axm_sys_flush(void) { fflush(stdout); }', '');
+  }
+  if (uses('axm_sys_stdin_line')) {
+    shimLines.push('static inline const char *axm_sys_stdin_line(void) { static char b[4096]; if (!fgets(b, (int)sizeof(b), stdin)) return "__AXM_EOF__"; size_t l = strlen(b); while (l > 0 && (b[l-1]==\'\\n\'||b[l-1]==\'\\r\')) b[--l]=\'\\0\'; char *o = (char *)malloc(l+1); if (!o) return ""; memcpy(o, b, l+1); return o; }', '');
+  }
+  if (uses('axm_sys_stdin_read')) {
+    shimLines.push('static inline const char *axm_sys_stdin_read(int64_t n) { if (n <= 0) return ""; char *b = (char *)malloc((size_t)n + 1); if (!b) return ""; size_t r = fread(b, 1, (size_t)n, stdin); b[r] = \'\\0\'; return b; }', '');
   }
   if (uses('axm_sys_remove_file')) {
     shimLines.push('static inline int32_t axm_sys_remove_file(const char *p) { return p ? (int32_t)remove(p) : -1; }', '');

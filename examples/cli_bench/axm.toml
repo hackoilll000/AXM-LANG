@@ -1,0 +1,9 @@
+[app]
+name = "cli_bench"
+id = "com.axm.clibench"
+version = "0.5.0"
+version_code = 1
+entry = "src/main.axm"
+
+[capabilities]
+fs.read = ["*"]

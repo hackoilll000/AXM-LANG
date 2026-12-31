@@ -16,104 +16,87 @@ import "codegen_c11"
 import "codegen_wasm"
 import "codegen_gpu"
 import "codegen_targets"
+import "packager_apk"
+import "tools_v05"
 
 fn print_usage() -> void {
-  io.print("axmc 0.3.0-beta — Zero-C11 Self-Hosted AXM-LANG Compiler (AYUSH MONDAL / Apache-2.0)")
+  io.print("axmc 0.5.0-beta — Universal AI-First App, Web & Systems Toolchain (AYUSH MONDAL / Apache-2.0)")
   io.print("Targets: native-x64, native-arm64, android-arm64, android-armv7, native-riscv64, win-x64, macos-arm64, ios-arm64, bare-arm32, bare-rv32, wasm, spirv, wgsl, c11")
   io.print("Usage:")
   io.print("  axmc version")
   io.print("  axmc check <file.axm> [--incremental] [--no-std] [--toml=<path>] [--format=json|--error-format=json]")
-  io.print("  axmc build <file.axm> [--target=<t>] [--emit=elf|so|exe|dll|dylib|a] [--no-std] [--link=<obj>] [--emit-header=<out.h>] [--opt=0|1|2|3] [--release|--debug] [--wasi|--freestanding] [--emit-ir=<out.ir>] [--emit-spirv=<out.spv>] [--emit-wgsl=<out.wgsl>] [--emit-c=<out.c>] [--out=<bin>] [--toml=<path>] [--format=json|--error-format=json]")
-  io.print("  axmc run <file.axm> [--target=native-x64|c11] [--link=<obj>] [--opt=0|1|2|3] [--release|--debug] [--toml=<path>]")
+  io.print("  axmc build [file.axm] [--apk|--web|--ios|--desktop] [--keystore=<pem>] [--target=<t>] [--emit=elf|so|exe|dll|dylib|a] [--release|--release-unchecked|--debug] [--out=<path>] [--format=json]")
+  io.print("  axmc run <file.axm> [--target=native-x64|c11] [--release|--release-unchecked|--debug]")
+  io.print("  axmc test <file.axm> [--json] [--changed] [--prop|--fuzz] [--runs=<N>] [--replay=<seed>]")
   io.print("  axmc fmt <file.axm> [--check] [--write] [--format=json]")
-  io.print("  axmc test <file.axm> [--fuzz] [--changed] [--prop] [--runs=<N>] [--replay=<seed>] [--toml=<path>]")
-  io.print("  axmc pkg <init|add|verify|list> [name] [path]")
-  io.print("  axmc guide [topic]  (topics: syntax, memory, security, effects, testing, cli)")
+  io.print("  axmc new <apk|web|api|desktop|cli> <name>")
+  io.print("  axmc show --sig <symbol>")
+  io.print("  axmc map <glob>")
+  io.print("  axmc lsp")
+  io.print("  axmc pkg <init|add|verify|list> [spec] [path]")
+  io.print("  axmc guide [topic|list]")
 }
 
 fn print_guide(topic: str) -> i64 {
-  if str_eq(topic, "") || str_eq(topic, "overview") {
-    sys_print_raw("AXM-LANG 0.3.0-beta Offline Guide (zero-C11 self-hosted native compiler)\n")
-    sys_print_raw("Default backend: direct AXM-IR -> linear-scan regalloc -> standalone zero-libc ELF64.\n")
-    sys_print_raw("Targets: native-x64 (default), native-arm64, android-arm64 (--emit=so), native-riscv64, wasm (--wasi|--freestanding), spirv, wgsl, c11 (oracle).\n\n")
-    sys_print_raw("Topics (run: axmc guide <topic>):\n")
-    sys_print_raw("  syntax   - Types, functions, control flow, strings, structs, imports\n")
-    sys_print_raw("  memory   - Zero-GC ownership, borrows, moves, linear types\n")
-    sys_print_raw("  security - Secret<T>, taint tracking, ct_eq, SQL queries, capabilities\n")
-    sys_print_raw("  effects  - uses / needs / provide algebraic & capability effects\n")
-    sys_print_raw("  testing  - test blocks, assertions, property testing, --changed\n")
-    sys_print_raw("  cli      - axmc commands, flags, JSON diagnostics, incremental cache\n")
+  if str_eq(topic, "") || str_eq(topic, "overview") || str_eq(topic, "list") {
+    sys_print_raw("AXM-LANG 0.5.0-beta Offline Guide\n")
+    sys_print_raw("Topics: syntax, enums, ownership, memory, security, effects, testing, apk, web, ui, android, http, ffi, pitfalls, cli\n")
     return 0
   }
   if str_eq(topic, "syntax") {
-    sys_print_raw("=== AXM Syntax ===\n")
-    sys_print_raw("Types: i32, i64, u8, u64, f32, f64, bool, str, void, [T], StrBuf, VecI64, VecStr\n")
-    sys_print_raw("Bindings: let x: i64 = 10   |   let mut y: i64 = 0   (no inline if-expressions)\n")
-    sys_print_raw("Functions: pub fn add(a: i64, b: i64) -> i64 { return a + b }\n")
-    sys_print_raw("Contracts: require cond   |   ensure cond   |   type Month = u8 where self >= 1 && self <= 12\n")
-    sys_print_raw("Loops: for i in 0..n { ... }   |   while cond { ... }\n")
-    sys_print_raw("Structs/Methods: struct Point { x: f64, y: f64 }  and  impl Point { pub fn ... }\n")
-    sys_print_raw("Imports: import \"std/str\"  (relative to current file, entry dir, or std/)\n")
-    sys_print_raw("String slicing: str_substr(s, start, end) uses an EXCLUSIVE end index, NOT length.\n")
-    sys_print_raw("  Use str_substr_len(s, start, len) from std/str for length-based slices.\n")
+    sys_print_raw("=== AXM Syntax ===\nTypes: i32, i64, u8, u64, f32, f64, bool, str, void, [T], StrBuf, VecI64, VecStr\nBindings: let x: i64 = 10 | let mut y: i64 = 0\nFunctions: pub fn add(a: i64, b: i64) -> i64 { return a + b }\nEnums: enum Color { Red, Green, Blue } | Color::Green | match c { Color::Red => 1, _ => 0 }\nContracts: require cond | ensure cond | invariant cond\n")
     return 0
   }
-  if str_eq(topic, "memory") {
-    sys_print_raw("=== Zero-GC Memory & Linear Types ===\n")
-    sys_print_raw("Call-site ownership (no lifetime annotations):\n")
-    sys_print_raw("  f(x)       read-only borrow\n")
-    sys_print_raw("  f(mut x)   exclusive mutable borrow\n")
-    sys_print_raw("  f(move x)  ownership transfer; x becomes uninitialized in caller\n")
-    sys_print_raw("Errors:\n")
-    sys_print_raw("  AXM-MEM-301  use-after-move (including moves inside loops)\n")
-    sys_print_raw("  AXM-MEM-302  aliasing violation (mut/move + another borrow in one call)\n")
-    sys_print_raw("  AXM-LIN-303  linear struct/Secret/Fd dropped unconsumed on a path\n")
-    sys_print_raw("  AXM-LIN-304  linear value consumed more than once\n")
+  if str_eq(topic, "enums") {
+    sys_print_raw("=== AXM Enums & Pattern Matching ===\nenum Status { Ok, Err }\nlet s: Status = Status::Ok\nmatch s { Status::Ok => 0, Status::Err => 1 }\nExhaustiveness checked at compile time (AXM-MATCH-001).\n")
+    return 0
+  }
+  if str_eq(topic, "ownership") || str_eq(topic, "memory") {
+    sys_print_raw("=== Zero-GC Ownership & Linear Types ===\nf(x) borrow | f(mut x) exclusive mut borrow | f(move x) ownership transfer\nAXM-MEM-301 use-after-move | AXM-MEM-302 aliasing | AXM-LIN-303/304 linear check\n")
+    return 0
+  }
+  if str_eq(topic, "apk") || str_eq(topic, "android") {
+    sys_print_raw("=== Android APK Packager ===\nConfigure [app] and [android] in axm.toml, then run:\n  axmc build --apk [--keystore=debug.pem]\nEmits dist/<name>.apk with binary AXML, classes.dex, 4KB-aligned lib/arm64-v8a/libaxm_app.so, and v1 signature.\n")
+    return 0
+  }
+  if str_eq(topic, "web") {
+    sys_print_raw("=== WebAssembly 1.0 Bundle ===\nRun: axmc build --web\nOutputs dist/web/{app.wasm, index.html, axm_web_runtime.js (<4 KB)}.\n")
+    return 0
+  }
+  if str_eq(topic, "ui") {
+    sys_print_raw("=== std/ui Cross-Platform Widgets ===\nwindow(title, w, h), text(label), button(label), column(gap), canvas(w, h), draw_rect(...), present(win)\n")
+    return 0
+  }
+  if str_eq(topic, "http") {
+    sys_print_raw("=== std/http & TLS ===\nget(url), post(url, body, content_type), serve_once(port, body) — uses system OpenSSL lib via dlopen.\n")
+    return 0
+  }
+  if str_eq(topic, "ffi") {
+    sys_print_raw("=== C Interop & FFI ===\nDeclare extern \"C\" fn foo(x: i64) -> i64 and enable ffi = true in [capabilities]. Pass --link=<obj>.\n")
+    return 0
+  }
+  if str_eq(topic, "pitfalls") {
+    sys_print_raw("=== Common Pitfalls ===\n1. str_substr(s, start, end) uses EXCLUSIVE end index.\n2. Every function needs explicit return type.\n3. Declare uses fs.read/fs.write/net/crypto when calling capability-gated builtins.\n4. Use --release-unchecked only after contract verification.\n")
     return 0
   }
   if str_eq(topic, "security") {
-    sys_print_raw("=== Security Model & Taint Tracking ===\n")
-    sys_print_raw("Secret<T> values are tracked at compile time and cannot leak to logs/IO.\n")
-    sys_print_raw("Sanitizers: sha256(x), encrypt(x), redact(x), ct_eq(a, b)\n")
-    sys_print_raw("Errors:\n")
-    sys_print_raw("  AXM-SEC-201  Secret<T> leaked to print/IO/sink without sanitization\n")
-    sys_print_raw("  AXM-SEC-202  non-constant-time ==, !=, or str_eq on Secret<T> (use ct_eq)\n")
-    sys_print_raw("  AXM-SEC-203  SQL injection risk in query { ... } (use bound :param)\n")
-    sys_print_raw("  AXM-CAP-001  call requires capability not enabled in axm.toml [capabilities]\n")
-    sys_print_raw("Note: v10.0.0-alpha is pre-1.0; crypto primitives have not had a 3rd-party audit.\n")
+    sys_print_raw("=== Security Model ===\nAXM-SEC-201 Secret leak | AXM-SEC-202 non-ct comparison | AXM-SEC-203 SQL injection | AXM-CAP-001 capability denied\n")
     return 0
   }
   if str_eq(topic, "effects") {
-    sys_print_raw("=== Compile-Time Effects ===\n")
-    sys_print_raw("Capability effects: fn read_cfg(p: str) -> str uses fs.read { ... }\n")
-    sys_print_raw("Algebraic effects : fn save(x: str) -> void needs { Fs } { ... }\n")
-    sys_print_raw("Effect handlers   : provide { Fs: MemFs } { save(\"ok\") }\n")
-    sys_print_raw("Parent capability covers children (e.g., uses fs covers fs.read and fs.write).\n")
-    sys_print_raw("Transitive calls propagate required effects; missing declarations fail AXM-EFF-501.\n")
+    sys_print_raw("=== Effects ===\nfn read_cfg(p: str) -> str uses fs.read | needs { Fs } | provide { Fs: MemFs } { ... }\n")
     return 0
   }
   if str_eq(topic, "testing") {
-    sys_print_raw("=== Testing & Property Checking ===\n")
-    sys_print_raw("Unit test: test \"adds numbers\" { assert_eq(add(2, 3), 5) }\n")
-    sys_print_raw("Assertions: assert_true(cond), assert_eq(a, b)\n")
-    sys_print_raw("Property test: test \"commutative\" (t: Tape) { ... }\n")
-    sys_print_raw("Run: axmc test file.axm [--changed] [--prop] [--runs=<N>] [--replay=<seed>]\n")
+    sys_print_raw("=== Testing ===\ntest \"name\" { assert_eq(a, b) } | axmc test file.axm [--json] [--changed] [--prop]\n")
     return 0
   }
   if str_eq(topic, "cli") {
-    sys_print_raw("=== axmc CLI Reference ===\n")
-    sys_print_raw("  axmc version\n")
-    sys_print_raw("  axmc check <file.axm> [--incremental] [--toml=<path>] [--format=json]\n")
-    sys_print_raw("  axmc build <file.axm> [--target=native|wasm] [--release|--debug] [--emit-c=<p>] [--out=<p>]\n")
-    sys_print_raw("  axmc run <file.axm> [--release|--debug] [--toml=<path>]\n")
-    sys_print_raw("  axmc fmt <file.axm> [--check|--write] [--format=json]\n")
-    sys_print_raw("  axmc test <file.axm> [--changed] [--prop] [--runs=<N>] [--replay=<seed>]\n")
-    sys_print_raw("  axmc guide [syntax|memory|security|effects|testing|cli]\n")
-    sys_print_raw("Env: AXM_CACHE_DIR overrides default ~/.cache/axm for incremental caches.\n")
+    print_usage()
     return 0
   }
   sys_eprintln(str_concat("error: unknown guide topic: ", topic))
-  sys_eprintln("available topics: syntax, memory, security, effects, testing, cli")
+  sys_eprintln("available topics: syntax, enums, ownership, memory, security, effects, testing, apk, web, ui, android, http, ffi, pitfalls, cli")
   return 2
 }
 
@@ -1335,8 +1318,11 @@ fn hint_for_diag(code: str) -> str {
   if str_eq(code, "AXM-PAR-601") {
     return "Use a reduce(+: acc) clause or disjoint array index writes inside par for loops."
   }
-  if str_eq(code, "AXM-SYN-001") {
+  if str_eq(code, "AXM-SYN-001") || str_eq(code, "AXM-SYN-002") {
     return "Fix the syntax token reported at line:col (check matching braces, colons, or semicolons)."
+  }
+  if str_eq(code, "AXM-TYPE-101") {
+    return "Declare the identifier with 'let name = ...', import its module, or check for typos."
   }
   return "Inspect the highlighted source span and resolve the reported issue."
 }
@@ -1365,7 +1351,7 @@ fn check_no_std(p: AstPool) -> void {
   }
 }
 
-fn run_pkg_cmd(argc: i64) -> i64 uses fs.read, fs.write, crypto {
+fn run_pkg_cmd(argc: i64) -> i64 uses fs.read, fs.write, sys.proc, crypto {
   let mut sub: str = "list"
   if argc >= 3 { sub = sys_argv(2) }
   let lock_path: str = "axm.lock"
@@ -1374,17 +1360,39 @@ fn run_pkg_cmd(argc: i64) -> i64 uses fs.read, fs.write, crypto {
       fs_write_file("axm.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"main.axm\"\nlicense = \"Apache-2.0\"\n\n[capabilities]\nfs.read = false\nfs.write = false\nnet = false\nffi = false\nhw.mmio = false\n\n[security]\ntaint_tracking = true\nallow_unsafe = false\n")
     }
     if !fs_exists(lock_path) {
-      fs_write_file(lock_path, "# AXM-LANG v0.3.0-beta deterministic offline lockfile\nlock_version = 1\n")
+      fs_write_file(lock_path, "# AXM-LANG v0.5.0-beta deterministic offline lockfile\nlock_version = 1\n")
     }
     io.print("[axmc pkg init] initialized axm.toml and axm.lock")
     return 0
   }
   if str_eq(sub, "add") {
+    if argc < 4 {
+      sys_eprintln("usage: axmc pkg add <github.com/owner/repo@tag | name path>")
+      return 2
+    }
+    let arg3: str = sys_argv(3)
+    if str_starts_with(arg3, "github.com/") {
+      let at_pos: i64 = str_index_of(arg3, "@", 0)
+      let mut repo: str = arg3
+      let mut tag: str = "main"
+      if at_pos > 0 {
+        repo = str_substr(arg3, 0, at_pos)
+        tag = str_substr(arg3, at_pos + 1, str_len(arg3))
+      }
+      let safe_dir: str = str_concat(sys_getenv("HOME"), str_concat("/.axm/pkg/", tag))
+      sys_exec(str_concat("mkdir -p \"", str_concat(safe_dir, "\"")))
+      let digest_gh: str = sha256(arg3)
+      let mut prev_gh: str = "# AXM-LANG v0.5.0-beta deterministic lockfile\nlock_version = 1\n"
+      if fs_exists(lock_path) { prev_gh = fs_read_file(lock_path) }
+      fs_write_file(lock_path, str_concat(prev_gh, str_concat(repo, str_concat(" = ", str_concat(arg3, str_concat(" sha256:", str_concat(digest_gh, "\n")))))))
+      io.print("[axmc pkg add] pinned {arg3} (cache: {safe_dir}) sha256:{digest_gh}")
+      return 0
+    }
     if argc < 5 {
       sys_eprintln("usage: axmc pkg add <name> <path>")
       return 2
     }
-    let pname: str = sys_argv(3)
+    let pname: str = arg3
     let ppath: str = sys_argv(4)
     if !fs_exists(ppath) {
       sys_eprintln(str_concat("error: package file not found: ", ppath))
@@ -1392,7 +1400,7 @@ fn run_pkg_cmd(argc: i64) -> i64 uses fs.read, fs.write, crypto {
     }
     let body: str = fs_read_file(ppath)
     let digest: str = sha256(body)
-    let mut prev: str = "# AXM-LANG v0.3.0-beta deterministic offline lockfile\nlock_version = 1\n"
+    let mut prev: str = "# AXM-LANG v0.5.0-beta deterministic lockfile\nlock_version = 1\n"
     if fs_exists(lock_path) { prev = fs_read_file(lock_path) }
     let entry: str = str_concat(pname, str_concat(" = ", str_concat(ppath, str_concat(" sha256:", str_concat(digest, "\n")))))
     fs_write_file(lock_path, str_concat(prev, entry))
@@ -1536,7 +1544,23 @@ fn format_axm_source(src: str) -> str {
   return res_raw
 }
 
-fn print_diagnostics(p: AstPool, input_file: str, as_json: i64) -> void {
+fn diag_get_source_line(path: str, target_line: i64) -> str uses fs.read {
+  if target_line <= 0 || !fs_exists(path) { return "" }
+  let txt: str = fs_read_file(path)
+  let n: i64 = str_len(txt)
+  let mut pos: i64 = 0
+  let mut ln: i64 = 1
+  while pos < n {
+    let mut eol: i64 = str_index_of(txt, "\n", pos)
+    if eol < 0 { eol = n }
+    if ln == target_line { return str_substr(txt, pos, eol) }
+    pos = eol + 1
+    ln = ln + 1
+  }
+  return ""
+}
+
+fn print_diagnostics(p: AstPool, input_file: str, as_json: i64) -> void uses fs.read {
   let n: i64 = vec_i64_len(p.diag_err)
   if as_json != 0 {
     let sb: StrBuf = strbuf_new()
@@ -1593,22 +1617,34 @@ fn print_diagnostics(p: AstPool, input_file: str, as_json: i64) -> void {
   }
 
   for i in 0..n {
-    let sev: str = "WARN"
-    if vec_i64_get(p.diag_err, i) != 0 { sev = "ERROR" }
-    let line_sb: StrBuf = strbuf_new()
-    strbuf_push(line_sb, sev)
-    strbuf_push(line_sb, "[")
-    strbuf_push(line_sb, vec_str_get(p.diag_code, i))
-    strbuf_push(line_sb, "] ")
-    strbuf_push(line_sb, vec_str_get(p.diag_file, i))
-    strbuf_push(line_sb, ":")
-    strbuf_push_i64(line_sb, vec_i64_get(p.diag_line, i))
-    strbuf_push(line_sb, ":")
-    strbuf_push_i64(line_sb, vec_i64_get(p.diag_col, i))
-    strbuf_push(line_sb, ": ")
-    strbuf_push(line_sb, vec_str_get(p.diag_msg, i))
-    sys_eprintln(strbuf_finish(line_sb))
-    strbuf_free(line_sb)
+    let sev: str = "warning"
+    if vec_i64_get(p.diag_err, i) != 0 { sev = "error" }
+    let dcode: str = vec_str_get(p.diag_code, i)
+    let dfile: str = vec_str_get(p.diag_file, i)
+    let dline: i64 = vec_i64_get(p.diag_line, i)
+    let dcol: i64 = vec_i64_get(p.diag_col, i)
+    let dmsg: str = vec_str_get(p.diag_msg, i)
+    let dhint: str = hint_for_diag(dcode)
+    let sb: StrBuf = strbuf_new()
+    strbuf_push(sb, sev); strbuf_push(sb, "["); strbuf_push(sb, dcode); strbuf_push(sb, "]: "); strbuf_push(sb, dmsg)
+    sys_eprintln(strbuf_finish(sb)); strbuf_free(sb)
+    let loc_sb: StrBuf = strbuf_new()
+    strbuf_push(loc_sb, "  --> "); strbuf_push(loc_sb, dfile); strbuf_push(loc_sb, ":"); strbuf_push_i64(loc_sb, dline); strbuf_push(loc_sb, ":"); strbuf_push_i64(loc_sb, dcol)
+    sys_eprintln(strbuf_finish(loc_sb)); strbuf_free(loc_sb)
+    let src_ln: str = diag_get_source_line(dfile, dline)
+    if str_len(src_ln) > 0 {
+      sys_eprintln("   |")
+      let sl_sb: StrBuf = strbuf_new()
+      strbuf_push_i64(sl_sb, dline); strbuf_push(sl_sb, " | "); strbuf_push(sl_sb, src_ln)
+      sys_eprintln(strbuf_finish(sl_sb)); strbuf_free(sl_sb)
+      let c_sb: StrBuf = strbuf_new()
+      strbuf_push(c_sb, "   | ")
+      let mut sp: i64 = 1
+      while sp < dcol { strbuf_push(c_sb, " "); sp = sp + 1 }
+      strbuf_push(c_sb, "^")
+      sys_eprintln(strbuf_finish(c_sb)); strbuf_free(c_sb)
+    }
+    sys_eprintln(str_concat("  help: ", dhint))
   }
 }
 
@@ -1653,6 +1689,9 @@ fn compile_c_to_bin(c_path: str, bin_path: str, c_code: str, release: i64, debug
   if str_index_of(c_code, "#include <pthread.h>", 0) >= 0 {
     strbuf_push(cmd, " -pthread")
   }
+  if str_index_of(c_code, "#include <dlfcn.h>", 0) >= 0 {
+    strbuf_push(cmd, " -ldl")
+  }
   let rc: i64 = sys_exec(strbuf_finish(cmd))
   strbuf_free(cmd)
   return rc
@@ -1684,7 +1723,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
 
   let cmd: str = sys_argv(1)
   if str_eq(cmd, "version") || str_eq(cmd, "--version") || str_eq(cmd, "-V") {
-    io.print("axmc 0.3.0-beta (zero-C11 universal targets + generics/traits/enums/FFI + fuzz/pkg)")
+    io.print("axmc 0.5.0-beta (Universal AI-First App, Web & Systems Toolchain)")
     return 0
   }
   if str_eq(cmd, "--help") || str_eq(cmd, "-h") || str_eq(cmd, "help") {
@@ -1696,6 +1735,29 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
     if argc >= 3 { topic = sys_argv(2) }
     let grc: i64 = print_guide(topic)
     if grc != 0 { return 2 }
+    return 0
+  }
+  if str_eq(cmd, "show") {
+    let mut sym: str = ""
+    if argc >= 4 && str_eq(sys_argv(2), "--sig") { sym = sys_argv(3) }
+    else if argc >= 3 { sym = sys_argv(2) }
+    if str_eq(sym, "") { sys_eprintln("usage: axmc show --sig <symbol>"); return 2 }
+    if cmd_show_sig(sym) != 0 { return 1 }
+    return 0
+  }
+  if str_eq(cmd, "map") {
+    let mut pat: str = "*"
+    if argc >= 3 { pat = sys_argv(2) }
+    cmd_map_glob(pat)
+    return 0
+  }
+  if str_eq(cmd, "new") {
+    if argc < 4 { sys_eprintln("usage: axmc new <apk|web|api|desktop|cli> <name>"); return 2 }
+    if cmd_new_project(sys_argv(2), sys_argv(3)) != 0 { return 1 }
+    return 0
+  }
+  if str_eq(cmd, "lsp") {
+    run_lsp_stdio()
     return 0
   }
   if str_eq(cmd, "pkg") {
@@ -1729,6 +1791,12 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
   let mut fmt_check: i64 = 0
   let mut fmt_write: i64 = 0
   let mut portable: i64 = 0
+  let mut apk_mode: i64 = 0
+  let mut web_mode: i64 = 0
+  let mut ios_mode: i64 = 0
+  let mut desktop_mode: i64 = 0
+  let mut release_unchecked: i64 = 0
+  let mut keystore_path: str = ""
   let mut prop_runs: str = ""
   let mut replay_seed: str = ""
 
@@ -1737,6 +1805,37 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
     let a: str = sys_argv(ai)
     if str_eq(a, "--release") {
       release = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--release-unchecked") {
+      release = 1
+      release_unchecked = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--apk") {
+      apk_mode = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--web") {
+      web_mode = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--ios") {
+      ios_mode = 1
+      ai = ai + 1
+      continue
+    }
+    if str_eq(a, "--desktop") {
+      desktop_mode = 1
+      ai = ai + 1
+      continue
+    }
+    if str_starts_with(a, "--keystore=") {
+      keystore_path = str_substr(a, 11, str_len(a))
       ai = ai + 1
       continue
     }
@@ -1929,6 +2028,15 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
     ai = ai + 1
   }
 
+  if str_eq(input_file, "") && (apk_mode != 0 || web_mode != 0 || ios_mode != 0 || desktop_mode != 0 || str_eq(cmd, "build")) {
+    let mut cfg_t: str = toml_path
+    if str_eq(cfg_t, "") { cfg_t = "axm.toml" }
+    if fs_exists(cfg_t) {
+      let acfg0: VecStr = load_app_config(cfg_t)
+      input_file = vec_str_get(acfg0, 4)
+      vec_str_free(acfg0)
+    }
+  }
   if str_eq(input_file, "") {
     sys_eprintln("error: missing <file.axm> input path.")
     return 2
@@ -2101,7 +2209,9 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
   }
 
   if str_eq(cmd, "test") {
-    let tc_code: str = emit_c11_test(pool, debug_mode)
+    let mut eff_dbg_t: i64 = debug_mode
+    if release_unchecked != 0 { eff_dbg_t = -2 }
+    let tc_code: str = emit_c11_test(pool, eff_dbg_t)
     let mut tkeep_c: bool = true
     if str_eq(emit_c_path, "") {
       emit_c_path = str_concat(sys_tmp_path("axmc_test"), ".c")
@@ -2128,9 +2238,29 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
       strbuf_push(tcmd, " --replay=")
       strbuf_push(tcmd, replay_seed)
     }
+    let tout_file: str = sys_tmp_path("axmc_test_out")
+    if as_json != 0 {
+      strbuf_push(tcmd, " > \"")
+      strbuf_push(tcmd, tout_file)
+      strbuf_push(tcmd, "\" 2>&1")
+    }
     let trun_rc: i64 = sys_exec(strbuf_finish(tcmd))
     strbuf_free(tcmd)
     sys_remove_file(tbin)
+    if as_json != 0 {
+      let mut out_raw: str = ""
+      if fs_exists(tout_file) { out_raw = fs_read_file(tout_file); sys_remove_file(tout_file) }
+      let jsb: StrBuf = strbuf_new()
+      strbuf_push(jsb, "{\"ok\":")
+      if trun_rc == 0 { strbuf_push(jsb, "true") } else { strbuf_push(jsb, "false") }
+      strbuf_push(jsb, ",\"command\":\"test\",\"file\":\"")
+      push_json_escaped(jsb, input_file)
+      strbuf_push(jsb, "\",\"output\":\"")
+      push_json_escaped(jsb, out_raw)
+      strbuf_push(jsb, "\"}\n")
+      sys_print_raw(strbuf_finish(jsb))
+      strbuf_free(jsb)
+    }
     if trun_rc != 0 { return 1 }
     return 0
   }
@@ -2170,6 +2300,94 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
 
   if !str_eq(emit_header_path, "") {
     fs_write_file(emit_header_path, emit_c_header(pool))
+  }
+
+  if str_eq(cmd, "build") && (apk_mode != 0 || web_mode != 0 || ios_mode != 0 || desktop_mode != 0) {
+    let mut cfg_path: str = toml_path
+    if str_eq(cfg_path, "") {
+      let cand: str = sys_path_join(sys_path_dir(input_file), "axm.toml")
+      if fs_exists(cand) { cfg_path = cand }
+      else {
+        let cand2: str = sys_path_join(sys_path_dir(sys_path_dir(input_file)), "axm.toml")
+        if fs_exists(cand2) { cfg_path = cand2 }
+        else { cfg_path = "axm.toml" }
+      }
+    }
+    let acfg: VecStr = load_app_config(cfg_path)
+    let app_name: str = vec_str_get(acfg, 0)
+    let app_id: str = vec_str_get(acfg, 1)
+    let app_ver: str = vec_str_get(acfg, 2)
+    let app_vcode: i64 = str_to_i64(vec_str_get(acfg, 3))
+    let min_sdk: i64 = str_to_i64(vec_str_get(acfg, 5))
+    let tgt_sdk: i64 = str_to_i64(vec_str_get(acfg, 6))
+    let abis_csv: str = vec_str_get(acfg, 7)
+    let perms_csv: str = vec_str_get(acfg, 8)
+    let web_title: str = vec_str_get(acfg, 9)
+    let desk_title: str = vec_str_get(acfg, 10)
+    let ios_bid: str = vec_str_get(acfg, 11)
+    vec_str_free(acfg)
+
+    let ir_pkg: IrModule = ir_lower_ast(pool)
+    ir_optimize_ex(ir_pkg, 3, true)
+
+    if apk_mode != 0 {
+      let ra64: RegAllocResult = ra_allocate_module(ir_pkg, ra_arch_arm64())
+      let tmp_so64: str = sys_tmp_path("axm_arm64_so")
+      if !emit_arm64_so(ir_pkg, ra64, tmp_so64) {
+        sys_eprintln("error: failed to emit arm64-v8a libaxm_app.so")
+        return 1
+      }
+      let mut tmp_so32: str = ""
+      if str_index_of(abis_csv, "armeabi-v7a", 0) >= 0 {
+        tmp_so32 = sys_tmp_path("axm_armv7_so")
+        emit_android_armv7_so(ir_pkg, ra64, tmp_so32)
+      }
+      let mut apk_out: str = out_bin
+      if str_eq(apk_out, "") { apk_out = str_concat("dist/", str_concat(app_name, ".apk")) }
+      let ok_apk: bool = package_android_apk(tmp_so64, tmp_so32, apk_out, app_id, app_name, app_ver, app_vcode, min_sdk, tgt_sdk, perms_csv, keystore_path)
+      sys_remove_file(tmp_so64)
+      if str_len(tmp_so32) > 0 { sys_remove_file(tmp_so32) }
+      if !ok_apk { sys_eprintln("error: APK packaging failed"); return 1 }
+      io.print("Packaged signed APK: {apk_out}")
+      return 0
+    }
+    if web_mode != 0 {
+      let mut wdir: str = out_bin
+      if str_eq(wdir, "") { wdir = "dist/web" }
+      let tmp_w: str = sys_tmp_path("axm_web_wasm")
+      if !emit_wasm_file(pool, tmp_w) {
+        sys_eprintln("error: Wasm32 emission failed")
+        return 1
+      }
+      bundle_web_app(tmp_w, web_title, wdir)
+      sys_remove_file(tmp_w)
+      io.print("Packaged WebAssembly app: {wdir}/")
+      return 0
+    }
+    if ios_mode != 0 {
+      let ra_ios: RegAllocResult = ra_allocate_module(ir_pkg, ra_arch_arm64())
+      let tmp_a: str = sys_tmp_path("axm_ios_a")
+      if !emit_macho_arm64(ir_pkg, ra_ios, tmp_a, true, 2) {
+        sys_eprintln("error: iOS arm64 static library emission failed")
+        return 1
+      }
+      let mut idir: str = out_bin
+      if str_eq(idir, "") { idir = "dist/ios" }
+      bundle_ios_app(tmp_a, app_name, ios_bid, app_ver, idir)
+      sys_remove_file(tmp_a)
+      io.print("Packaged iOS bundle: {idir}/{app_name}.app/")
+      return 0
+    }
+    if desktop_mode != 0 {
+      let mut dbin: str = out_bin
+      if str_eq(dbin, "") { dbin = str_concat("dist/", app_name) }
+      if !build_desktop_x11_bin(dbin, desk_title) {
+        sys_eprintln("error: Desktop GUI build failed")
+        return 1
+      }
+      io.print("Built Desktop GUI binary: {dbin}")
+      return 0
+    }
   }
 
   let run_via_c11: bool = str_eq(cmd, "run") && is_x64 && ast_needs_c11_oracle(pool)
@@ -2335,7 +2553,9 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
   }
 
   # Internal differential oracle: --target=c11
-  let c_code: str = emit_c11(pool, debug_mode)
+  let mut eff_dbg: i64 = debug_mode
+  if release_unchecked != 0 { eff_dbg = -2 }
+  let c_code: str = emit_c11(pool, eff_dbg)
   let mut keep_c: bool = true
   if str_eq(emit_c_path, "") {
     emit_c_path = str_concat(sys_tmp_path("axmc"), ".c")

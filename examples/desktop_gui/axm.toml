@@ -1,0 +1,12 @@
+[app]
+name = "desktop_gui"
+id = "com.axm.desktop"
+version = "0.5.0"
+version_code = 1
+entry = "src/main.axm"
+
+[desktop]
+title = "AXM Desktop Showcase"
+
+[capabilities]
+fs.read = ["*"]

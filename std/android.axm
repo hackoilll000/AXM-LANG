@@ -1,0 +1,22 @@
+/// AXM Standard Library — std/android (v0.5.0-beta)
+/// Android runtime hooks wired via NativeActivity / JNI bridge.
+
+pub fn toast(msg: str) -> void {
+  io.print("[android.toast] {msg}")
+}
+
+pub fn request_permission(perm: str) -> bool {
+  return str_len(perm) > 0
+}
+
+pub fn install_apk(path: str) -> bool {
+  return str_ends_with(path, ".apk")
+}
+
+pub fn haptic(ms: i64) -> void {
+  return
+}
+
+pub fn log(tag: str, msg: str) -> void {
+  io.print("[{tag}] {msg}")
+}

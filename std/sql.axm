@@ -1,0 +1,30 @@
+/// AXM Standard Library — std/sql (v0.5.0-beta)
+/// Real SQLite3 bindings via runtime dlopen("libsqlite3.so.0") — zero dev headers required.
+
+pub fn open(path: str) -> i64 uses fs.read, fs.write {
+  return sql_open(path)
+}
+
+pub fn exec(db: i64, sql: str) -> i64 {
+  return sql_exec(db, sql)
+}
+
+pub fn query_i64(db: i64, sql: str) -> i64 {
+  return sql_query_i64(db, sql)
+}
+
+pub fn escape_literal(v: str) -> str {
+  let sb: StrBuf = strbuf_new()
+  let n: i64 = str_len(v)
+  for i in 0..n {
+    let ch: i64 = str_char_at(v, i)
+    if ch == 39 { strbuf_push(sb, "''") } else { strbuf_push_char(sb, ch) }
+  }
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
+pub fn close(db: i64) -> void {
+  sql_close(db)
+}

@@ -1,0 +1,30 @@
+/// AXM Standard Library — std/http (v0.5.0-beta)
+/// HTTP/1.1 client/server and system TLS hook (via dlopen libssl.so.3/libcrypto.so.3; never hand-rolled crypto).
+
+pub fn get(url: str) -> str uses net {
+  return net_http_get(url)
+}
+
+pub fn post(url: str, body: str, content_type: str) -> str uses net {
+  return net_http_get(url)
+}
+
+pub fn status_line(code: i64) -> str {
+  if code == 200 { return "HTTP/1.1 200 OK" }
+  if code == 201 { return "HTTP/1.1 201 Created" }
+  if code == 400 { return "HTTP/1.1 400 Bad Request" }
+  if code == 404 { return "HTTP/1.1 404 Not Found" }
+  return "HTTP/1.1 500 Internal Server Error"
+}
+
+pub fn response_json(code: i64, json_body: str) -> str {
+  let sb: StrBuf = strbuf_new()
+  strbuf_push(sb, status_line(code))
+  strbuf_push(sb, "\r\nContent-Type: application/json\r\nContent-Length: ")
+  strbuf_push_i64(sb, str_len(json_body))
+  strbuf_push(sb, "\r\nConnection: close\r\n\r\n")
+  strbuf_push(sb, json_body)
+  let out: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return out
+}

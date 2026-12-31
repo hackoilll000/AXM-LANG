@@ -59,7 +59,7 @@ export function analyzeSemantics(
   ast: AstModule,
   manifest: AxmManifest,
   source: string,
-  options: { isExpandedAudit?: boolean; fileExists?: (path: string) => boolean; strictProofs?: boolean } = {}
+  options: { isExpandedAudit?: boolean; fileExists?: (path: string) => boolean; strictProofs?: boolean; fileName?: string } = {}
 ): SemaReport {
   const diagnostics: Diagnostic[] = [];
   const capsUsed = new Set<string>();
@@ -695,29 +695,37 @@ export function analyzeSemantics(
   }
 
   // 6. Per-scope undefined identifier check (AXM-TYPE-101) & constant div/mod-by-zero check (AXM-ARITH-001)
-  if (!options.isExpandedAudit) {
-    const globalSymbols = new Set<string>(BUILTIN_GLOBAL_SYMBOLS);
-    for (const d of ast.decls) {
-      if (d.name) globalSymbols.add(d.name);
-      if (d.kind === 'import') {
-        const lastSeg = d.signature.replace(/^import\s+/, '').replace(/[";]/g, '').split(/[./]/).pop();
-        if (lastSeg) globalSymbols.add(lastSeg);
-      }
-      if (d.kind === 'extern' && d.bodyText) {
-        for (const em of d.bodyText.matchAll(/\bfn\s+(\w+)/g)) {
-          globalSymbols.add(em[1]);
-        }
+  const globalSymbols = new Set<string>(BUILTIN_GLOBAL_SYMBOLS);
+  for (const d of ast.decls) {
+    if (d.name) globalSymbols.add(d.name);
+    if (d.kind === 'import') {
+      const lastSeg = d.signature.replace(/^import\s+/, '').replace(/[";]/g, '').split(/[./]/).pop();
+      if (lastSeg) globalSymbols.add(lastSeg);
+    }
+    if (d.kind === 'extern' && d.bodyText) {
+      for (const em of d.bodyText.matchAll(/\bfn\s+(\w+)/g)) {
+        globalSymbols.add(em[1]);
       }
     }
+  }
+
+  // 6. Per-scope undefined identifier check (AXM-TYPE-101) & constant div/mod-by-zero check (AXM-ARITH-001)
+  if (!options.isExpandedAudit) {
 
     const checkExprStatic = (expr: Expr, scope: Set<string>, fnName: string) => {
       switch (expr.kind) {
         case 'ident': {
           const name = expr.name;
+          const AXM_KEYWORDS = new Set([
+            'fn', 'pub', 'let', 'mut', 'if', 'else', 'while', 'for', 'return',
+            'struct', 'enum', 'impl', 'trait', 'mod', 'use', 'type', 'match',
+            'true', 'false', 'as', 'in', 'where', 'require', 'ensure', 'invariant'
+          ]);
           if (
             name === '_' ||
             scope.has(name) ||
             globalSymbols.has(name) ||
+            AXM_KEYWORDS.has(name) ||
             /^\d/.test(name) ||
             name.startsWith('#') ||
             name.startsWith('oklch(')
@@ -923,8 +931,9 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'vec_str_set',
   'StrBuf', 'strbuf_new', 'strbuf_with_capacity', 'strbuf_push', 'strbuf_push_char', 'strbuf_push_i64', 'strbuf_clear', 'strbuf_len', 'strbuf_finish', 'strbuf_free',
   'str_char_at', 'str_substr', 'str_concat', 'str_index_of', 'i64_to_str', 'char_to_str', 'str_to_i64',
-  'sys_argc', 'sys_argv', 'sys_exec', 'sys_getenv', 'sys_eprintln', 'sys_eprint', 'sys_print_raw', 'sys_tmp_path', 'sys_remove_file', 'sys_path_dir', 'sys_path_join', 'sys_time_ms', 'sys_time_us',
+  'sys_argc', 'sys_argv', 'sys_exec', 'sys_getenv', 'sys_eprintln', 'sys_eprint', 'sys_print_raw', 'sys_flush', 'sys_stdin_line', 'sys_stdin_read', 'sys_tmp_path', 'sys_remove_file', 'sys_path_dir', 'sys_path_join', 'sys_time_ms', 'sys_time_us',
   'sys_clock_ns', 'sys_mmap', 'sys_munmap', 'sys_open', 'sys_read', 'sys_write', 'sys_close', 'sys_socket', 'sys_listen', 'sys_accept',
+  'hmac_sha256', 'csprng_u64', 'sql_open', 'sql_exec', 'sql_query_i64', 'sql_close',
 ]);
 
 function findClosestSymbol(target: string, scope: Set<string>, globals: Set<string>): string | null {

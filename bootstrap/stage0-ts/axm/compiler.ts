@@ -25,6 +25,7 @@ export interface CompileOptions {
   strictProofs?: boolean;
   fastMath?: boolean;
   debug?: boolean;
+  isExpandedAudit?: boolean;
 }
 
 export interface CompileOutput {
@@ -109,6 +110,7 @@ export function compileAxm(
   const sema = analyzeSemantics(resolvedAst, manifestRes.manifest, source, {
     fileExists: options.fileExists,
     strictProofs: options.strictProofs,
+    fileName,
   });
   const ir = buildAndOptimizeIr(resolvedAst);
   ir.stats.boundsEliminated = sema.boundsEliminated;

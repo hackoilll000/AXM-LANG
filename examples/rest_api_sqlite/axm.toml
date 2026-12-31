@@ -1,0 +1,12 @@
+[app]
+name = "rest_api_sqlite"
+id = "com.axm.restapi"
+version = "0.5.0"
+version_code = 1
+entry = "src/main.axm"
+
+[capabilities]
+fs.read = ["*"]
+fs.write = ["*"]
+net = true
+crypto = true

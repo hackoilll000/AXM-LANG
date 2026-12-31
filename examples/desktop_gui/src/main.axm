@@ -1,0 +1,9 @@
+/// AXM-LANG 0.5.0-beta — Showcase Native Desktop GUI App
+import "std/ui"
+
+pub fn main() -> i32 {
+  let w: i64 = window("AXM Desktop Showcase", 800, 600)
+  let ok: bool = present(w)
+  io.print("desktop_gui ready: {ok}")
+  return 0
+}

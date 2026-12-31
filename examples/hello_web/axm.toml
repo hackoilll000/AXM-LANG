@@ -1,0 +1,14 @@
+[app]
+name = "hello_web"
+id = "com.axm.helloweb"
+version = "0.5.0"
+version_code = 1
+entry = "src/main.axm"
+
+[web]
+title = "AXM Hello Web"
+canvas = true
+
+[capabilities]
+fs.read = ["*"]
+net = true

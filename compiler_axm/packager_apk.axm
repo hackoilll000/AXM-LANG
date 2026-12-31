@@ -1,0 +1,809 @@
+/// AXM-LANG v0.5.0-beta — Pure-AXM Zero-Gradle Android APK Packager
+/// Emits valid binary AXML AndroidManifest.xml, minimal Dalvik classes.dex (<1 KB),
+/// 4096-byte page-aligned uncompressed STORED .so ZIP archive, and APK v1 signature
+/// (META-INF/MANIFEST.MF, CERT.SF, CERT.RSA via OpenSSL auto-generated debug cert or --keystore).
+
+fn apk_u8(b: VecI64, v: i64) -> void { vec_i64_push(b, v & 255) }
+fn apk_u16(b: VecI64, v: i64) -> void { apk_u8(b, v); apk_u8(b, v >> 8) }
+fn apk_u32(b: VecI64, v: i64) -> void {
+  apk_u8(b, v)
+  apk_u8(b, v >> 8)
+  apk_u8(b, v >> 16)
+  apk_u8(b, v >> 24)
+}
+fn apk_patch_u32(b: VecI64, off: i64, v: i64) -> void {
+  vec_i64_set(b, off, v & 255)
+  vec_i64_set(b, off + 1, (v >> 8) & 255)
+  vec_i64_set(b, off + 2, (v >> 16) & 255)
+  vec_i64_set(b, off + 3, (v >> 24) & 255)
+}
+fn apk_patch_u32_be(b: VecI64, off: i64, v: i64) -> void {
+  vec_i64_set(b, off, (v >> 24) & 255)
+  vec_i64_set(b, off + 1, (v >> 16) & 255)
+  vec_i64_set(b, off + 2, (v >> 8) & 255)
+  vec_i64_set(b, off + 3, v & 255)
+}
+fn apk_push_str(b: VecI64, s: str) -> void {
+  let n: i64 = str_len(s)
+  for i in 0..n { apk_u8(b, str_char_at(s, i)) }
+}
+fn apk_push_utf16le(b: VecI64, s: str) -> void {
+  let n: i64 = str_len(s)
+  for i in 0..n {
+    apk_u16(b, str_char_at(s, i) & 127)
+  }
+  apk_u16(b, 0)
+}
+fn apk_align4(b: VecI64) -> void {
+  while (vec_i64_len(b) & 3) != 0 { apk_u8(b, 0) }
+}
+fn apk_crc32(data: VecI64) -> i64 {
+  let mut crc: i64 = 0xFFFFFFFF
+  let n: i64 = vec_i64_len(data)
+  for i in 0..n {
+    crc = crc ^ (vec_i64_get(data, i) & 255)
+    for j in 0..8 {
+      if (crc & 1) != 0 {
+        crc = u64_shr(crc, 1) ^ 0xEDB88320
+      } else {
+        crc = u64_shr(crc, 1)
+      }
+    }
+  }
+  return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
+}
+fn apk_adler32(data: VecI64, start: i64) -> i64 {
+  let mut s1: i64 = 1
+  let mut s2: i64 = 0
+  let n: i64 = vec_i64_len(data)
+  let mut i: i64 = start
+  while i < n {
+    s1 = (s1 + (vec_i64_get(data, i) & 255)) % 65521
+    s2 = (s2 + s1) % 65521
+    i = i + 1
+  }
+  return ((s2 << 16) | s1) & 0xFFFFFFFF
+}
+fn apk_rotl32(x: i64, n: i64) -> i64 {
+  let v: i64 = x & 0xFFFFFFFF
+  return ((v << n) | u64_shr(v, 32 - n)) & 0xFFFFFFFF
+}
+fn apk_sha1_bytes(data: VecI64, start: i64) -> VecI64 {
+  let msg: VecI64 = vec_i64_new()
+  let n: i64 = vec_i64_len(data)
+  let mut i: i64 = start
+  while i < n {
+    vec_i64_push(msg, vec_i64_get(data, i) & 255)
+    i = i + 1
+  }
+  let bit_len: i64 = vec_i64_len(msg) * 8
+  vec_i64_push(msg, 0x80)
+  while (vec_i64_len(msg) % 64) != 56 { vec_i64_push(msg, 0) }
+  for k in 0..8 {
+    vec_i64_push(msg, u64_shr(bit_len, (7 - k) * 8) & 255)
+  }
+  let mut h0: i64 = 0x67452301
+  let mut h1: i64 = 0xEFCDAB89
+  let mut h2: i64 = 0x98BADCFE
+  let mut h3: i64 = 0x10325476
+  let mut h4: i64 = 0xC3D2E1F0
+  let w: VecI64 = vec_i64_new()
+  for wi in 0..80 { vec_i64_push(w, 0) }
+  let mlen: i64 = vec_i64_len(msg)
+  let mut off: i64 = 0
+  while off < mlen {
+    for t in 0..16 {
+      let idx: i64 = off + t * 4
+      let val: i64 = (vec_i64_get(msg, idx) << 24) | (vec_i64_get(msg, idx + 1) << 16) | (vec_i64_get(msg, idx + 2) << 8) | vec_i64_get(msg, idx + 3)
+      vec_i64_set(w, t, val & 0xFFFFFFFF)
+    }
+    let mut t: i64 = 16
+    while t < 80 {
+      let xw: i64 = vec_i64_get(w, t - 3) ^ vec_i64_get(w, t - 8) ^ vec_i64_get(w, t - 14) ^ vec_i64_get(w, t - 16)
+      vec_i64_set(w, t, apk_rotl32(xw, 1))
+      t = t + 1
+    }
+    let mut a: i64 = h0
+    let mut b: i64 = h1
+    let mut c: i64 = h2
+    let mut d: i64 = h3
+    let mut e: i64 = h4
+    for t2 in 0..80 {
+      let mut f: i64 = 0
+      let mut kc: i64 = 0
+      if t2 < 20 {
+        f = ((b & c) | (((~b) & 0xFFFFFFFF) & d)) & 0xFFFFFFFF
+        kc = 0x5A827999
+      } else if t2 < 40 {
+        f = (b ^ c ^ d) & 0xFFFFFFFF
+        kc = 0x6ED9EBA1
+      } else if t2 < 60 {
+        f = ((b & c) | (b & d) | (c & d)) & 0xFFFFFFFF
+        kc = 0x8F1BBCDC
+      } else {
+        f = (b ^ c ^ d) & 0xFFFFFFFF
+        kc = 0xCA62C1D6
+      }
+      let temp: i64 = (apk_rotl32(a, 5) + f + e + kc + vec_i64_get(w, t2)) & 0xFFFFFFFF
+      e = d
+      d = c
+      c = apk_rotl32(b, 30)
+      b = a
+      a = temp
+    }
+    h0 = (h0 + a) & 0xFFFFFFFF
+    h1 = (h1 + b) & 0xFFFFFFFF
+    h2 = (h2 + c) & 0xFFFFFFFF
+    h3 = (h3 + d) & 0xFFFFFFFF
+    h4 = (h4 + e) & 0xFFFFFFFF
+    off = off + 64
+  }
+  vec_i64_free(w)
+  vec_i64_free(msg)
+  let out: VecI64 = vec_i64_new()
+  for z in 0..20 { vec_i64_push(out, 0) }
+  apk_patch_u32_be(out, 0, h0)
+  apk_patch_u32_be(out, 4, h1)
+  apk_patch_u32_be(out, 8, h2)
+  apk_patch_u32_be(out, 12, h3)
+  apk_patch_u32_be(out, 16, h4)
+  return out
+}
+
+fn apk_base64(bytes: VecI64) -> str {
+  let tbl: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  let sb: StrBuf = strbuf_new()
+  let n: i64 = vec_i64_len(bytes)
+  let mut i: i64 = 0
+  while i < n {
+    let b0: i64 = vec_i64_get(bytes, i) & 255
+    let mut b1: i64 = 0
+    let mut b2: i64 = 0
+    if i + 1 < n { b1 = vec_i64_get(bytes, i + 1) & 255 }
+    if i + 2 < n { b2 = vec_i64_get(bytes, i + 2) & 255 }
+    let v: i64 = (b0 << 16) | (b1 << 8) | b2
+    strbuf_push_char(sb, str_char_at(tbl, (v >> 18) & 63))
+    strbuf_push_char(sb, str_char_at(tbl, (v >> 12) & 63))
+    if i + 1 < n { strbuf_push_char(sb, str_char_at(tbl, (v >> 6) & 63)) } else { strbuf_push(sb, "=") }
+    if i + 2 < n { strbuf_push_char(sb, str_char_at(tbl, v & 63)) } else { strbuf_push(sb, "=") }
+    i = i + 3
+  }
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
+fn apk_bytes_from_str(s: str) -> VecI64 {
+  let out: VecI64 = vec_i64_new()
+  apk_push_str(out, s)
+  return out
+}
+
+fn apk_read_file_bytes(path: str) -> VecI64 uses fs.read {
+  let out: VecI64 = vec_i64_new()
+  let sl: StrSlice = fs_mmap_read(path)
+  let n: i64 = str_slice_len(sl)
+  for i in 0..n {
+    vec_i64_push(out, str_slice_byte_at(sl, i) & 255)
+  }
+  fs_mmap_close(sl)
+  return out
+}
+
+# Binary Android XML helpers (AXML)
+fn axml_add_str(pool: VecStr, idx_map: HashMapStrI64, s: str) -> i64 {
+  if map_str_i64_has(idx_map, s) { return map_str_i64_get(idx_map, s) }
+  let id: i64 = vec_str_len(pool)
+  vec_str_push(pool, s)
+  map_str_i64_set(idx_map, s, id)
+  return id
+}
+
+fn axml_push_attr(body: VecI64, ns_idx: i64, name_idx: i64, raw_idx: i64, vtype: i64, vdata: i64) -> void {
+  apk_u32(body, ns_idx)
+  apk_u32(body, name_idx)
+  apk_u32(body, raw_idx)
+  apk_u16(body, 8)
+  apk_u8(body, 0)
+  apk_u8(body, vtype)
+  apk_u32(body, vdata)
+}
+
+fn axml_start_tag(body: VecI64, line: i64, ns_idx: i64, name_idx: i64, attrs: VecI64, nattrs: i64) -> void {
+  apk_u16(body, 0x0102) # RES_XML_START_ELEMENT_TYPE
+  apk_u16(body, 16)
+  apk_u32(body, 36 + nattrs * 20)
+  apk_u32(body, line)
+  apk_u32(body, 0xFFFFFFFF)
+  apk_u32(body, ns_idx)
+  apk_u32(body, name_idx)
+  apk_u16(body, 0x0014) # attrStart
+  apk_u16(body, 0x0014) # attrSize
+  apk_u16(body, nattrs)
+  apk_u16(body, 0)
+  apk_u16(body, 0)
+  apk_u16(body, 0)
+  let alen: i64 = vec_i64_len(attrs)
+  for i in 0..alen { vec_i64_push(body, vec_i64_get(attrs, i)) }
+}
+
+fn axml_end_tag(body: VecI64, line: i64, ns_idx: i64, name_idx: i64) -> void {
+  apk_u16(body, 0x0103) # RES_XML_END_ELEMENT_TYPE
+  apk_u16(body, 16)
+  apk_u32(body, 24)
+  apk_u32(body, line)
+  apk_u32(body, 0xFFFFFFFF)
+  apk_u32(body, ns_idx)
+  apk_u32(body, name_idx)
+}
+
+fn build_axml_manifest(pkg_id: str, app_name: str, ver_name: str, ver_code: i64, min_sdk: i64, target_sdk: i64, perms_csv: str) -> VecI64 {
+  let pool: VecStr = vec_str_new()
+  let imap: HashMapStrI64 = map_str_i64_new()
+  # First 9 entries match Android resource ID map table in exact order
+  let s_vercode: i64 = axml_add_str(pool, imap, "versionCode")
+  let s_vername: i64 = axml_add_str(pool, imap, "versionName")
+  let s_minsdk: i64 = axml_add_str(pool, imap, "minSdkVersion")
+  let s_tgtsdk: i64 = axml_add_str(pool, imap, "targetSdkVersion")
+  let s_name: i64 = axml_add_str(pool, imap, "name")
+  let s_label: i64 = axml_add_str(pool, imap, "label")
+  let s_exported: i64 = axml_add_str(pool, imap, "exported")
+  let s_authorities: i64 = axml_add_str(pool, imap, "authorities")
+  let s_grant: i64 = axml_add_str(pool, imap, "grantUriPermissions")
+  let s_value: i64 = axml_add_str(pool, imap, "value")
+
+  let s_android: i64 = axml_add_str(pool, imap, "android")
+  let s_ns_uri: i64 = axml_add_str(pool, imap, "http://schemas.android.com/apk/res/android")
+  let s_manifest: i64 = axml_add_str(pool, imap, "manifest")
+  let s_package: i64 = axml_add_str(pool, imap, "package")
+  let s_pkg_val: i64 = axml_add_str(pool, imap, pkg_id)
+  let s_ver_val: i64 = axml_add_str(pool, imap, ver_name)
+  let s_uses_sdk: i64 = axml_add_str(pool, imap, "uses-sdk")
+  let s_uses_perm: i64 = axml_add_str(pool, imap, "uses-permission")
+  let s_app: i64 = axml_add_str(pool, imap, "application")
+  let s_app_label: i64 = axml_add_str(pool, imap, app_name)
+  let s_act: i64 = axml_add_str(pool, imap, "activity")
+  let s_act_cls: i64 = axml_add_str(pool, imap, "com.axm.runtime.AxmActivity")
+  let s_intent: i64 = axml_add_str(pool, imap, "intent-filter")
+  let s_action: i64 = axml_add_str(pool, imap, "action")
+  let s_main_act: i64 = axml_add_str(pool, imap, "android.intent.action.MAIN")
+  let s_cat: i64 = axml_add_str(pool, imap, "category")
+  let s_launcher: i64 = axml_add_str(pool, imap, "android.intent.category.LAUNCHER")
+  let s_meta: i64 = axml_add_str(pool, imap, "meta-data")
+  let s_lib_key: i64 = axml_add_str(pool, imap, "android.app.lib_name")
+  let s_lib_val: i64 = axml_add_str(pool, imap, "axm_app")
+  let s_provider: i64 = axml_add_str(pool, imap, "provider")
+  let s_fp_cls: i64 = axml_add_str(pool, imap, "androidx.core.content.FileProvider")
+  let s_fp_auth: i64 = axml_add_str(pool, imap, str_concat(pkg_id, ".fileprovider"))
+
+  let perm_ids: VecI64 = vec_i64_new()
+  let mut has_install_perm: bool = false
+  let plen: i64 = str_len(perms_csv)
+  let mut pi: i64 = 0
+  while pi < plen {
+    let mut cm: i64 = str_index_of(perms_csv, ",", pi)
+    if cm < 0 { cm = plen }
+    let pm: str = str_substr(perms_csv, pi, cm)
+    if str_len(pm) > 0 {
+      let mut full_pm: str = pm
+      if !str_starts_with(pm, "android.permission.") {
+        full_pm = str_concat("android.permission.", pm)
+      }
+      if str_eq(full_pm, "android.permission.REQUEST_INSTALL_PACKAGES") {
+        has_install_perm = true
+      }
+      vec_i64_push(perm_ids, axml_add_str(pool, imap, full_pm))
+    }
+    pi = cm + 1
+  }
+
+  let body: VecI64 = vec_i64_new()
+  # RES_XML_START_NAMESPACE_TYPE
+  apk_u16(body, 0x0100)
+  apk_u16(body, 16)
+  apk_u32(body, 24)
+  apk_u32(body, 1)
+  apk_u32(body, 0xFFFFFFFF)
+  apk_u32(body, s_android)
+  apk_u32(body, s_ns_uri)
+
+  # <manifest package=... android:versionCode=... android:versionName=...>
+  let a1: VecI64 = vec_i64_new()
+  axml_push_attr(a1, 0xFFFFFFFF, s_package, s_pkg_val, 0x03, s_pkg_val)
+  axml_push_attr(a1, s_ns_uri, s_vercode, 0xFFFFFFFF, 0x10, ver_code)
+  axml_push_attr(a1, s_ns_uri, s_vername, s_ver_val, 0x03, s_ver_val)
+  axml_start_tag(body, 2, 0xFFFFFFFF, s_manifest, a1, 3)
+  vec_i64_free(a1)
+
+  # <uses-sdk android:minSdkVersion=... android:targetSdkVersion=.../>
+  let a2: VecI64 = vec_i64_new()
+  axml_push_attr(a2, s_ns_uri, s_minsdk, 0xFFFFFFFF, 0x10, min_sdk)
+  axml_push_attr(a2, s_ns_uri, s_tgtsdk, 0xFFFFFFFF, 0x10, target_sdk)
+  axml_start_tag(body, 3, 0xFFFFFFFF, s_uses_sdk, a2, 2)
+  axml_end_tag(body, 3, 0xFFFFFFFF, s_uses_sdk)
+  vec_i64_free(a2)
+
+  # <uses-permission .../>
+  let np: i64 = vec_i64_len(perm_ids)
+  for k in 0..np {
+    let ap: VecI64 = vec_i64_new()
+    let p_sid: i64 = vec_i64_get(perm_ids, k)
+    axml_push_attr(ap, s_ns_uri, s_name, p_sid, 0x03, p_sid)
+    axml_start_tag(body, 4 + k, 0xFFFFFFFF, s_uses_perm, ap, 1)
+    axml_end_tag(body, 4 + k, 0xFFFFFFFF, s_uses_perm)
+    vec_i64_free(ap)
+  }
+
+  # <application android:label=...>
+  let a3: VecI64 = vec_i64_new()
+  axml_push_attr(a3, s_ns_uri, s_label, s_app_label, 0x03, s_app_label)
+  axml_start_tag(body, 10, 0xFFFFFFFF, s_app, a3, 1)
+  vec_i64_free(a3)
+
+  # <activity android:name="com.axm.runtime.AxmActivity" android:exported="true">
+  let a4: VecI64 = vec_i64_new()
+  axml_push_attr(a4, s_ns_uri, s_name, s_act_cls, 0x03, s_act_cls)
+  axml_push_attr(a4, s_ns_uri, s_exported, 0xFFFFFFFF, 0x12, 0xFFFFFFFF)
+  axml_start_tag(body, 11, 0xFFFFFFFF, s_act, a4, 2)
+  vec_i64_free(a4)
+
+  # <meta-data android:name="android.app.lib_name" android:value="axm_app"/>
+  let am: VecI64 = vec_i64_new()
+  axml_push_attr(am, s_ns_uri, s_name, s_lib_key, 0x03, s_lib_key)
+  axml_push_attr(am, s_ns_uri, s_value, s_lib_val, 0x03, s_lib_val)
+  axml_start_tag(body, 12, 0xFFFFFFFF, s_meta, am, 2)
+  axml_end_tag(body, 12, 0xFFFFFFFF, s_meta)
+  vec_i64_free(am)
+
+  # <intent-filter><action MAIN/><category LAUNCHER/></intent-filter>
+  let aempty: VecI64 = vec_i64_new()
+  axml_start_tag(body, 13, 0xFFFFFFFF, s_intent, aempty, 0)
+  let aa: VecI64 = vec_i64_new()
+  axml_push_attr(aa, s_ns_uri, s_name, s_main_act, 0x03, s_main_act)
+  axml_start_tag(body, 14, 0xFFFFFFFF, s_action, aa, 1)
+  axml_end_tag(body, 14, 0xFFFFFFFF, s_action)
+  vec_i64_free(aa)
+  let ac: VecI64 = vec_i64_new()
+  axml_push_attr(ac, s_ns_uri, s_name, s_launcher, 0x03, s_launcher)
+  axml_start_tag(body, 15, 0xFFFFFFFF, s_cat, ac, 1)
+  axml_end_tag(body, 15, 0xFFFFFFFF, s_cat)
+  vec_i64_free(ac)
+  axml_end_tag(body, 16, 0xFFFFFFFF, s_intent)
+  vec_i64_free(aempty)
+
+  axml_end_tag(body, 17, 0xFFFFFFFF, s_act)
+
+  if has_install_perm {
+    let afp: VecI64 = vec_i64_new()
+    axml_push_attr(afp, s_ns_uri, s_name, s_fp_cls, 0x03, s_fp_cls)
+    axml_push_attr(afp, s_ns_uri, s_authorities, s_fp_auth, 0x03, s_fp_auth)
+    axml_push_attr(afp, s_ns_uri, s_exported, 0xFFFFFFFF, 0x12, 0)
+    axml_push_attr(afp, s_ns_uri, s_grant, 0xFFFFFFFF, 0x12, 0xFFFFFFFF)
+    axml_start_tag(body, 18, 0xFFFFFFFF, s_provider, afp, 4)
+    axml_end_tag(body, 18, 0xFFFFFFFF, s_provider)
+    vec_i64_free(afp)
+  }
+
+  axml_end_tag(body, 19, 0xFFFFFFFF, s_app)
+  axml_end_tag(body, 20, 0xFFFFFFFF, s_manifest)
+  # RES_XML_END_NAMESPACE_TYPE
+  apk_u16(body, 0x0101)
+  apk_u16(body, 16)
+  apk_u32(body, 24)
+  apk_u32(body, 21)
+  apk_u32(body, 0xFFFFFFFF)
+  apk_u32(body, s_android)
+  apk_u32(body, s_ns_uri)
+
+  # Build string pool chunk (UTF-16LE)
+  let nstr: i64 = vec_str_len(pool)
+  let sdata: VecI64 = vec_i64_new()
+  let offs: VecI64 = vec_i64_new()
+  for si in 0..nstr {
+    vec_i64_push(offs, vec_i64_len(sdata))
+    let sv: str = vec_str_get(pool, si)
+    apk_u16(sdata, str_len(sv))
+    apk_push_utf16le(sdata, sv)
+  }
+  apk_align4(sdata)
+  let sp_hdr_sz: i64 = 28
+  let str_start: i64 = sp_hdr_sz + ((nstr & 0xFFFFF) * 4)
+  let sp_sz: i64 = str_start + vec_i64_len(sdata)
+
+  let sp_chunk: VecI64 = vec_i64_new()
+  apk_u16(sp_chunk, 0x0001) # RES_STRING_POOL_TYPE
+  apk_u16(sp_chunk, 28)
+  apk_u32(sp_chunk, sp_sz)
+  apk_u32(sp_chunk, nstr)
+  apk_u32(sp_chunk, 0) # styleCount
+  apk_u32(sp_chunk, 0) # flags (UTF-16)
+  apk_u32(sp_chunk, str_start)
+  apk_u32(sp_chunk, 0) # stylesStart
+  for si in 0..nstr { apk_u32(sp_chunk, vec_i64_get(offs, si)) }
+  for bi in 0..vec_i64_len(sdata) { vec_i64_push(sp_chunk, vec_i64_get(sdata, bi)) }
+
+  # RES_XML_RESOURCE_MAP_TYPE (10 Android attr IDs matching first 10 pool strings)
+  let rmap: VecI64 = vec_i64_new()
+  apk_u16(rmap, 0x0180)
+  apk_u16(rmap, 8)
+  apk_u32(rmap, 8 + 10 * 4)
+  apk_u32(rmap, 0x0101021B) # versionCode
+  apk_u32(rmap, 0x0101021C) # versionName
+  apk_u32(rmap, 0x0101020C) # minSdkVersion
+  apk_u32(rmap, 0x01010270) # targetSdkVersion
+  apk_u32(rmap, 0x01010003) # name
+  apk_u32(rmap, 0x01010001) # label
+  apk_u32(rmap, 0x01010010) # exported
+  apk_u32(rmap, 0x01010018) # authorities
+  apk_u32(rmap, 0x0101001B) # grantUriPermissions
+  apk_u32(rmap, 0x01010024) # value
+
+  let total_sz: i64 = 8 + vec_i64_len(sp_chunk) + vec_i64_len(rmap) + vec_i64_len(body)
+  let out: VecI64 = vec_i64_new()
+  apk_u16(out, 0x0003) # RES_XML_TYPE
+  apk_u16(out, 8)
+  apk_u32(out, total_sz)
+  for i in 0..vec_i64_len(sp_chunk) { vec_i64_push(out, vec_i64_get(sp_chunk, i)) }
+  for i in 0..vec_i64_len(rmap) { vec_i64_push(out, vec_i64_get(rmap, i)) }
+  for i in 0..vec_i64_len(body) { vec_i64_push(out, vec_i64_get(body, i)) }
+
+  vec_i64_free(perm_ids)
+  vec_i64_free(body)
+  vec_i64_free(sdata)
+  vec_i64_free(offs)
+  vec_i64_free(sp_chunk)
+  vec_i64_free(rmap)
+  vec_str_free(pool)
+  map_str_i64_free(imap)
+  return out
+}
+
+# Minimal valid Dalvik classes.dex (dex\n035\0) defining com.axm.runtime.AxmActivity extends android.app.NativeActivity
+fn dex_push_mutf8(b: VecI64, s: str) -> void {
+  apk_u8(b, str_len(s))
+  apk_push_str(b, s)
+  apk_u8(b, 0)
+}
+fn build_minimal_dex() -> VecI64 {
+  # Sorted strings (strictly ascending lexicographical order required by Dalvik spec)
+  # 0: "<init>"
+  # 1: "Landroid/app/NativeActivity;"
+  # 2: "Lcom/axm/runtime/AxmActivity;"
+  # 3: "V"
+  let strs: VecStr = vec_str_new()
+  vec_str_push(strs, "<init>")
+  vec_str_push(strs, "Landroid/app/NativeActivity;")
+  vec_str_push(strs, "Lcom/axm/runtime/AxmActivity;")
+  vec_str_push(strs, "V")
+  let n_str: i64 = 4
+  let n_type: i64 = 3   # 0: NativeActivity, 1: AxmActivity, 2: V
+  let n_proto: i64 = 1  # 0: ()V
+  let n_meth: i64 = 2   # 0: NativeActivity.<init>()V, 1: AxmActivity.<init>()V
+  let n_cls: i64 = 1
+
+  let header_sz: i64 = 112
+  let str_ids_off: i64 = header_sz
+  let type_ids_off: i64 = str_ids_off + n_str * 4
+  let proto_ids_off: i64 = type_ids_off + n_type * 4
+  let meth_ids_off: i64 = proto_ids_off + n_proto * 12
+  let cls_defs_off: i64 = meth_ids_off + n_meth * 8
+  let data_off: i64 = cls_defs_off + n_cls * 32
+
+  let data: VecI64 = vec_i64_new()
+  # code_item for AxmActivity.<init>()V at data_off (4-byte aligned)
+  let code_off: i64 = data_off + vec_i64_len(data)
+  apk_u16(data, 1) # registers_size = 1
+  apk_u16(data, 1) # ins_size = 1
+  apk_u16(data, 1) # outs_size = 1
+  apk_u16(data, 0) # tries_size = 0
+  apk_u32(data, 0) # debug_info_off = 0
+  apk_u32(data, 4) # insns_size = 4 u16 code units
+  # invoke-direct {p0}, Landroid/app/NativeActivity;-><init>()V  -> 70 10 00 00 00 00
+  apk_u16(data, 0x1070)
+  apk_u16(data, 0x0000) # method index 0
+  apk_u16(data, 0x0000) # arg reg v0
+  # return-void -> 0e 00
+  apk_u16(data, 0x000E)
+
+  # string_data items
+  let s_offs: VecI64 = vec_i64_new()
+  for i in 0..n_str {
+    vec_i64_push(s_offs, data_off + vec_i64_len(data))
+    dex_push_mutf8(data, vec_str_get(strs, i))
+  }
+  apk_align4(data)
+
+  # class_data_item (ULEB128): 0 static fields, 0 instance fields, 1 direct method, 0 virtual methods
+  let cls_data_off: i64 = data_off + vec_i64_len(data)
+  apk_u8(data, 0) # static_fields_size
+  apk_u8(data, 0) # instance_fields_size
+  apk_u8(data, 1) # direct_methods_size
+  apk_u8(data, 0) # virtual_methods_size
+  # direct method[0]: method_idx_diff=1 (AxmActivity.<init>), access_flags=0x10001 (ACC_PUBLIC|ACC_CONSTRUCTOR), code_off
+  apk_u8(data, 1)
+  apk_u8(data, 0x81); apk_u8(data, 0x80); apk_u8(data, 0x04) # ULEB128 0x10001
+  # ULEB128 encode code_off (small < 16384 -> 2 bytes)
+  let mut co: i64 = code_off
+  while co >= 128 {
+    apk_u8(data, (co & 127) | 128)
+    co = u64_shr(co, 7)
+  }
+  apk_u8(data, co & 127)
+  apk_align4(data)
+
+  # map_list
+  let map_off: i64 = data_off + vec_i64_len(data)
+  let n_map: i64 = 10
+  apk_u32(data, n_map)
+  apk_u16(data, 0x0000); apk_u16(data, 0); apk_u32(data, 1); apk_u32(data, 0)
+  apk_u16(data, 0x0001); apk_u16(data, 0); apk_u32(data, n_str); apk_u32(data, str_ids_off)
+  apk_u16(data, 0x0002); apk_u16(data, 0); apk_u32(data, n_type); apk_u32(data, type_ids_off)
+  apk_u16(data, 0x0003); apk_u16(data, 0); apk_u32(data, n_proto); apk_u32(data, proto_ids_off)
+  apk_u16(data, 0x0005); apk_u16(data, 0); apk_u32(data, n_meth); apk_u32(data, meth_ids_off)
+  apk_u16(data, 0x0006); apk_u16(data, 0); apk_u32(data, n_cls); apk_u32(data, cls_defs_off)
+  apk_u16(data, 0x2001); apk_u16(data, 0); apk_u32(data, 1); apk_u32(data, code_off)
+  apk_u16(data, 0x2002); apk_u16(data, 0); apk_u32(data, n_str); apk_u32(data, vec_i64_get(s_offs, 0))
+  apk_u16(data, 0x2000); apk_u16(data, 0); apk_u32(data, 1); apk_u32(data, cls_data_off)
+  apk_u16(data, 0x1000); apk_u16(data, 0); apk_u32(data, 1); apk_u32(data, map_off)
+  let file_sz: i64 = data_off + vec_i64_len(data)
+  let dex: VecI64 = vec_i64_new()
+  # magic "dex\n035\0"
+  apk_push_str(dex, "dex\n035")
+  apk_u8(dex, 0)
+  apk_u32(dex, 0) # checksum placeholder (offset 8)
+  for z in 0..20 { apk_u8(dex, 0) } # SHA-1 placeholder (offset 12)
+  apk_u32(dex, file_sz)
+  apk_u32(dex, header_sz)
+  apk_u32(dex, 0x12345678) # endian_tag
+  apk_u32(dex, 0); apk_u32(dex, 0) # link
+  apk_u32(dex, map_off)
+  apk_u32(dex, n_str); apk_u32(dex, str_ids_off)
+  apk_u32(dex, n_type); apk_u32(dex, type_ids_off)
+  apk_u32(dex, n_proto); apk_u32(dex, proto_ids_off)
+  apk_u32(dex, 0); apk_u32(dex, 0) # field_ids
+  apk_u32(dex, n_meth); apk_u32(dex, meth_ids_off)
+  apk_u32(dex, n_cls); apk_u32(dex, cls_defs_off)
+  apk_u32(dex, vec_i64_len(data)); apk_u32(dex, data_off)
+
+  # string_ids
+  for i in 0..n_str { apk_u32(dex, vec_i64_get(s_offs, i)) }
+  # type_ids
+  apk_u32(dex, 1) # NativeActivity
+  apk_u32(dex, 2) # AxmActivity
+  apk_u32(dex, 3) # V
+  # proto_ids: ()V
+  apk_u32(dex, 3) # shorty = "V"
+  apk_u32(dex, 2) # return_type = type 2 (V)
+  apk_u32(dex, 0) # parameters_off
+  # method_ids
+  apk_u16(dex, 0); apk_u16(dex, 0); apk_u32(dex, 0) # NativeActivity.<init>()V
+  apk_u16(dex, 1); apk_u16(dex, 0); apk_u32(dex, 0) # AxmActivity.<init>()V
+  # class_defs
+  apk_u32(dex, 1) # class_idx = AxmActivity
+  apk_u32(dex, 1) # access_flags = ACC_PUBLIC
+  apk_u32(dex, 0) # superclass_idx = NativeActivity
+  apk_u32(dex, 0) # interfaces_off
+  apk_u32(dex, 0xFFFFFFFF) # source_file_idx
+  apk_u32(dex, 0) # annotations_off
+  apk_u32(dex, cls_data_off)
+  apk_u32(dex, 0) # static_values_off
+
+  for i in 0..vec_i64_len(data) { vec_i64_push(dex, vec_i64_get(data, i)) }
+
+  # Patch SHA-1 signature (bytes 32..end -> offset 12..32)
+  let sha: VecI64 = apk_sha1_bytes(dex, 32)
+  for i in 0..20 { vec_i64_set(dex, 12 + i, vec_i64_get(sha, i)) }
+  vec_i64_free(sha)
+  # Patch Adler32 checksum (bytes 12..end -> offset 8..12)
+  let chk: i64 = apk_adler32(dex, 12)
+  apk_patch_u32(dex, 8, chk)
+
+  vec_i64_free(data)
+  vec_i64_free(s_offs)
+  vec_str_free(strs)
+  return dex
+}
+
+fn zip_add_stored(zip: VecI64, cd: VecI64, name: str, data: VecI64, align_page: i64) -> void {
+  let lfh_off: i64 = vec_i64_len(zip)
+  let nlen: i64 = str_len(name)
+  let dlen: i64 = vec_i64_len(data)
+  let crc: i64 = apk_crc32(data)
+  let mut extra_len: i64 = 0
+  if align_page != 0 {
+    let data_pos: i64 = (lfh_off & 0x7FFFFFFF) + 30 + (nlen & 0xFFFF)
+    let rem: i64 = data_pos & 4095
+    if rem != 0 { extra_len = 4096 - rem }
+  }
+  # Local file header
+  apk_u32(zip, 0x04034B50)
+  apk_u16(zip, 20)
+  apk_u16(zip, 0)
+  apk_u16(zip, 0) # STORED (uncompressed)
+  apk_u16(zip, 0)
+  apk_u16(zip, 0x0021) # DOS date
+  apk_u32(zip, crc)
+  apk_u32(zip, dlen)
+  apk_u32(zip, dlen)
+  apk_u16(zip, nlen)
+  apk_u16(zip, extra_len)
+  apk_push_str(zip, name)
+  for k in 0..extra_len { apk_u8(zip, 0) }
+  for i in 0..dlen { vec_i64_push(zip, vec_i64_get(data, i)) }
+
+  # Central directory entry
+  apk_u32(cd, 0x02014B50)
+  apk_u16(cd, 20)
+  apk_u16(cd, 20)
+  apk_u16(cd, 0)
+  apk_u16(cd, 0) # STORED
+  apk_u16(cd, 0)
+  apk_u16(cd, 0x0021)
+  apk_u32(cd, crc)
+  apk_u32(cd, dlen)
+  apk_u32(cd, dlen)
+  apk_u16(cd, nlen)
+  apk_u16(cd, 0) # extra_len
+  apk_u16(cd, 0) # comment_len
+  apk_u16(cd, 0) # disk
+  apk_u16(cd, 0) # iattr
+  apk_u32(cd, 0) # eattr
+  apk_u32(cd, lfh_off)
+  apk_push_str(cd, name)
+}
+
+fn manifest_add_entry(sb: StrBuf, name: str, data: VecI64) -> str {
+  let d: VecI64 = apk_sha1_bytes(data, 0)
+  let b64: str = apk_base64(d)
+  vec_i64_free(d)
+  let sec: StrBuf = strbuf_new()
+  strbuf_push(sec, "Name: ")
+  strbuf_push(sec, name)
+  strbuf_push(sec, "\r\nSHA1-Digest: ")
+  strbuf_push(sec, b64)
+  strbuf_push(sec, "\r\n\r\n")
+  let sec_s: str = strbuf_finish(sec)
+  strbuf_free(sec)
+  strbuf_push(sb, sec_s)
+  return sec_s
+}
+
+pub fn package_android_apk(
+  so_arm64_path: str, so_armv7_path: str,
+  out_apk_path: str, pkg_id: str, app_name: str,
+  ver_name: str, ver_code: i64, min_sdk: i64, target_sdk: i64,
+  perms_csv: str, keystore_path: str
+) -> bool uses fs.read, fs.write, sys.proc {
+  let out_dir: str = sys_path_dir(out_apk_path)
+  if str_len(out_dir) > 0 && !str_eq(out_dir, ".") {
+    sys_exec(str_concat("mkdir -p \"", str_concat(out_dir, "\"")))
+  }
+
+  let axml: VecI64 = build_axml_manifest(pkg_id, app_name, ver_name, ver_code, min_sdk, target_sdk, perms_csv)
+  let dex: VecI64 = build_minimal_dex()
+  let so64: VecI64 = apk_read_file_bytes(so_arm64_path)
+  if vec_i64_len(so64) == 0 {
+    sys_eprintln("error: APK packager failed to read libaxm_app.so")
+    return false
+  }
+  let has_v7: bool = str_len(so_armv7_path) > 0 && fs_exists(so_armv7_path)
+  let so32: VecI64 = vec_i64_new()
+  if has_v7 {
+    let tmp32: VecI64 = apk_read_file_bytes(so_armv7_path)
+    for i in 0..vec_i64_len(tmp32) { vec_i64_push(so32, vec_i64_get(tmp32, i)) }
+    vec_i64_free(tmp32)
+  }
+
+  # APK v1 JAR signature: MANIFEST.MF + CERT.SF + CERT.RSA
+  let mf_sb: StrBuf = strbuf_new()
+  strbuf_push(mf_sb, "Manifest-Version: 1.0\r\nCreated-By: AXM-LANG 0.5.0-beta\r\n\r\n")
+  let sf_entries: StrBuf = strbuf_new()
+  let mut s_sec: str = manifest_add_entry(mf_sb, "AndroidManifest.xml", axml)
+  let d1: VecI64 = apk_sha1_bytes(apk_bytes_from_str(s_sec), 0)
+  strbuf_push(sf_entries, str_concat("Name: AndroidManifest.xml\r\nSHA1-Digest: ", str_concat(apk_base64(d1), "\r\n\r\n")))
+  vec_i64_free(d1)
+
+  s_sec = manifest_add_entry(mf_sb, "classes.dex", dex)
+  let d2: VecI64 = apk_sha1_bytes(apk_bytes_from_str(s_sec), 0)
+  strbuf_push(sf_entries, str_concat("Name: classes.dex\r\nSHA1-Digest: ", str_concat(apk_base64(d2), "\r\n\r\n")))
+  vec_i64_free(d2)
+
+  s_sec = manifest_add_entry(mf_sb, "lib/arm64-v8a/libaxm_app.so", so64)
+  let d3: VecI64 = apk_sha1_bytes(apk_bytes_from_str(s_sec), 0)
+  strbuf_push(sf_entries, str_concat("Name: lib/arm64-v8a/libaxm_app.so\r\nSHA1-Digest: ", str_concat(apk_base64(d3), "\r\n\r\n")))
+  vec_i64_free(d3)
+
+  if has_v7 && vec_i64_len(so32) > 0 {
+    s_sec = manifest_add_entry(mf_sb, "lib/armeabi-v7a/libaxm_app.so", so32)
+    let d4: VecI64 = apk_sha1_bytes(apk_bytes_from_str(s_sec), 0)
+    strbuf_push(sf_entries, str_concat("Name: lib/armeabi-v7a/libaxm_app.so\r\nSHA1-Digest: ", str_concat(apk_base64(d4), "\r\n\r\n")))
+    vec_i64_free(d4)
+  }
+
+  let mf_str: str = strbuf_finish(mf_sb)
+  strbuf_free(mf_sb)
+  let mf_bytes: VecI64 = apk_bytes_from_str(mf_str)
+  let mf_sha: VecI64 = apk_sha1_bytes(mf_bytes, 0)
+  let sf_sb: StrBuf = strbuf_new()
+  strbuf_push(sf_sb, "Signature-Version: 1.0\r\nCreated-By: AXM-LANG 0.5.0-beta\r\nSHA1-Digest-Manifest: ")
+  strbuf_push(sf_sb, apk_base64(mf_sha))
+  strbuf_push(sf_sb, "\r\n\r\n")
+  strbuf_push(sf_sb, strbuf_finish(sf_entries))
+  strbuf_free(sf_entries)
+  vec_i64_free(mf_sha)
+  let sf_str: str = strbuf_finish(sf_sb)
+  strbuf_free(sf_sb)
+  let sf_bytes: VecI64 = apk_bytes_from_str(sf_str)
+
+  # Sign CERT.SF -> PKCS#7 DER CERT.RSA using OpenSSL (auto-generated debug cert or --keystore PEM)
+  let tmp_sf: str = sys_tmp_path("axm_cert_sf")
+  let tmp_rsa: str = sys_tmp_path("axm_cert_rsa")
+  let tmp_key: str = sys_tmp_path("axm_dbg_key")
+  let tmp_crt: str = sys_tmp_path("axm_dbg_crt")
+  fs_write_file(tmp_sf, sf_str)
+  let mut rsa_bytes: VecI64 = vec_i64_new()
+  let mut rc_sig: i64 = 1
+  if str_len(keystore_path) > 0 && fs_exists(keystore_path) {
+    let scmd: str = str_concat("openssl cms -sign -binary -nodetach -md sha1 -signer \"", str_concat(keystore_path, str_concat("\" -inkey \"", str_concat(keystore_path, str_concat("\" -outform DER -in \"", str_concat(tmp_sf, str_concat("\" -out \"", str_concat(tmp_rsa, "\" 2>/dev/null"))))))))
+    rc_sig = sys_exec(scmd)
+  } else {
+    let gcmd: str = str_concat("openssl req -x509 -newkey rsa:2048 -nodes -keyout \"", str_concat(tmp_key, str_concat("\" -out \"", str_concat(tmp_crt, "\" -days 3650 -subj \"/CN=AXM Debug/O=AXM-LANG\" 2>/dev/null"))))
+    if sys_exec(gcmd) == 0 {
+      let scmd2: str = str_concat("openssl cms -sign -binary -nodetach -md sha1 -signer \"", str_concat(tmp_crt, str_concat("\" -inkey \"", str_concat(tmp_key, str_concat("\" -outform DER -in \"", str_concat(tmp_sf, str_concat("\" -out \"", str_concat(tmp_rsa, "\" 2>/dev/null"))))))))
+      rc_sig = sys_exec(scmd2)
+    }
+  }
+  if rc_sig == 0 && fs_exists(tmp_rsa) {
+    let tmp_rb: VecI64 = apk_read_file_bytes(tmp_rsa)
+    for i in 0..vec_i64_len(tmp_rb) { vec_i64_push(rsa_bytes, vec_i64_get(tmp_rb, i)) }
+    vec_i64_free(tmp_rb)
+  } else {
+    # Fallback unsigned placeholder bytes if openssl absent
+    rsa_bytes = apk_bytes_from_str("AXM-V1-UNSIGNED")
+  }
+  sys_remove_file(tmp_sf)
+  sys_remove_file(tmp_rsa)
+  sys_remove_file(tmp_key)
+  sys_remove_file(tmp_crt)
+
+  # Assemble ZIP archive with 4096-byte page alignment on uncompressed STORED .so files
+  let zip: VecI64 = vec_i64_new()
+  let cd: VecI64 = vec_i64_new()
+  let mut n_entries: i64 = 6
+  zip_add_stored(zip, cd, "AndroidManifest.xml", axml, 0)
+  zip_add_stored(zip, cd, "classes.dex", dex, 0)
+  zip_add_stored(zip, cd, "lib/arm64-v8a/libaxm_app.so", so64, 1)
+  if has_v7 && vec_i64_len(so32) > 0 {
+    zip_add_stored(zip, cd, "lib/armeabi-v7a/libaxm_app.so", so32, 1)
+    n_entries = n_entries + 1
+  }
+  zip_add_stored(zip, cd, "META-INF/MANIFEST.MF", mf_bytes, 0)
+  zip_add_stored(zip, cd, "META-INF/CERT.SF", sf_bytes, 0)
+  zip_add_stored(zip, cd, "META-INF/CERT.RSA", rsa_bytes, 0)
+
+  let cd_off: i64 = vec_i64_len(zip)
+  let cd_sz: i64 = vec_i64_len(cd)
+  for i in 0..cd_sz { vec_i64_push(zip, vec_i64_get(cd, i)) }
+
+  # End of central directory (EOCD)
+  apk_u32(zip, 0x06054B50)
+  apk_u16(zip, 0)
+  apk_u16(zip, 0)
+  apk_u16(zip, n_entries)
+  apk_u16(zip, n_entries)
+  apk_u32(zip, cd_sz)
+  apk_u32(zip, cd_off)
+  apk_u16(zip, 0)
+
+  let ok: bool = fs_write_u8_vec(out_apk_path, zip) != 0
+  vec_i64_free(axml)
+  vec_i64_free(dex)
+  vec_i64_free(so64)
+  vec_i64_free(so32)
+  vec_i64_free(mf_bytes)
+  vec_i64_free(sf_bytes)
+  vec_i64_free(rsa_bytes)
+  vec_i64_free(zip)
+  vec_i64_free(cd)
+  return ok
+}

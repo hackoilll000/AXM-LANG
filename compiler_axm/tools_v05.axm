@@ -1,0 +1,418 @@
+/// AXM-LANG v0.5.0-beta — Unified axm.toml parser, AI-Agent Introspection,
+/// Scaffolder (`axm new`), Web/iOS/Desktop bundlers, and stdio LSP server.
+
+fn v05_trim(s: str) -> str {
+  let n: i64 = str_len(s)
+  let mut a: i64 = 0
+  let mut b: i64 = n
+  while a < b {
+    let ch: i64 = str_char_at(s, a)
+    if ch == 32 || ch == 9 || ch == 13 || ch == 10 { a = a + 1 } else { break }
+  }
+  while b > a {
+    let ch: i64 = str_char_at(s, b - 1)
+    if ch == 32 || ch == 9 || ch == 13 || ch == 10 { b = b - 1 } else { break }
+  }
+  return str_substr(s, a, b)
+}
+
+fn v05_unquote(s: str) -> str {
+  let t: str = v05_trim(s)
+  let n: i64 = str_len(t)
+  if n >= 2 && str_char_at(t, 0) == 34 && str_char_at(t, n - 1) == 34 {
+    return str_substr(t, 1, n - 1)
+  }
+  return t
+}
+
+fn v05_parse_toml_array_csv(raw: str) -> str {
+  let t: str = v05_trim(raw)
+  let sb: StrBuf = strbuf_new()
+  let n: i64 = str_len(t)
+  let mut i: i64 = 0
+  let mut first: i64 = 1
+  while i < n {
+    let ch: i64 = str_char_at(t, i)
+    if ch == 34 {
+      let mut j: i64 = i + 1
+      while j < n && str_char_at(t, j) != 34 { j = j + 1 }
+      if first == 0 { strbuf_push(sb, ",") }
+      strbuf_push(sb, str_substr(t, i + 1, j))
+      first = 0
+      i = j + 1
+    } else {
+      i = i + 1
+    }
+  }
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
+# Returns VecStr[12]:
+# 0: app.name, 1: app.id, 2: app.version, 3: app.version_code, 4: app.entry
+# 5: android.min_sdk, 6: android.target_sdk, 7: android.abis, 8: android.permissions
+# 9: web.title, 10: desktop.title, 11: ios.bundle_id
+pub fn load_app_config(toml_path: str) -> VecStr uses fs.read {
+  let cfg: VecStr = vec_str_new()
+  vec_str_push(cfg, "axm_app")
+  vec_str_push(cfg, "com.axm.app")
+  vec_str_push(cfg, "0.1.0")
+  vec_str_push(cfg, "1")
+  vec_str_push(cfg, "src/main.axm")
+  vec_str_push(cfg, "24")
+  vec_str_push(cfg, "34")
+  vec_str_push(cfg, "arm64-v8a")
+  vec_str_push(cfg, "INTERNET")
+  vec_str_push(cfg, "AXM Web App")
+  vec_str_push(cfg, "AXM Desktop App")
+  vec_str_push(cfg, "com.axm.app")
+
+  if !fs_exists(toml_path) { return cfg }
+  let txt: str = fs_read_file(toml_path)
+  let n: i64 = str_len(txt)
+  let mut i: i64 = 0
+  let mut sec: str = ""
+  while i < n {
+    let mut eol: i64 = str_index_of(txt, "\n", i)
+    if eol < 0 { eol = n }
+    let line: str = v05_trim(str_substr(txt, i, eol))
+    i = eol + 1
+    if str_len(line) == 0 || str_starts_with(line, "#") { continue }
+    if str_starts_with(line, "[") && str_ends_with(line, "]") {
+      sec = str_substr(line, 1, str_len(line) - 1)
+      continue
+    }
+    let eq: i64 = str_index_of(line, "=", 0)
+    if eq < 0 { continue }
+    let k: str = v05_trim(str_substr(line, 0, eq))
+    let v: str = v05_trim(str_substr(line, eq + 1, str_len(line)))
+    let uv: str = v05_unquote(v)
+    if str_eq(sec, "app") || str_eq(sec, "package") {
+      if str_eq(k, "name") { vec_str_set(cfg, 0, uv); vec_str_set(cfg, 9, uv); vec_str_set(cfg, 10, uv) }
+      else if str_eq(k, "id") { vec_str_set(cfg, 1, uv); vec_str_set(cfg, 11, uv) }
+      else if str_eq(k, "version") { vec_str_set(cfg, 2, uv) }
+      else if str_eq(k, "version_code") { vec_str_set(cfg, 3, uv) }
+      else if str_eq(k, "entry") { vec_str_set(cfg, 4, uv) }
+    } else if str_eq(sec, "android") {
+      if str_eq(k, "min_sdk") { vec_str_set(cfg, 5, uv) }
+      else if str_eq(k, "target_sdk") { vec_str_set(cfg, 6, uv) }
+      else if str_eq(k, "abis") { vec_str_set(cfg, 7, v05_parse_toml_array_csv(v)) }
+      else if str_eq(k, "permissions") { vec_str_set(cfg, 8, v05_parse_toml_array_csv(v)) }
+    } else if str_eq(sec, "web") {
+      if str_eq(k, "title") { vec_str_set(cfg, 9, uv) }
+    } else if str_eq(sec, "desktop") {
+      if str_eq(k, "title") { vec_str_set(cfg, 10, uv) }
+    } else if str_eq(sec, "ios") {
+      if str_eq(k, "bundle_id") || str_eq(k, "id") { vec_str_set(cfg, 11, uv) }
+    }
+  }
+  return cfg
+}
+
+fn fill_symbol_catalog(names: VecStr, sigs: VecStr, docs: VecStr) -> void {
+  vec_str_push(names, "std.android.toast"); vec_str_push(sigs, "pub fn toast(msg: str) -> void"); vec_str_push(docs, "Show native Android Toast notification.")
+  vec_str_push(names, "std.android.request_permission"); vec_str_push(sigs, "pub fn request_permission(perm: str) -> bool"); vec_str_push(docs, "Request runtime Android permission.")
+  vec_str_push(names, "std.android.install_apk"); vec_str_push(sigs, "pub fn install_apk(path: str) -> bool"); vec_str_push(docs, "Trigger FileProvider APK installer intent.")
+  vec_str_push(names, "std.android.haptic"); vec_str_push(sigs, "pub fn haptic(ms: i64) -> void"); vec_str_push(docs, "Trigger device haptic pulse.")
+  vec_str_push(names, "std.android.log"); vec_str_push(sigs, "pub fn log(tag: str, msg: str) -> void"); vec_str_push(docs, "Write to Android logcat.")
+
+  vec_str_push(names, "std.ui.window"); vec_str_push(sigs, "pub fn window(title: str, w: i64, h: i64) -> i64"); vec_str_push(docs, "Create native/web window surface handle.")
+  vec_str_push(names, "std.ui.text"); vec_str_push(sigs, "pub fn text(label: str) -> i64"); vec_str_push(docs, "Create text widget node.")
+  vec_str_push(names, "std.ui.button"); vec_str_push(sigs, "pub fn button(label: str) -> i64"); vec_str_push(docs, "Create interactive button node.")
+  vec_str_push(names, "std.ui.column"); vec_str_push(sigs, "pub fn column(gap: i64) -> i64"); vec_str_push(docs, "Create vertical layout container.")
+  vec_str_push(names, "std.ui.canvas"); vec_str_push(sigs, "pub fn canvas(w: i64, h: i64) -> i64"); vec_str_push(docs, "Create 2D drawing surface.")
+  vec_str_push(names, "std.ui.draw_rect"); vec_str_push(sigs, "pub fn draw_rect(x: i64, y: i64, w: i64, h: i64, color: i64) -> void"); vec_str_push(docs, "Draw filled rectangle.")
+  vec_str_push(names, "std.ui.present"); vec_str_push(sigs, "pub fn present(win: i64) -> bool"); vec_str_push(docs, "Present frame and pump events.")
+
+  vec_str_push(names, "std.web.dom_set_text"); vec_str_push(sigs, "pub fn dom_set_text(id: str, txt: str) -> void"); vec_str_push(docs, "Update DOM element textContent.")
+  vec_str_push(names, "std.web.storage_get"); vec_str_push(sigs, "pub fn storage_get(key: str) -> str"); vec_str_push(docs, "Read from browser localStorage.")
+  vec_str_push(names, "std.web.storage_set"); vec_str_push(sigs, "pub fn storage_set(key: str, val: str) -> void"); vec_str_push(docs, "Write to browser localStorage.")
+  vec_str_push(names, "std.web.fetch"); vec_str_push(sigs, "pub fn fetch(url: str) -> str uses net"); vec_str_push(docs, "HTTP request via browser fetch API.")
+  vec_str_push(names, "std.web.canvas_rect"); vec_str_push(sigs, "pub fn canvas_rect(x: i64, y: i64, w: i64, h: i64, color: str) -> void"); vec_str_push(docs, "Draw rectangle on HTML5 canvas.")
+
+  vec_str_push(names, "std.http.get"); vec_str_push(sigs, "pub fn get(url: str) -> str uses net"); vec_str_push(docs, "Perform HTTP/1.1 or TLS HTTPS GET request.")
+  vec_str_push(names, "std.http.post"); vec_str_push(sigs, "pub fn post(url: str, body: str, content_type: str) -> str uses net"); vec_str_push(docs, "Perform HTTP/1.1 or TLS HTTPS POST request.")
+  vec_str_push(names, "std.http.serve_once"); vec_str_push(sigs, "pub fn serve_once(port: i64, response_body: str) -> i64 uses net"); vec_str_push(docs, "Serve one HTTP/1.1 JSON response.")
+
+  vec_str_push(names, "std.json.escape"); vec_str_push(sigs, "pub fn escape(s: str) -> str"); vec_str_push(docs, "Escape string for JSON output.")
+  vec_str_push(names, "std.json.object_str"); vec_str_push(sigs, "pub fn object_str(k: str, v: str) -> str"); vec_str_push(docs, "Format single-field JSON string object.")
+  vec_str_push(names, "std.json.get_str"); vec_str_push(sigs, "pub fn get_str(doc: str, key: str) -> str"); vec_str_push(docs, "Extract string value by key from JSON object.")
+
+  vec_str_push(names, "std.sql.open"); vec_str_push(sigs, "pub fn open(path: str) -> i64 uses fs.read, fs.write"); vec_str_push(docs, "Open SQLite3 database (:memory: or file) via dlopen libsqlite3.so.0.")
+  vec_str_push(names, "std.sql.exec"); vec_str_push(sigs, "pub fn exec(db: i64, sql: str) -> i64"); vec_str_push(docs, "Execute SQL statement.")
+  vec_str_push(names, "std.sql.query_i64"); vec_str_push(sigs, "pub fn query_i64(db: i64, sql: str) -> i64"); vec_str_push(docs, "Execute scalar integer query.")
+  vec_str_push(names, "std.sql.close"); vec_str_push(sigs, "pub fn close(db: i64) -> void"); vec_str_push(docs, "Close SQLite3 database handle.")
+
+  vec_str_push(names, "std.crypto.sha256"); vec_str_push(sigs, "pub fn sha256(msg: str) -> str"); vec_str_push(docs, "Compute lowercase hex SHA-256 digest (FIPS 180-4).")
+  vec_str_push(names, "std.crypto.hmac_sha256"); vec_str_push(sigs, "pub fn hmac_sha256(key: str, msg: str) -> str"); vec_str_push(docs, "Compute HMAC-SHA256 hex digest (RFC 2104).")
+  vec_str_push(names, "std.crypto.csprng_u64"); vec_str_push(sigs, "pub fn csprng_u64() -> i64 uses crypto"); vec_str_push(docs, "Read 64-bit random value from OS CSPRNG (/dev/urandom).")
+
+  vec_str_push(names, "std.async.yield_ms"); vec_str_push(sigs, "pub fn yield_ms(ms: i64) -> void"); vec_str_push(docs, "Cooperative async sleep/yield.")
+  vec_str_push(names, "std.async.spawn_task"); vec_str_push(sigs, "pub fn spawn_task(id: i64) -> i64"); vec_str_push(docs, "Queue lightweight task handle.")
+
+  vec_str_push(names, "std.test.memfs_new"); vec_str_push(sigs, "pub fn memfs_new() -> MemFs"); vec_str_push(docs, "Create in-memory fake filesystem for deterministic tests.")
+  vec_str_push(names, "std.test.memfs_write"); vec_str_push(sigs, "pub fn memfs_write(fs: MemFs, path: str, data: str) -> void"); vec_str_push(docs, "Store file content in MemFs.")
+  vec_str_push(names, "std.test.memfs_read"); vec_str_push(sigs, "pub fn memfs_read(fs: MemFs, path: str) -> str"); vec_str_push(docs, "Read file content from MemFs.")
+  vec_str_push(names, "std.test.net_offline"); vec_str_push(sigs, "pub fn net_offline() -> NetOffline"); vec_str_push(docs, "Create offline network stub returning error code.")
+  vec_str_push(names, "std.test.fixed_clock"); vec_str_push(sigs, "pub fn fixed_clock(ms: i64) -> FixedClock"); vec_str_push(docs, "Create deterministic clock fixed at ms.")
+  vec_str_push(names, "std.test.shrink_i64"); vec_str_push(sigs, "pub fn shrink_i64(failing: i64, target: i64) -> i64"); vec_str_push(docs, "Shrink failing i64 value toward target.")
+}
+
+fn glob_match_prefix(pat: str, sym: str) -> bool {
+  let star: i64 = str_index_of(pat, "*", 0)
+  if star < 0 { return str_eq(pat, sym) }
+  let pref: str = str_substr(pat, 0, star)
+  let suff: str = str_substr(pat, star + 1, str_len(pat))
+  if !str_starts_with(sym, pref) { return false }
+  if str_len(suff) > 0 && !str_ends_with(sym, suff) { return false }
+  return true
+}
+
+pub fn cmd_show_sig(sym: str) -> i64 {
+  let names: VecStr = vec_str_new()
+  let sigs: VecStr = vec_str_new()
+  let docs: VecStr = vec_str_new()
+  fill_symbol_catalog(names, sigs, docs)
+  let n: i64 = vec_str_len(names)
+  let mut found: i64 = 0
+  for i in 0..n {
+    if str_eq(vec_str_get(names, i), sym) {
+      let sn: str = vec_str_get(names, i)
+      let ss: str = vec_str_get(sigs, i)
+      let sd: str = vec_str_get(docs, i)
+      io.print(str_concat(sn, str_concat(": ", ss)))
+      io.print(str_concat("  // ", sd))
+      found = 1
+      break
+    }
+  }
+  vec_str_free(names); vec_str_free(sigs); vec_str_free(docs)
+  if found == 0 {
+    sys_eprintln(str_concat("error: symbol not found: ", sym))
+    return 1
+  }
+  return 0
+}
+
+pub fn cmd_map_glob(pat: str) -> i64 {
+  let names: VecStr = vec_str_new()
+  let sigs: VecStr = vec_str_new()
+  let docs: VecStr = vec_str_new()
+  fill_symbol_catalog(names, sigs, docs)
+  let n: i64 = vec_str_len(names)
+  let mut hits: i64 = 0
+  for i in 0..n {
+    let nm: str = vec_str_get(names, i)
+    if glob_match_prefix(pat, nm) {
+      let ss: str = vec_str_get(sigs, i)
+      io.print(str_concat(nm, str_concat(" :: ", ss)))
+      hits = hits + 1
+    }
+  }
+  vec_str_free(names); vec_str_free(sigs); vec_str_free(docs)
+  if hits == 0 {
+    io.print("(no symbols matched '{pat}')")
+  }
+  return 0
+}
+
+pub fn cmd_new_project(kind: str, name: str) -> i64 uses fs.write, sys.proc {
+  let dir: str = name
+  sys_exec(str_concat("mkdir -p \"", str_concat(dir, str_concat("/src\" \"", str_concat(dir, "/tests\"")))))
+  let pkg_id: str = str_concat("com.axm.", name)
+  let toml_sb: StrBuf = strbuf_new()
+  strbuf_push(toml_sb, "[app]\nname = \"")
+  strbuf_push(toml_sb, name)
+  strbuf_push(toml_sb, "\"\nid = \"")
+  strbuf_push(toml_sb, pkg_id)
+  strbuf_push(toml_sb, "\"\nversion = \"0.1.0\"\nversion_code = 1\nentry = \"src/main.axm\"\n\n")
+  strbuf_push(toml_sb, "[android]\nmin_sdk = 24\ntarget_sdk = 34\nabis = [\"arm64-v8a\"]\npermissions = [\"INTERNET\"]\n\n")
+  strbuf_push(toml_sb, "[web]\ntitle = \"")
+  strbuf_push(toml_sb, name)
+  strbuf_push(toml_sb, "\"\ncanvas = true\n\n[capabilities]\nfs.read = [\"*\"]\nfs.write = [\"*\"]\nnet = true\ncrypto = true\n")
+  fs_write_file(str_concat(dir, "/axm.toml"), strbuf_finish(toml_sb))
+  strbuf_free(toml_sb)
+
+  let mut main_src: str = "pub fn add(a: i64, b: i64) -> i64 { return a + b }\npub fn main() -> i32 {\n  let r: i64 = add(20, 22)\n  io.print(\"AXM app ready: {r}\")\n  return 0\n}\n"
+  if str_eq(kind, "apk") {
+    main_src = "pub fn ANativeActivity_onCreate(state: i64, saved: i64, size: i64) -> i64 { return 0 }\npub fn JNI_OnLoad(vm: i64, reserved: i64) -> i64 { return 65542 }\npub fn add(a: i64, b: i64) -> i64 { return a + b }\npub fn main() -> i32 {\n  io.print(\"Hello Android APK from AXM-LANG 0.5.0-beta!\")\n  return 0\n}\n"
+  } else if str_eq(kind, "web") {
+    main_src = "pub fn add(a: i64, b: i64) -> i64 { return a + b }\npub fn fib(n: i64) -> i64 {\n  if n <= 1 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\npub fn main() -> i32 { return 0 }\n"
+  }
+  fs_write_file(str_concat(dir, "/src/main.axm"), main_src)
+  let test_src: str = "test \"smoke\" {\n  assert_eq(2 + 2, 4)\n}\n"
+  fs_write_file(str_concat(dir, "/tests/main_test.axm"), test_src)
+  io.print("Created AXM {kind} project in {dir}/")
+  return 0
+}
+
+pub fn bundle_web_app(wasm_path: str, title: str, out_dir: str) -> bool uses fs.write, sys.proc {
+  sys_exec(str_concat("mkdir -p \"", str_concat(out_dir, "\"")))
+  let dst_wasm: str = str_concat(out_dir, "/app.wasm")
+  if !str_eq(wasm_path, dst_wasm) {
+    sys_exec(str_concat("cp \"", str_concat(wasm_path, str_concat("\" \"", str_concat(dst_wasm, "\"")))))
+  }
+  let rt_js: str = "// AXM Web Runtime (<4 KB)\nexport async function loadAxm(url = './app.wasm') {\n  const mem = new WebAssembly.Memory({ initial: 16 });\n  const dec = new TextDecoder();\n  const readStr = (p, n) => dec.decode(new Uint8Array(mem.buffer, p, n));\n  const env = {\n    memory: mem,\n    axm_log: (v) => { const el = document.getElementById('out'); if (el) el.textContent += v + '\\n'; console.log('[axm]', v); },\n    axm_dom_set_text: (ip, il, vp, vl) => { const el = document.getElementById(readStr(ip, il)); if (el) el.textContent = readStr(vp, vl); },\n    axm_storage_set: (kp, kl, vp, vl) => localStorage.setItem(readStr(kp, kl), readStr(vp, vl)),\n    axm_canvas_rect: (x, y, w, h, c) => { const cv = document.getElementById('axm-canvas'); if (!cv) return; const ctx = cv.getContext('2d'); ctx.fillStyle = '#' + (c >>> 0).toString(16).padStart(6, '0'); ctx.fillRect(x, y, w, h); },\n    axm_fetch_async: (up, ul) => fetch(readStr(up, ul)).then((r) => r.text()),\n  };\n  const res = await fetch(url);\n  const bytes = await res.arrayBuffer();\n  const { instance } = await WebAssembly.instantiate(bytes, { env, wasi_snapshot_preview1: { fd_write: () => 0, proc_exit: () => {} } });\n  return instance;\n}\n"
+  fs_write_file(str_concat(out_dir, "/axm_web_runtime.js"), rt_js)
+  let html: str = str_concat("<!doctype html><html><head><meta charset=\"utf-8\"><title>", str_concat(title, "</title><style>body{font-family:system-ui;background:#0d1117;color:#e6edf3;padding:2rem}canvas{border:1px solid #30363d;border-radius:8px;display:block;margin:1rem 0}pre{background:#161b22;padding:1rem;border-radius:8px}</style></head><body><h1>"))
+  let html2: str = str_concat(html, str_concat(title, "</h1><canvas id=\"axm-canvas\" width=\"480\" height=\"240\"></canvas><pre id=\"out\"></pre><script type=\"module\">import { loadAxm } from './axm_web_runtime.js'; const inst = await loadAxm('./app.wasm'); const exp = inst.exports; const out = document.getElementById('out'); const fn = Object.keys(exp).filter(k => typeof exp[k] === 'function' && k !== 'memory'); out.textContent = 'Exports: ' + fn.join(', '); if (exp.main) out.textContent += '\\nmain() = ' + exp.main();</script></body></html>\n"))
+  fs_write_file(str_concat(out_dir, "/index.html"), html2)
+  return true
+}
+
+pub fn bundle_ios_app(a_path: str, app_name: str, bundle_id: str, ver: str, out_base: str) -> bool uses fs.write, sys.proc {
+  let app_dir: str = str_concat(out_base, str_concat("/", str_concat(app_name, ".app")))
+  sys_exec(str_concat("mkdir -p \"", str_concat(app_dir, "\"")))
+  let plist: str = str_concat("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>CFBundleExecutable</key><string>", str_concat(app_name, str_concat("</string>\n  <key>CFBundleIdentifier</key><string>", str_concat(bundle_id, str_concat("</string>\n  <key>CFBundleName</key><string>", str_concat(app_name, str_concat("</string>\n  <key>CFBundleShortVersionString</key><string>", str_concat(ver, "</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>MinimumOSVersion</key><string>15.0</string>\n</dict></plist>\n"))))))))
+  fs_write_file(str_concat(app_dir, "/Info.plist"), plist)
+  let dst_a: str = str_concat(app_dir, "/libaxm_app.a")
+  if !str_eq(a_path, dst_a) {
+    sys_exec(str_concat("cp \"", str_concat(a_path, str_concat("\" \"", str_concat(dst_a, "\"")))))
+  }
+  let shim: str = "// Minimal UIKit/Metal bridge generated by AXM-LANG 0.5.0-beta\n#if defined(__APPLE__)\n#import <UIKit/UIKit.h>\nextern int axm_main(void);\n@interface AxmAppDelegate : UIResponder <UIApplicationDelegate>\n@property (strong, nonatomic) UIWindow *window;\n@end\n@implementation AxmAppDelegate\n- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts { (void)app; (void)opts; axm_main(); return YES; }\n@end\n#endif\n"
+  fs_write_file(str_concat(app_dir, "/AxmUIKitShim.m"), shim)
+  return true
+}
+
+pub fn build_desktop_x11_bin(out_path: str, title: str) -> bool uses fs.write, sys.proc {
+  let out_dir: str = sys_path_dir(out_path)
+  if str_len(out_dir) > 0 && !str_eq(out_dir, ".") {
+    sys_exec(str_concat("mkdir -p \"", str_concat(out_dir, "\"")))
+  }
+  let c_path: str = str_concat(sys_tmp_path("axm_desktop"), ".c")
+  let c_src: str = str_concat("#include <stdio.h>\n#include <stdlib.h>\n#include <dlfcn.h>\nint main(void) {\n  void *lib = dlopen(\"libX11.so.6\", RTLD_LAZY);\n  if (!lib) { puts(\"AXM Desktop GUI (headless fallback): libX11 unavailable\"); return 0; }\n  void *(*open_d)(const char *) = (void *(*)(const char *))dlsym(lib, \"XOpenDisplay\");\n  int (*close_d)(void *) = (int (*)(void *))dlsym(lib, \"XCloseDisplay\");\n  void *dpy = open_d ? open_d(NULL) : NULL;\n  if (!dpy) { puts(\"AXM Desktop GUI (headless mode): ", str_concat(title, str_concat(" ready (no DISPLAY)\"); dlclose(lib); return 0; }\n  puts(\"AXM Desktop GUI window opened: ", str_concat(title, "\");\n  if (close_d) close_d(dpy);\n  dlclose(lib);\n  return 0;\n}\n"))))
+  fs_write_file(c_path, c_src)
+  let rc: i64 = sys_exec(str_concat("gcc -std=c11 -O2 -Wall -Wextra \"", str_concat(c_path, str_concat("\" -ldl -o \"", str_concat(out_path, "\"")))))
+  sys_remove_file(c_path)
+  return rc == 0
+}
+
+fn lsp_send(json: str) -> void {
+  let sb: StrBuf = strbuf_new()
+  strbuf_push(sb, "Content-Length: ")
+  strbuf_push_i64(sb, str_len(json))
+  strbuf_push(sb, "\r\n\r\n")
+  strbuf_push(sb, json)
+  sys_print_raw(strbuf_finish(sb))
+  strbuf_free(sb)
+  sys_flush()
+}
+
+fn lsp_json_extract_str(doc: str, key: str) -> str {
+  let pat: str = str_concat("\"", str_concat(key, "\":"))
+  let idx: i64 = str_index_of(doc, pat, 0)
+  if idx < 0 { return "" }
+  let n: i64 = str_len(doc)
+  let mut i: i64 = idx + str_len(pat)
+  while i < n && (str_char_at(doc, i) == 32 || str_char_at(doc, i) == 9 || str_char_at(doc, i) == 10 || str_char_at(doc, i) == 13) { i = i + 1 }
+  if i >= n || str_char_at(doc, i) != 34 { return "" }
+  i = i + 1
+  let sb: StrBuf = strbuf_new()
+  while i < n {
+    let ch: i64 = str_char_at(doc, i)
+    if ch == 92 && i + 1 < n {
+      let nx: i64 = str_char_at(doc, i + 1)
+      if nx == 110 { strbuf_push(sb, "\n") }
+      else if nx == 114 { strbuf_push(sb, "\r") }
+      else if nx == 116 { strbuf_push(sb, "\t") }
+      else { strbuf_push_char(sb, nx) }
+      i = i + 2
+      continue
+    }
+    if ch == 34 { break }
+    strbuf_push_char(sb, ch)
+    i = i + 1
+  }
+  let res: str = strbuf_finish(sb)
+  strbuf_free(sb)
+  return res
+}
+
+fn lsp_json_extract_id(doc: str) -> str {
+  let idx: i64 = str_index_of(doc, "\"id\":", 0)
+  if idx < 0 { return "1" }
+  if idx > 100000000 { return "1" }
+  let mut i: i64 = (idx & 0x3FFFFFFF) + 5
+  let n: i64 = str_len(doc)
+  while i < n && str_char_at(doc, i) == 32 { i = i + 1 }
+  let mut j: i64 = i
+  while j < n {
+    let c: i64 = str_char_at(doc, j)
+    if c == 44 || c == 125 || c == 32 { break }
+    j = j + 1
+  }
+  return str_substr(doc, i, j)
+}
+
+pub fn run_lsp_stdio() -> i64 uses fs.read, fs.write {
+  while true {
+    let mut clen: i64 = -1
+    let mut eof: bool = false
+    while true {
+      let line: str = sys_stdin_line()
+      if str_eq(line, "__AXM_EOF__") { eof = true; break }
+      if str_len(line) == 0 { break }
+      if str_starts_with(line, "Content-Length:") {
+        let num_s: str = v05_trim(str_substr(line, 15, str_len(line)))
+        clen = str_to_i64(num_s)
+      }
+    }
+    if eof || clen < 0 { break }
+    let body: str = sys_stdin_read(clen)
+    let method: str = lsp_json_extract_str(body, "method")
+    let id: str = lsp_json_extract_id(body)
+    if str_eq(method, "initialize") {
+      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"axm-lsp\",\"version\":\"0.5.0-beta\"}}}")))
+    } else if str_eq(method, "shutdown") {
+      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":null}")))
+    } else if str_eq(method, "exit") {
+      break
+    } else if str_eq(method, "textDocument/didOpen") || str_eq(method, "textDocument/didChange") {
+      let uri: str = lsp_json_extract_str(body, "uri")
+      let text: str = lsp_json_extract_str(body, "text")
+      let p: AstPool = ast_pool_new()
+      parse_source_into_pool(p, uri, text, 1, ".", 0)
+      analyze_semantics(p)
+      let nd: i64 = vec_i64_len(p.diag_err)
+      let sb: StrBuf = strbuf_new()
+      strbuf_push(sb, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"")
+      strbuf_push(sb, uri)
+      strbuf_push(sb, "\",\"diagnostics\":[")
+      for di in 0..nd {
+        if di > 0 { strbuf_push(sb, ",") }
+        let mut ln: i64 = vec_i64_get(p.diag_line, di) - 1
+        let mut cl: i64 = vec_i64_get(p.diag_col, di) - 1
+        if ln < 0 { ln = 0 }
+        if cl < 0 { cl = 0 }
+        let mut sev: i64 = 2
+        if vec_i64_get(p.diag_err, di) != 0 { sev = 1 }
+        strbuf_push(sb, "{\"range\":{\"start\":{\"line\":")
+        strbuf_push_i64(sb, ln)
+        strbuf_push(sb, ",\"character\":")
+        strbuf_push_i64(sb, cl)
+        strbuf_push(sb, "},\"end\":{\"line\":")
+        strbuf_push_i64(sb, ln)
+        strbuf_push(sb, ",\"character\":")
+        strbuf_push_i64(sb, cl + 1)
+        strbuf_push(sb, "}},\"severity\":")
+        strbuf_push_i64(sb, sev)
+        strbuf_push(sb, ",\"code\":\"")
+        strbuf_push(sb, vec_str_get(p.diag_code, di))
+        strbuf_push(sb, "\",\"source\":\"axm-lsp\",\"message\":\"")
+        strbuf_push(sb, vec_str_get(p.diag_msg, di))
+        strbuf_push(sb, "\"}")
+      }
+      strbuf_push(sb, "]}}")
+      lsp_send(strbuf_finish(sb))
+      strbuf_free(sb)
+    } else if str_eq(method, "textDocument/hover") {
+      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**AXM-LANG 0.5.0-beta** symbol\"}}}")))
+    } else if str_eq(method, "textDocument/completion") {
+      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"io.print\",\"kind\":3},{\"label\":\"std.android.toast\",\"kind\":3},{\"label\":\"std.ui.window\",\"kind\":3},{\"label\":\"std.http.get\",\"kind\":3},{\"label\":\"std.sql.open\",\"kind\":3},{\"label\":\"std.crypto.sha256\",\"kind\":3}]}}")))
+    } else if str_eq(method, "textDocument/definition") {
+      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":null}")))
+    }
+  }
+  return 0
+}

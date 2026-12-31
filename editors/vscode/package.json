@@ -1,0 +1,23 @@
+{
+  "name": "axm-lang",
+  "displayName": "AXM-LANG",
+  "description": "Syntax highlighting and axm-lsp integration for AXM-LANG 0.5.0-beta",
+  "version": "0.5.0",
+  "publisher": "axm-lang",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [{
+      "id": "axm",
+      "aliases": ["AXM", "axm"],
+      "extensions": [".axm"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "axm",
+      "scopeName": "source.axm",
+      "path": "./axm.tmLanguage.json"
+    }]
+  }
+}

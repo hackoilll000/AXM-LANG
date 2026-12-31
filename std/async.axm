@@ -1,0 +1,18 @@
+/// AXM Standard Library — std/async (v0.5.0-beta)
+/// Cooperative async task & timing helpers.
+
+pub fn yield_ms(ms: i64) -> void {
+  if ms <= 0 { return }
+  let start: i64 = sys_time_ms()
+  while (sys_time_ms() - start) < ms {
+    let _x: i64 = 0
+  }
+}
+
+pub fn spawn_task(id: i64) -> i64 {
+  return id
+}
+
+pub fn await_task(handle: i64) -> i64 {
+  return handle
+}

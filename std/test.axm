@@ -1,0 +1,65 @@
+/// AXM Standard Library — std/test (v0.5.0-beta)
+/// Deterministic test doubles (MemFs, NetOffline, FixedClock) and shrinking helpers.
+
+pub struct MemFs {
+  keys: VecStr,
+  vals: VecStr,
+  idx: HashMapStrI64,
+}
+
+pub struct NetOffline {
+  blocked_calls: i64,
+}
+
+pub struct FixedClock {
+  now_ms: i64,
+}
+
+pub fn memfs_new() -> MemFs {
+  return MemFs {
+    keys: vec_str_new(),
+    vals: vec_str_new(),
+    idx: map_str_i64_new(),
+  }
+}
+
+pub fn memfs_write(fs: MemFs, path: str, data: str) -> void {
+  if map_str_i64_has(fs.idx, path) {
+    vec_str_set(fs.vals, map_str_i64_get(fs.idx, path), data)
+    return
+  }
+  let pos: i64 = vec_str_len(fs.keys)
+  vec_str_push(fs.keys, path)
+  vec_str_push(fs.vals, data)
+  map_str_i64_set(fs.idx, path, pos)
+}
+
+pub fn memfs_read(fs: MemFs, path: str) -> str {
+  if !map_str_i64_has(fs.idx, path) { return "" }
+  return vec_str_get(fs.vals, map_str_i64_get(fs.idx, path))
+}
+
+pub fn memfs_exists(fs: MemFs, path: str) -> bool {
+  return map_str_i64_has(fs.idx, path)
+}
+
+pub fn net_offline() -> NetOffline {
+  return NetOffline { blocked_calls: 0 }
+}
+
+pub fn net_offline_get(url: str) -> str {
+  return ""
+}
+
+pub fn fixed_clock(ms: i64) -> FixedClock {
+  return FixedClock { now_ms: ms }
+}
+
+pub fn clock_now(c: FixedClock) -> i64 {
+  return c.now_ms
+}
+
+pub fn shrink_i64(failing: i64, target: i64) -> i64 {
+  if failing == target { return target }
+  return target + ((failing - target) / 2)
+}

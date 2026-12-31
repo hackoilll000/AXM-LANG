@@ -799,6 +799,27 @@ fn collect_eff_stmts(p: AstPool, start: i64, cnt: i64, callees: VecStr, seen_c: 
   }
 }
 
+fn is_declared_identifier(p: AstPool, ctx: SemaCtx, var_types: HashMapStrI64, nm: str) -> bool {
+  if map_str_i64_has(var_types, nm) { return true }
+  if map_str_i64_has(ctx.fn_param_counts, nm) { return true }
+  if str_eq(nm, "_") || str_eq(nm, "true") || str_eq(nm, "false") || str_eq(nm, "None") || str_eq(nm, "none") || str_eq(nm, "Some") || str_eq(nm, "Ok") || str_eq(nm, "Err") || str_eq(nm, "self") || str_eq(nm, "io") || str_eq(nm, "std") || str_eq(nm, "fs") || str_eq(nm, "sys") || str_eq(nm, "net") || str_eq(nm, "crypto") || str_eq(nm, "math") || str_eq(nm, "ui") || str_eq(nm, "android") || str_eq(nm, "web") || str_eq(nm, "http") || str_eq(nm, "json") || str_eq(nm, "sql") || str_eq(nm, "async") || str_eq(nm, "test") || str_eq(nm, "Option") || str_eq(nm, "Result") || str_eq(nm, "MemFs") || str_eq(nm, "NetOffline") || str_eq(nm, "FixedClock") { return true }
+  let nd: i64 = vec_i64_len(p.d_kind)
+  for di in 0..nd {
+    let dk: i64 = vec_i64_get(p.d_kind, di)
+    if (dk == dk_struct() || dk == dk_enum() || dk == dk_fn() || dk == dk_extern_fn() || dk == dk_generic_fn() || dk == dk_generic_struct() || dk == dk_trait() || dk == dk_type_ref() || dk == dk_const()) && str_eq(vec_str_get(p.d_s1, di), nm) {
+      return true
+    }
+    if dk == dk_enum() {
+      let vs: i64 = vec_i64_get(p.d_a, di)
+      let vc: i64 = vec_i64_get(p.d_b, di)
+      for vi in 0..vc {
+        if str_eq(vec_str_get(p.str_a, vs + vi), nm) { return true }
+      }
+    }
+  }
+  return false
+}
+
 fn check_expr_sema(
   ctx: SemaCtx, eid: i64, file: str, tainted: HashMapStrI64,
   const_ok: HashMapStrI64, const_val: HashMapStrI64,
@@ -814,6 +835,9 @@ fn check_expr_sema(
 
   if k == ek_ident() {
     let nm: str = vec_str_get(p.e_s1, eid)
+    if !is_declared_identifier(p, ctx, var_types, nm) {
+      add_diag(p, "AXM-TYPE-101", str_concat("Undeclared identifier '", str_concat(nm, "'")), file, ln, cl, 1)
+    }
     if map_str_i64_get(moved, nm) != 0 {
       add_diag(p, "AXM-MEM-301", str_concat("Use of moved value '", str_concat(nm, "'.")), file, ln, cl, 1)
     }
@@ -887,6 +911,12 @@ fn check_expr_sema(
     check_match_exhaustiveness(p, scrut, astart, acnt, file, ln, cl, var_types, var_type_pool)
     for ai in 0..acnt {
       let arm: i64 = vec_i64_get(p.list_idx, astart + ai)
+      let bind_nm: str = vec_str_get(p.s_s2, arm)
+      if str_len(bind_nm) > 0 {
+        let btidx: i64 = vec_str_len(var_type_pool)
+        vec_str_push(var_type_pool, "i64")
+        map_str_i64_set(var_types, bind_nm, btidx)
+      }
       let ae: i64 = vec_i64_get(p.s_a, arm)
       if ae >= 0 {
         check_expr_sema(ctx, ae, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
@@ -1338,6 +1368,13 @@ fn check_stmts_sema(
       check_match_exhaustiveness(p, scrut, astart, acnt, file, sln, scl, var_types, var_type_pool)
       for ai in 0..acnt {
         let arm: i64 = vec_i64_get(p.list_idx, astart + ai)
+        let bind_nm: str = vec_str_get(p.s_s2, arm)
+        if str_len(bind_nm) > 0 {
+          vec_str_push(all_keys, bind_nm)
+          let btidx: i64 = vec_str_len(var_type_pool)
+          vec_str_push(var_type_pool, "i64")
+          map_str_i64_set(var_types, bind_nm, btidx)
+        }
         let ae: i64 = vec_i64_get(p.s_a, arm)
         if ae >= 0 {
           check_expr_sema(ctx, ae, file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
@@ -1375,6 +1412,13 @@ fn check_stmts_sema(
     if k == sk_for() {
       check_expr_sema(ctx, vec_i64_get(p.s_a, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
       check_expr_sema(ctx, vec_i64_get(p.s_b, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
+      let f_iter: str = vec_str_get(p.s_s1, sid)
+      if str_len(f_iter) > 0 {
+        vec_str_push(all_keys, f_iter)
+        let ftidx: i64 = vec_str_len(var_type_pool)
+        vec_str_push(var_type_pool, "i64")
+        map_str_i64_set(var_types, f_iter, ftidx)
+      }
       let outer_n: i64 = vec_str_len(all_keys)
       let outer_live: VecStr = vec_str_new()
       let seen_o: HashMapStrI64 = map_str_i64_new()
@@ -1403,6 +1447,12 @@ fn check_stmts_sema(
       check_expr_sema(ctx, vec_i64_get(p.s_b, sid), file, tainted, const_ok, const_val, moved, linear_vars, lin_state, var_types, var_type_pool, active_effects)
       let p_iter: str = vec_str_get(p.s_s1, sid)
       let p_rspec: str = vec_str_get(p.s_s2, sid)
+      if str_len(p_iter) > 0 {
+        vec_str_push(all_keys, p_iter)
+        let ptidx: i64 = vec_str_len(var_type_pool)
+        vec_str_push(var_type_pool, "i64")
+        map_str_i64_set(var_types, p_iter, ptidx)
+      }
       let red_vars: HashMapStrI64 = map_str_i64_new()
       let rn: i64 = str_len(p_rspec)
       let mut ri: i64 = 0

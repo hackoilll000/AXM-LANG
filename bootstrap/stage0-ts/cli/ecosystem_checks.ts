@@ -886,6 +886,7 @@ pub fn main() -> i32 uses sys.proc {
       const stage0 = compileAxm(mainSrc, shToml, 'compiler_axm/main.axm', {
         fileExists: makeExists(mainPath),
         readFile: makeReader(mainPath),
+        isExpandedAudit: true,
       });
       assert(stage0.success, `Stage-0 compile of compiler_axm/main.axm failed: ${JSON.stringify(stage0.diagnostics)}`);
 

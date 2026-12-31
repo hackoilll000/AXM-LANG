@@ -1,22 +1,25 @@
-# AXM-LANG v9.0 SOVEREIGN SELF-HOST — LLM Quick Index
-> Self-hosting zero-trust systems & hardware language (`axmc` written in pure `.axm`, bit-exact 3-stage bootstrap, zero Node/JS deps). Proof-driven BCE, portable SIMD (`f64x4`/`f32x8`/`i32x8`), Linux `epoll` HTTP/1.1, E-Graph FMA/CSE/LICM, loop fusion, 32x32 tiling, SoA, BitSet, ChanI64, `@compute`, C11/LLVM IR/Web/WGSL/SV. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
+# AXM-LANG 0.5.0-beta — Universal AI-First App, Web & Systems Toolchain
+> Standalone native self-hosted compiler (`axmc` in pure `.axm`, bit-exact 3-stage bootstrap, zero Node.js/JS deps). Packages signed Android `.apk` (zero Gradle/Java), WebAssembly 1.0 bundles (`dist/web/`), iOS `.app` bundles, Desktop X11 GUI binaries, and zero-libc native ELF64 executables. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
 
-## Single Source of Truth (Read First)
-- [Language Spec (<3.5k tokens)](docs/AXM_LLM_SPEC.md): Verified v9.0 syntax, builtins, matrix, Top 15 AI Mistakes.
-- [Formal EBNF Grammar](docs/axm_grammar.ebnf) · [Agent Rules](AGENTS.md) · [Remediation Guide](docs/AXM_SKILL.md)
+## Single Source of Truth
+- [Agent Guide](AGENTS.md) · [Skill File](skills/axm-lang/SKILL.md) · [Language Spec](docs/AXM_LLM_SPEC.md) · [Grammar](docs/axm_grammar.ebnf)
 
-## v9.0 Self-Hosted Compiler & Runtime
-- Self-hosted compiler (`compiler_axm/`): `axmc check|build|run|version`, 308 KB standalone C11 binary, bit-exact `stage2.c == stage3.c`
-- OS & strings: `std/sys.axm` (`sys.proc` gated), `StrBuf`, `str_char_at`, `str_substr`, `str_concat`, `str_index_of`, `i64_to_str`
-- Optimizer & DS: BCE, `f64x4`/`f32x8`/`i32x8`, `async_http_serve_n`, `BitSet`, `ChanI64`, `soa_alloc<T>(n)`, `region {}`, `impl`, `?`
+## AI-Agent Introspection & Commands
+- `axmc guide [topic|list]` (`syntax`, `enums`, `ownership`, `apk`, `web`, `ui`, `android`, `http`, `ffi`, `pitfalls`, `cli`)
+- `axmc show --sig <symbol>` (exact signature lookup)
+- `axmc map <glob>` (e.g., `axmc map 'std.android.*'`, `axmc map 'std.ui.*'`)
+- `axmc check <file.axm> --error-format=json` (strict JSON diagnostics with line/col/code/hint)
+- `axmc test <file.axm> --json` (native unit + property test runner with `std/test`)
+- `axmc new <apk|web|api|desktop|cli> <name>`
+- `axmc lsp` (JSON-RPC 2.0 stdio LSP server)
+- `axmc pkg add github.com/<owner>/<repo>@<tag>` (SHA-256 pinned in `axm.lock`)
+
+## Universal App Packagers
+- `axmc build --apk [--keystore=<pem>]` -> `dist/<name>.apk` (binary AXML, `classes.dex`, 4KB-aligned `lib/arm64-v8a/libaxm_app.so`, APK v1 signature)
+- `axmc build --web` -> `dist/web/{app.wasm, index.html, axm_web_runtime.js (<4 KB)}`
+- `axmc build --ios` -> `dist/ios/<Name>.app/{Info.plist, libaxm_app.a, AxmUIKitShim.m}`
+- `axmc build --desktop` -> GUI binary (`dlopen("libX11.so.6")`, headless-safe)
+- `axmc build <file.axm> --target=native-x64 --release` (zero-libc ELF64) | `--release-unchecked`
 
 ## Standard Library (`std/`)
-- `core`, `math`, `str`, `anim`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `async_net` (`net`), `fs`, `net`, `json`, `sys` (`sys.proc`)
-
-## Examples & Benchmarks
-- [20-Example Cookbook](examples/cookbook/README.md) · [Benchmarks](docs/BENCHMARKS.md) (`6/6` sweep vs C & C++20; 11.5–19.1x faster compile via `axmc`)
-
-## Fast CLI Loop
-- Check: `npm run axm -- check <f.axm> --format=json` (or `./build/axmc_stage2 check <f.axm>`)
-- Build: `npm run axm -- build <f.axm> --target=native|llvm|c11|web|wgsl|sv --release [-g] [--no-cache] --out=<out>`
-- Bootstrap & Test: `npm run bootstrap` (3-stage SHA-256 verification) · `npm run axm -- test` · `axm lsp` · `axm pkg`
+- `core`, `math`, `str`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `fs`, `net`, `sys`, `json`, `sql` (`dlopen libsqlite3.so.0`), `http`, `crypto` (`sha256`, `hmac_sha256`, `csprng_u64`), `async`, `ui`, `android`, `web`, `test` (`MemFs`, `NetOffline`, `FixedClock`)

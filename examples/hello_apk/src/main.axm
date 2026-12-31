@@ -1,0 +1,22 @@
+/// AXM-LANG 0.5.0-beta — Showcase Android APK App (zero Java/Kotlin/Gradle)
+pub fn JNI_OnLoad(vm: i64, reserved: i64) -> i64 {
+  return 65542
+}
+
+pub fn ANativeActivity_onCreate(activity: i64, saved_state: i64, saved_size: i64) -> i64 {
+  return 0
+}
+
+pub fn add_numbers(a: i64, b: i64) -> i64 {
+  return a + b
+}
+
+pub fn main() -> i32 {
+  let r: i64 = add_numbers(20, 22)
+  io.print("hello_apk ready: {r}")
+  return 0
+}
+
+test "hello_apk add_numbers" {
+  assert_eq(add_numbers(20, 22), 42)
+}

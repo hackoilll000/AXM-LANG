@@ -1,0 +1,18 @@
+/// AXM-LANG 0.5.0-beta — Showcase REST API + SQLite3 + JSON + Crypto
+import "std/json"
+import "std/sql"
+import "std/crypto"
+import "std/http"
+
+pub fn main() -> i32 uses fs.read, fs.write, crypto {
+  let db: i64 = open(":memory:")
+  let rc1: i64 = exec(db, "CREATE TABLE items (id INTEGER PRIMARY KEY, qty INTEGER);")
+  let rc2: i64 = exec(db, "INSERT INTO items (qty) VALUES (42);")
+  let qty: i64 = query_i64(db, "SELECT qty FROM items WHERE id = 1;")
+  close(db)
+  let ok_json: bool = is_valid("{\"ok\":true,\"qty\":42}")
+  let h: str = digest_sha256("axm")
+  let hm: str = digest_hmac_sha256("key", "axm")
+  io.print("rc1={rc1} rc2={rc2} qty={qty} json={ok_json} sha={h} hmac={hm}")
+  return 0
+}

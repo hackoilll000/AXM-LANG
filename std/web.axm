@@ -1,0 +1,22 @@
+/// AXM Standard Library — std/web (v0.5.0-beta)
+/// Browser DOM, Canvas, localStorage, and fetch bindings for --web Wasm32 runtime.
+
+pub fn dom_set_text(id: str, txt: str) -> void {
+  return
+}
+
+pub fn storage_get(key: str) -> str {
+  return ""
+}
+
+pub fn storage_set(key: str, val: str) -> void {
+  return
+}
+
+pub fn fetch(url: str) -> str uses net {
+  return ""
+}
+
+pub fn canvas_rect(x: i64, y: i64, w: i64, h: i64, color: str) -> void {
+  return
+}

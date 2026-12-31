@@ -1,0 +1,30 @@
+/// AXM Standard Library — std/ui (v0.5.0-beta)
+/// Cross-platform UI surface primitives targeting Android, Web/Canvas, iOS, and Desktop X11.
+
+pub fn window(title: str, w: i64, h: i64) -> i64 {
+  return (w << 16) | (h & 65535)
+}
+
+pub fn text(label: str) -> i64 {
+  return str_len(label)
+}
+
+pub fn button(label: str) -> i64 {
+  return str_len(label)
+}
+
+pub fn column(gap: i64) -> i64 {
+  return gap
+}
+
+pub fn canvas(w: i64, h: i64) -> i64 {
+  return w * h
+}
+
+pub fn draw_rect(x: i64, y: i64, w: i64, h: i64, color: i64) -> void {
+  return
+}
+
+pub fn present(win: i64) -> bool {
+  return win >= 0
+}

@@ -1,0 +1,18 @@
+/// AXM Standard Library — std/crypto (v0.5.0-beta)
+/// Real FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, constant-time compare, and /dev/urandom CSPRNG.
+
+pub fn digest_sha256(msg: str) -> str uses crypto {
+  return sha256(msg)
+}
+
+pub fn digest_hmac_sha256(key: str, msg: str) -> str {
+  return hmac_sha256(key, msg)
+}
+
+pub fn constant_time_eq(a: str, b: str) -> bool {
+  return ct_eq(a, b)
+}
+
+pub fn csprng_next() -> i64 uses crypto {
+  return csprng_u64()
+}

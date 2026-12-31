@@ -218,7 +218,7 @@ fn parse_postfix(p: AstPool, t: LexerTokens, file: str, allow_struct: i64) -> i6
   while peek_kind(t, 0) != tk_eof() {
     let same_line: bool = cur_line(t) == prev_line(t)
 
-    if at_text(t, ".") {
+    if at_text(t, ".") || at_text(t, "::") {
       let ln: i64 = cur_line(t)
       let cl: i64 = cur_col(t)
       advance(t)
@@ -918,6 +918,12 @@ fn resolve_import_path(cur_dir: str, entry_dir: str, target: str) -> str uses fs
   if fs_exists(norm) { return norm }
   let p3: str = sys_path_join("std", norm)
   if fs_exists(p3) { return p3 }
+  let p4: str = sys_path_join("..", norm)
+  if fs_exists(p4) { return p4 }
+  let p5: str = sys_path_join("../..", norm)
+  if fs_exists(p5) { return p5 }
+  let p6: str = sys_path_join("../../std", norm)
+  if fs_exists(p6) { return p6 }
   return norm
 }
 

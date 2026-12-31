@@ -1,0 +1,18 @@
+/// AXM-LANG 0.5.0-beta — Showcase WebAssembly 1.0 App
+pub fn add(a: i64, b: i64) -> i64 {
+  return a + b
+}
+
+pub fn fib(n: i64) -> i64 {
+  if n <= 1 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+pub fn main() -> i32 {
+  return 0
+}
+
+test "hello_web fib" {
+  assert_eq(fib(10), 55)
+  assert_eq(add(20, 22), 42)
+}

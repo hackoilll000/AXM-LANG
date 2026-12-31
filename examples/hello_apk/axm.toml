@@ -1,0 +1,21 @@
+[app]
+name = "hello_apk"
+id = "com.axm.hello"
+version = "0.5.0"
+version_code = 1
+entry = "src/main.axm"
+
+[android]
+min_sdk = 24
+target_sdk = 34
+abis = ["arm64-v8a"]
+permissions = ["INTERNET", "REQUEST_INSTALL_PACKAGES"]
+
+[ios]
+bundle_id = "com.axm.hello"
+
+[capabilities]
+fs.read = ["*"]
+fs.write = ["*"]
+net = true
+crypto = true
