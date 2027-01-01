@@ -1,5 +1,6 @@
-/// AXM Standard Library — std/sql (v0.5.0-beta)
-/// Real SQLite3 bindings via runtime dlopen("libsqlite3.so.0") — zero dev headers required.
+/// AXM Standard Library — std/sql (v0.5.1-beta)
+/// Cross-platform SQLite3 bindings (libsqlite3.so.0/libsqlite3.so, libsqlite3.dylib, sqlite3.dll)
+/// with text/JSON row queries and parameterized '?' prepared statements.
 
 pub fn open(path: str) -> i64 uses fs.read, fs.write {
   return sql_open(path)
@@ -11,6 +12,50 @@ pub fn exec(db: i64, sql: str) -> i64 {
 
 pub fn query_i64(db: i64, sql: str) -> i64 {
   return sql_query_i64(db, sql)
+}
+
+pub fn query_str(db: i64, sql: str) -> str {
+  return sql_query_str(db, sql)
+}
+
+pub fn query_rows_json(db: i64, sql: str) -> str {
+  return sql_query_rows_json(db, sql)
+}
+
+pub fn stmt_prepare(db: i64, sql: str) -> i64 {
+  return sql_stmt_prepare(db, sql)
+}
+
+pub fn stmt_bind_str(stmt: i64, idx: i64, val: str) -> i64 {
+  return sql_stmt_bind_str(stmt, idx, val)
+}
+
+pub fn stmt_bind_i64(stmt: i64, idx: i64, val: i64) -> i64 {
+  return sql_stmt_bind_i64(stmt, idx, val)
+}
+
+pub fn stmt_step(stmt: i64) -> i64 {
+  return sql_stmt_step(stmt)
+}
+
+pub fn stmt_col_str(stmt: i64, col: i64) -> str {
+  return sql_stmt_col_str(stmt, col)
+}
+
+pub fn stmt_col_i64(stmt: i64, col: i64) -> i64 {
+  return sql_stmt_col_i64(stmt, col)
+}
+
+pub fn stmt_finalize(stmt: i64) -> void {
+  sql_stmt_finalize(stmt)
+}
+
+pub fn last_insert_rowid(db: i64) -> i64 {
+  return sql_last_insert_rowid(db)
+}
+
+pub fn changes(db: i64) -> i64 {
+  return sql_changes(db)
 }
 
 pub fn escape_literal(v: str) -> str {

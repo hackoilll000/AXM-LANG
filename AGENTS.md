@@ -1,8 +1,8 @@
-# AGENTS.md — AI-Agent Engineering Guide for AXM-LANG 0.5.0-beta
+# AGENTS.md — AI-Agent Engineering Guide for AXM-LANG 0.5.1-beta
 
 **Creator:** AYUSH MONDAL (`YT: TRB FIREOPS`) · **License:** Apache-2.0
 
-This repository hosts **AXM-LANG 0.5.0-beta ("Universal AI-First App, Web & Systems Toolchain")**, a self-hosted zero-trust language that compiles pure `.axm` source into **signed Android `.apk` files, WebAssembly 1.0 bundles, iOS `.app` bundles, Desktop GUI binaries, and zero-libc native ELF64 executables** with zero Gradle, Java, Node.js, or Chromium dependencies.
+This repository hosts **AXM-LANG 0.5.1-beta ("Universal AI-First App, Web & Systems Toolchain")**, a self-hosted zero-trust language that compiles pure `.axm` source into **v1+v2 signed Android `.apk` files, WebAssembly 1.0 bundles, iOS `.app` bundles, Desktop GUI binaries, and zero-libc native ELF64 executables** with zero Gradle, Java, Node.js, or Chromium dependencies.
 
 ## First-Try Rules (Read Before Writing `.axm`)
 1. Run `axmc guide list`, `axmc show --sig <sym>`, or `axmc map 'std.ui.*'` before guessing APIs.
@@ -12,7 +12,7 @@ This repository hosts **AXM-LANG 0.5.0-beta ("Universal AI-First App, Web & Syst
 5. `str_substr(s, start, end)` uses an **exclusive** end index.
 
 ## Universal Build Commands
-- **Android APK:** `axmc build --apk [--keystore=<pem>]` -> `dist/<name>.apk`
+- **Android APK (v1 + v2):** `axmc build --apk [--keystore=<pem>]` -> `dist/<name>.apk`
 - **Web / Wasm32:** `axmc build --web` -> `dist/web/{app.wasm, index.html, axm_web_runtime.js}`
 - **iOS Bundle:** `axmc build --ios` -> `dist/ios/<Name>.app/{Info.plist, libaxm_app.a, AxmUIKitShim.m}`
 - **Desktop GUI:** `axmc build --desktop` -> `dist/<name>` (X11 via `dlopen("libX11.so.6")`, headless-safe)
@@ -26,4 +26,4 @@ This repository hosts **AXM-LANG 0.5.0-beta ("Universal AI-First App, Web & Syst
 ## Iron Rule — NEVER Weaken Contracts or Broaden Permissions
 - Fix the **implementation** when `AXM-TYPE-101`, `AXM-ARITH-001`, `AXM-SEC-201/202/203`, `AXM-MEM-301/302`, `AXM-CAP-001`, or `AXM-EFF-501` fires.
 - Never delete/loosen `require`/`ensure`/`invariant`, never set `allow_unsafe = true` to silence an error, and never emit stubs or fake hashes.
-- Never run hand-rolled unaudited crypto for TLS; use system TLS libraries via `dlopen` or browser `fetch`.
+- Never run hand-rolled unaudited crypto for TLS; use system TLS libraries (`libssl.so.3`/`libssl.so.1.1`, `libssl.dylib`/`libcrypto.dylib`, `winhttp.dll`/`secur32.dll`) via dynamic loading or browser `fetch`.

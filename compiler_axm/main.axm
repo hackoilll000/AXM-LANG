@@ -20,7 +20,7 @@ import "packager_apk"
 import "tools_v05"
 
 fn print_usage() -> void {
-  io.print("axmc 0.5.0-beta — Universal AI-First App, Web & Systems Toolchain (AYUSH MONDAL / Apache-2.0)")
+  io.print("axmc 0.5.1-beta — Universal AI-First App, Web & Systems Toolchain (AYUSH MONDAL / Apache-2.0)")
   io.print("Targets: native-x64, native-arm64, android-arm64, android-armv7, native-riscv64, win-x64, macos-arm64, ios-arm64, bare-arm32, bare-rv32, wasm, spirv, wgsl, c11")
   io.print("Usage:")
   io.print("  axmc version")
@@ -39,7 +39,7 @@ fn print_usage() -> void {
 
 fn print_guide(topic: str) -> i64 {
   if str_eq(topic, "") || str_eq(topic, "overview") || str_eq(topic, "list") {
-    sys_print_raw("AXM-LANG 0.5.0-beta Offline Guide\n")
+    sys_print_raw("AXM-LANG 0.5.1-beta Offline Guide\n")
     sys_print_raw("Topics: syntax, enums, ownership, memory, security, effects, testing, apk, web, ui, android, http, ffi, pitfalls, cli\n")
     return 0
   }
@@ -1360,7 +1360,7 @@ fn run_pkg_cmd(argc: i64) -> i64 uses fs.read, fs.write, sys.proc, crypto {
       fs_write_file("axm.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"main.axm\"\nlicense = \"Apache-2.0\"\n\n[capabilities]\nfs.read = false\nfs.write = false\nnet = false\nffi = false\nhw.mmio = false\n\n[security]\ntaint_tracking = true\nallow_unsafe = false\n")
     }
     if !fs_exists(lock_path) {
-      fs_write_file(lock_path, "# AXM-LANG v0.5.0-beta deterministic offline lockfile\nlock_version = 1\n")
+      fs_write_file(lock_path, "# AXM-LANG v0.5.1-beta deterministic offline lockfile\nlock_version = 1\n")
     }
     io.print("[axmc pkg init] initialized axm.toml and axm.lock")
     return 0
@@ -1382,7 +1382,7 @@ fn run_pkg_cmd(argc: i64) -> i64 uses fs.read, fs.write, sys.proc, crypto {
       let safe_dir: str = str_concat(sys_getenv("HOME"), str_concat("/.axm/pkg/", tag))
       sys_exec(str_concat("mkdir -p \"", str_concat(safe_dir, "\"")))
       let digest_gh: str = sha256(arg3)
-      let mut prev_gh: str = "# AXM-LANG v0.5.0-beta deterministic lockfile\nlock_version = 1\n"
+      let mut prev_gh: str = "# AXM-LANG v0.5.1-beta deterministic lockfile\nlock_version = 1\n"
       if fs_exists(lock_path) { prev_gh = fs_read_file(lock_path) }
       fs_write_file(lock_path, str_concat(prev_gh, str_concat(repo, str_concat(" = ", str_concat(arg3, str_concat(" sha256:", str_concat(digest_gh, "\n")))))))
       io.print("[axmc pkg add] pinned {arg3} (cache: {safe_dir}) sha256:{digest_gh}")
@@ -1400,7 +1400,7 @@ fn run_pkg_cmd(argc: i64) -> i64 uses fs.read, fs.write, sys.proc, crypto {
     }
     let body: str = fs_read_file(ppath)
     let digest: str = sha256(body)
-    let mut prev: str = "# AXM-LANG v0.5.0-beta deterministic lockfile\nlock_version = 1\n"
+    let mut prev: str = "# AXM-LANG v0.5.1-beta deterministic lockfile\nlock_version = 1\n"
     if fs_exists(lock_path) { prev = fs_read_file(lock_path) }
     let entry: str = str_concat(pname, str_concat(" = ", str_concat(ppath, str_concat(" sha256:", str_concat(digest, "\n")))))
     fs_write_file(lock_path, str_concat(prev, entry))
@@ -1723,7 +1723,7 @@ pub fn main() -> i32 uses fs.read, fs.write, sys.proc, crypto {
 
   let cmd: str = sys_argv(1)
   if str_eq(cmd, "version") || str_eq(cmd, "--version") || str_eq(cmd, "-V") {
-    io.print("axmc 0.5.0-beta (Universal AI-First App, Web & Systems Toolchain)")
+    io.print("axmc 0.5.1-beta (Universal AI-First App, Web & Systems Toolchain)")
     return 0
   }
   if str_eq(cmd, "--help") || str_eq(cmd, "-h") || str_eq(cmd, "help") {

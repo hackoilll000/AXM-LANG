@@ -1,18 +1,35 @@
-/// AXM Standard Library — std/http (v0.5.0-beta)
-/// HTTP/1.1 client/server and system TLS hook (via dlopen libssl.so.3/libcrypto.so.3; never hand-rolled crypto).
+/// AXM Standard Library — std/http (v0.5.1-beta)
+/// Real HTTP/1.1 client/server with GET/POST/PUT/DELETE, custom headers, request body,
+/// and cross-platform system TLS loading (libssl.so.3/libssl.so.1.1, libssl.dylib, WinHTTP/Schannel).
+
+pub fn request(method: str, url: str, headers: str, body: str) -> str uses net {
+  return net_http_request(method, url, headers, body)
+}
 
 pub fn get(url: str) -> str uses net {
-  return net_http_get(url)
+  return net_http_request("GET", url, "", "")
 }
 
 pub fn post(url: str, body: str, content_type: str) -> str uses net {
-  return net_http_get(url)
+  let hdr: str = str_concat("Content-Type: ", content_type)
+  return net_http_request("POST", url, hdr, body)
+}
+
+pub fn put(url: str, body: str, content_type: str) -> str uses net {
+  let hdr: str = str_concat("Content-Type: ", content_type)
+  return net_http_request("PUT", url, hdr, body)
+}
+
+pub fn delete(url: str) -> str uses net {
+  return net_http_request("DELETE", url, "", "")
 }
 
 pub fn status_line(code: i64) -> str {
   if code == 200 { return "HTTP/1.1 200 OK" }
   if code == 201 { return "HTTP/1.1 201 Created" }
+  if code == 204 { return "HTTP/1.1 204 No Content" }
   if code == 400 { return "HTTP/1.1 400 Bad Request" }
+  if code == 401 { return "HTTP/1.1 401 Unauthorized" }
   if code == 404 { return "HTTP/1.1 404 Not Found" }
   return "HTTP/1.1 500 Internal Server Error"
 }

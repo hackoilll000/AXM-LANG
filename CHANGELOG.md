@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [0.5.1-beta] - 2026-12-31
+### Fixed & Hardened
+- **Real `std/http.axm` (`GET`/`POST`/`PUT`/`DELETE` + Headers + Cross-Platform TLS):**
+  - Added `net_http_request(method, url, headers, body) -> str` to the C11/AXM runtime (`compiler_axm/codegen_c11.axm` + `bootstrap/stage0-ts/axm/codegen.ts` + `sema.ts`) using `libcurl` (`CURLOPT_CUSTOMREQUEST`, `CURLOPT_HTTPHEADER`, `CURLOPT_POSTFIELDS`, `CURLOPT_POSTFIELDSIZE`, `CURLOPT_FOLLOWLOCATION`).
+  - Wired `http.request`, `http.get`, `http.post`, `http.put`, and `http.delete` directly to `net_http_request` so HTTP methods, `Content-Type`, `Content-Length`, custom headers, and request bodies are transmitted verbatim (fixes the `0.5.0-beta` bug where `http.post` ignored `body`/`content_type`).
+  - Added cross-platform system TLS library probing (`libssl.so.3`/`libssl.so.1.1`, `libssl.dylib`/`libcrypto.dylib`, `winhttp.dll`/`secur32.dll`) with zero hand-rolled TLS.
+- **Hardened `std/sql.axm` (Prepared Statements + Text/JSON Rows + Cross-Platform SQLite3):**
+  - Added `query_str`, `query_rows_json`, `stmt_prepare`, `stmt_bind_str`, `stmt_bind_i64`, `stmt_step`, `stmt_col_str`, `stmt_col_i64`, `stmt_finalize`, `last_insert_rowid`, and `changes`.
+  - Cross-platform SQLite3 loader probes `sqlite3.dll` (Windows), `libsqlite3.dylib` (macOS), and `libsqlite3.so.0` / `libsqlite3.so` (Linux).
+- **Android 11–16 APK Signature Scheme v2:**
+  - Upgraded `compiler_axm/packager_apk.axm` to emit a real `APK Sig Block 42` containing block ID `0x7109871a` with 1 MiB chunked SHA-256 digests over ZIP entries, central directory, and EOCD, signed with RSASSA-PKCS1-v1_5 SHA-256 (`0x0103`) reusing the same RSA keypair as v1.
+  - Added `X-Android-APK-Signed: 2` to `META-INF/CERT.SF` and updated EOCD `cd_off` while preserving v1 compatibility and 4096-byte page-aligned `STORED` `lib/arm64-v8a/libaxm_app.so`.
+  - Added strict standalone binary verifier `scripts/verify_apk_v2.py`.
+- **Installers, CI & Repo Hygiene:**
+  - Upgraded `install.sh` and `install.ps1` to work from any empty directory with OS/arch detection, GitHub Releases download + `SHA256SUMS.txt` verification, `--dry-run`, `--local-only`, and host-matched local `release/axmc` fallback.
+  - Added `.github/workflows/ci-release.yml` for multi-OS CI verification and release artifact publishing.
+  - Updated `.gitattributes` to mark `*.sh`, `*.ps1`, `install.sh`, `install.ps1`, and `scripts/**` as `linguist-vendored linguist-detectable=false`.
+
 ## [0.3.0-beta] - 2026-12-30
 ### Added
 - **Universal OS, Mobile & Bare-Metal Targets:**

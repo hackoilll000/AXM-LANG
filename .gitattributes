@@ -19,9 +19,15 @@
 *.wasm binary
 *.tar.gz binary
 *.zip binary
+*.apk binary
 
 # Keep AXM-LANG front and center in GitHub language statistics
 *.axm linguist-detectable=true
+*.sh linguist-vendored linguist-detectable=false
+*.ps1 linguist-vendored linguist-detectable=false
+install.sh linguist-vendored linguist-detectable=false
+install.ps1 linguist-vendored linguist-detectable=false
+scripts/** linguist-vendored linguist-detectable=false
 bootstrap/** linguist-vendored
 archive/** linguist-vendored
 public/** linguist-vendored

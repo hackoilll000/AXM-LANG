@@ -989,11 +989,11 @@ export function emitC11WithDiagnostics(
       if (name === 'map_i64_new') return 'AxmMapI64 *';
       if (name === 'map_i64_get' || name === 'map_i64_len') return 'int64_t';
       if (name === 'map_i64_has') return 'axm_bool';
-      if (name === 'fs_read_file' || name === 'net_http_get' || name === 'net_recv' || name === 'json_get_str' || name === 'json_get_val_as_str' || name === 'json_get_path_as_str') return 'const char *';
+      if (name === 'fs_read_file' || name === 'net_http_get' || name === 'net_http_request' || name === 'net_recv' || name === 'json_get_str' || name === 'json_get_val_as_str' || name === 'json_get_path_as_str' || name === 'sql_query_str' || name === 'sql_query_rows_json' || name === 'sql_stmt_col_str') return 'const char *';
       if (name === 'fs_write_file' || name === 'fs_write_u8_vec' || name === 'fs_chmod_exec' || name === 'fs_exists' || name === 'json_has_key' || name === 'json_has_path' || name === 'json_is_valid' || name === 'json_slice_is_valid' || name === 'json_slice_match_path') return 'axm_bool';
-      if (name === 'fs_file_size' || name === 'json_get_i64' || name === 'json_slice_scan_record' || name === 'json_slice_find_val_end' || name === 'i64_mulh' || name === 'u64_mulh' || name === 'u64_shr' || name === 'f64_str_to_bits') return 'int64_t';
+      if (name === 'fs_file_size' || name === 'json_get_i64' || name === 'json_slice_scan_record' || name === 'json_slice_find_val_end' || name === 'i64_mulh' || name === 'u64_mulh' || name === 'u64_shr' || name === 'f64_str_to_bits' || name === 'sql_open' || name === 'sql_exec' || name === 'sql_query_i64' || name === 'sql_stmt_prepare' || name === 'sql_stmt_bind_str' || name === 'sql_stmt_bind_i64' || name === 'sql_stmt_step' || name === 'sql_stmt_col_i64' || name === 'sql_last_insert_rowid' || name === 'sql_changes' || name === 'csprng_u64') return 'int64_t';
       if (name === 'fs_mmap_read') return 'AxmStrSlice';
-      if (name === 'fs_mmap_close' || name === 'io_write_slice' || name === 'io_write_byte' || name === 'io_write_i64' || name === 'io_flush') return 'void';
+      if (name === 'fs_mmap_close' || name === 'io_write_slice' || name === 'io_write_byte' || name === 'io_write_i64' || name === 'io_flush' || name === 'sql_stmt_finalize' || name === 'sql_close') return 'void';
       if (name === 'net_tcp_listen' || name === 'net_tcp_accept' || name === 'net_tcp_connect' || name === 'net_send' || name === 'net_tcp_close') return 'int32_t';
       if (name === 'result_ok_i64' || name === 'result_err_i64') return 'AxmResultI64';
       if (name === 'result_ok_f64' || name === 'result_err_f64') return 'AxmResultF64';
@@ -1452,6 +1452,22 @@ export function emitC11WithDiagnostics(
           if (fn === 'net_recv') return `axm_net_recv((int)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (size_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'net_tcp_close') return `axm_net_tcp_close((int)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'net_http_get') return `axm_net_http_get(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, (int)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'net_http_request') return `axm_net_http_request(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[3], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sql_open') return `axm_sql_open(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sql_exec') return `axm_sql_exec((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sql_query_i64') return `axm_sql_query_i64((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sql_query_str') return `axm_sql_query_str((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sql_query_rows_json') return `axm_sql_query_rows_json((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sql_stmt_prepare') return `axm_sql_stmt_prepare((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sql_stmt_bind_str') return `axm_sql_stmt_bind_str((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), ${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)})`;
+          if (fn === 'sql_stmt_bind_i64') return `axm_sql_stmt_bind_i64((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[2], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sql_stmt_step') return `axm_sql_stmt_step((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sql_stmt_col_str') return `axm_sql_stmt_col_str((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sql_stmt_col_i64') return `axm_sql_stmt_col_i64((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}), (int64_t)(${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sql_stmt_finalize') return `axm_sql_stmt_finalize((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sql_last_insert_rowid') return `axm_sql_last_insert_rowid((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sql_changes') return `axm_sql_changes((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
+          if (fn === 'sql_close') return `axm_sql_close((int64_t)(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}))`;
           if (fn === 'json_get_str') return `axm_json_get_str(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'json_get_i64') return `axm_json_get_i64(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
           if (fn === 'json_has_key') return `axm_json_has_key(${renderExprC(expr.args[0], localTypes, closureMap, preStmts, indent)}, ${renderExprC(expr.args[1], localTypes, closureMap, preStmts, indent)})`;
@@ -2316,8 +2332,10 @@ export function emitC11WithDiagnostics(
   const needJsonSlice = usesAny(['axm_json_slice_is_valid', 'axm_json_slice_match_path', 'axm_json_slice_scan_record', 'axm_json_slice_find_val_end']);
   const needNet = usesAny([
     'axm_net_tcp_listen', 'axm_net_tcp_accept', 'axm_net_tcp_connect',
-    'axm_net_send', 'axm_net_recv', 'axm_net_tcp_close', 'axm_net_http_get',
+    'axm_net_send', 'axm_net_recv', 'axm_net_tcp_close', 'axm_net_http_get', 'axm_net_http_request',
   ]);
+  const needHttpReq = uses('axm_net_http_request');
+  const needSql = usesAny(['axm_sql_open(', 'axm_sql_exec(', 'axm_sql_query_i64(', 'axm_sql_query_str(', 'axm_sql_query_rows_json(', 'axm_sql_stmt_prepare(']);
   const needJson = usesAny(['axm_json_get_str', 'axm_json_get_i64', 'axm_json_has_key', 'axm_json_is_valid', 'axm_json_has_path', 'axm_json_get_val_as_str', 'axm_json_get_path_as_str']);
   const needResultI64 = usesAny(['AxmResultI64', 'axm_result_ok_i64', 'axm_result_err_i64', 'axm_result_is_ok_i64', 'axm_result_unwrap_i64']);
   const needResultF64 = usesAny(['AxmResultF64', 'axm_result_ok_f64', 'axm_result_err_f64', 'axm_result_is_ok_f64', 'axm_result_unwrap_f64']);
@@ -3908,6 +3926,117 @@ export function emitC11WithDiagnostics(
       '    (void)host; (void)port; (void)req_path; return "";',
       '#endif',
       '}',
+      ''
+    );
+  }
+  if (needHttpReq) {
+    shimLines.push(
+      '#if defined(_WIN32)',
+      '#include <windows.h>',
+      '#elif defined(__unix__) || defined(__APPLE__)',
+      '#include <dlfcn.h>',
+      '#endif',
+      'typedef struct AxmHttpBuf { char *p; size_t len; } AxmHttpBuf;',
+      'static size_t axm_http_write_cb(void *ptr, size_t sz, size_t nm, void *ud) { size_t n = sz * nm; AxmHttpBuf *b = (AxmHttpBuf *)ud; char *np = (char *)realloc(b->p, b->len + n + 1); if (!np) return 0; b->p = np; memcpy(b->p + b->len, ptr, n); b->len += n; b->p[b->len] = \'\\0\'; return n; }',
+      'static inline void *axm_tls_probe_lib(void) {',
+      '#if defined(_WIN32)',
+      '    void *t = (void *)LoadLibraryA("winhttp.dll"); if (!t) t = (void *)LoadLibraryA("secur32.dll"); return t;',
+      '#elif defined(__APPLE__)',
+      '    void *t = dlopen("libssl.dylib", RTLD_LAZY); if (!t) t = dlopen("libcrypto.dylib", RTLD_LAZY); return t;',
+      '#elif defined(__unix__)',
+      '    void *t = dlopen("libssl.so.3", RTLD_LAZY); if (!t) t = dlopen("libssl.so.1.1", RTLD_LAZY); return t;',
+      '#else',
+      '    return NULL;',
+      '#endif',
+      '}',
+      'static inline const char *axm_net_http_request(const char *method, const char *url, const char *headers, const char *body) {',
+      '    if (!url || !*url) return "";',
+      '    const char *mth = (method && *method) ? method : "GET";',
+      '    const char *bdy = body ? body : ""; size_t blen = strlen(bdy);',
+      '    (void)axm_tls_probe_lib();',
+      '#if defined(_WIN32)',
+      '    void *lib = (void *)LoadLibraryA("libcurl.dll");',
+      '    void *(*fn_init)(void) = lib ? (void *(*)(void))GetProcAddress((HMODULE)lib, "curl_easy_init") : NULL;',
+      '    int (*fn_opt)(void *, int, ...) = lib ? (int (*)(void *, int, ...))GetProcAddress((HMODULE)lib, "curl_easy_setopt") : NULL;',
+      '    int (*fn_perf)(void *) = lib ? (int (*)(void *))GetProcAddress((HMODULE)lib, "curl_easy_perform") : NULL;',
+      '    void (*fn_clean)(void *) = lib ? (void (*)(void *))GetProcAddress((HMODULE)lib, "curl_easy_cleanup") : NULL;',
+      '    void *(*fn_slist_add)(void *, const char *) = lib ? (void *(*)(void *, const char *))GetProcAddress((HMODULE)lib, "curl_slist_append") : NULL;',
+      '    void (*fn_slist_free)(void *) = lib ? (void (*)(void *))GetProcAddress((HMODULE)lib, "curl_slist_free_all") : NULL;',
+      '#elif defined(__unix__) || defined(__APPLE__)',
+      '#if defined(__APPLE__)',
+      '    void *lib = dlopen("libcurl.dylib", RTLD_LAZY);',
+      '#else',
+      '    void *lib = dlopen("libcurl.so.4", RTLD_LAZY); if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);',
+      '#endif',
+      '    void *(*fn_init)(void) = lib ? (void *(*)(void))dlsym(lib, "curl_easy_init") : NULL;',
+      '    int (*fn_opt)(void *, int, ...) = lib ? (int (*)(void *, int, ...))dlsym(lib, "curl_easy_setopt") : NULL;',
+      '    int (*fn_perf)(void *) = lib ? (int (*)(void *))dlsym(lib, "curl_easy_perform") : NULL;',
+      '    void (*fn_clean)(void *) = lib ? (void (*)(void *))dlsym(lib, "curl_easy_cleanup") : NULL;',
+      '    void *(*fn_slist_add)(void *, const char *) = lib ? (void *(*)(void *, const char *))dlsym(lib, "curl_slist_append") : NULL;',
+      '    void (*fn_slist_free)(void *) = lib ? (void (*)(void *))dlsym(lib, "curl_slist_free_all") : NULL;',
+      '#else',
+      '    void *lib = NULL; void *(*fn_init)(void) = NULL; int (*fn_opt)(void *, int, ...) = NULL; int (*fn_perf)(void *) = NULL; void (*fn_clean)(void *) = NULL; void *(*fn_slist_add)(void *, const char *) = NULL; void (*fn_slist_free)(void *) = NULL;',
+      '#endif',
+      '    if (!fn_init || !fn_opt || !fn_perf || !fn_clean) return "";',
+      '    void *c = fn_init(); if (!c) return "";',
+      '    AxmHttpBuf hb = { NULL, 0 }; void *slist = NULL;',
+      '    if (headers && *headers && fn_slist_add) { const char *p = headers; while (*p) { while (*p == \'\\r\' || *p == \'\\n\') p++; if (!*p) break; const char *e = p; while (*e && *e != \'\\r\' && *e != \'\\n\') e++; size_t hl = (size_t)(e - p); if (hl > 0) { char *ln = (char *)malloc(hl + 1); if (ln) { memcpy(ln, p, hl); ln[hl] = \'\\0\'; slist = fn_slist_add(slist, ln); free(ln); } } p = e; } }',
+      '    fn_opt(c, 10002, url); fn_opt(c, 10036, mth); fn_opt(c, 20011, axm_http_write_cb); fn_opt(c, 10001, &hb); fn_opt(c, 52, 1L);',
+      '    if (slist) fn_opt(c, 10023, slist);',
+      '    if (blen > 0 || strcmp(mth, "POST") == 0 || strcmp(mth, "PUT") == 0 || strcmp(mth, "PATCH") == 0) { fn_opt(c, 10015, bdy); fn_opt(c, 60, (long)blen); }',
+      '    int rc = fn_perf(c); if (slist && fn_slist_free) fn_slist_free(slist); fn_clean(c);',
+      '    if (rc != 0 || !hb.p) { free(hb.p); return ""; } return hb.p;',
+      '}',
+      ''
+    );
+  }
+  if (needSql) {
+    shimLines.push(
+      '#if defined(_WIN32)',
+      '#include <windows.h>',
+      '#elif defined(__unix__) || defined(__APPLE__)',
+      '#include <dlfcn.h>',
+      '#endif',
+      'typedef int (*axm_sq_open_fn)(const char *, void **);',
+      'typedef int (*axm_sq_exec_fn)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **);',
+      'typedef int (*axm_sq_close_fn)(void *);',
+      'typedef int (*axm_sq_prep_fn)(void *, const char *, int, void **, const char **);',
+      'typedef int (*axm_sq_bind_txt_fn)(void *, int, const char *, int, void (*)(void *));',
+      'typedef int (*axm_sq_bind_i64_fn)(void *, int, int64_t);',
+      'typedef int (*axm_sq_step_fn)(void *);',
+      'typedef const unsigned char *(*axm_sq_col_txt_fn)(void *, int);',
+      'typedef int64_t (*axm_sq_col_i64_fn)(void *, int);',
+      'typedef int (*axm_sq_fin_fn)(void *);',
+      'typedef int64_t (*axm_sq_last_id_fn)(void *);',
+      'typedef int (*axm_sq_changes_fn)(void *);',
+      'static void *g_axm_sq_lib = NULL;',
+      'static axm_sq_open_fn g_axm_sq_open = NULL; static axm_sq_exec_fn g_axm_sq_exec = NULL; static axm_sq_close_fn g_axm_sq_close = NULL;',
+      'static axm_sq_prep_fn g_axm_sq_prep = NULL; static axm_sq_bind_txt_fn g_axm_sq_btxt = NULL; static axm_sq_bind_i64_fn g_axm_sq_bi64 = NULL;',
+      'static axm_sq_step_fn g_axm_sq_step = NULL; static axm_sq_col_txt_fn g_axm_sq_ctxt = NULL; static axm_sq_col_i64_fn g_axm_sq_ci64 = NULL;',
+      'static axm_sq_fin_fn g_axm_sq_fin = NULL; static axm_sq_last_id_fn g_axm_sq_lastid = NULL; static axm_sq_changes_fn g_axm_sq_changes = NULL;',
+      'static inline void *axm_sq_sym(const char *nm) {\n#if defined(_WIN32)\n return (void *)GetProcAddress((HMODULE)g_axm_sq_lib, nm); \n#elif defined(__unix__) || defined(__APPLE__)\n return dlsym(g_axm_sq_lib, nm); \n#else\n (void)nm; return NULL; \n#endif\n }',
+      'static inline int axm_sql_init(void) { if (g_axm_sq_lib) return 1;\n#if defined(_WIN32)\n g_axm_sq_lib = (void *)LoadLibraryA("sqlite3.dll");\n#elif defined(__APPLE__)\n g_axm_sq_lib = dlopen("libsqlite3.dylib", RTLD_LAZY); if (!g_axm_sq_lib) g_axm_sq_lib = dlopen("/usr/lib/libsqlite3.dylib", RTLD_LAZY);\n#elif defined(__unix__)\n g_axm_sq_lib = dlopen("libsqlite3.so.0", RTLD_LAZY); if (!g_axm_sq_lib) g_axm_sq_lib = dlopen("libsqlite3.so", RTLD_LAZY);\n#endif\n if (!g_axm_sq_lib) return 0; g_axm_sq_open = (axm_sq_open_fn)axm_sq_sym("sqlite3_open"); g_axm_sq_exec = (axm_sq_exec_fn)axm_sq_sym("sqlite3_exec"); g_axm_sq_close = (axm_sq_close_fn)axm_sq_sym("sqlite3_close"); g_axm_sq_prep = (axm_sq_prep_fn)axm_sq_sym("sqlite3_prepare_v2"); g_axm_sq_btxt = (axm_sq_bind_txt_fn)axm_sq_sym("sqlite3_bind_text"); g_axm_sq_bi64 = (axm_sq_bind_i64_fn)axm_sq_sym("sqlite3_bind_int64"); g_axm_sq_step = (axm_sq_step_fn)axm_sq_sym("sqlite3_step"); g_axm_sq_ctxt = (axm_sq_col_txt_fn)axm_sq_sym("sqlite3_column_text"); g_axm_sq_ci64 = (axm_sq_col_i64_fn)axm_sq_sym("sqlite3_column_int64"); g_axm_sq_fin = (axm_sq_fin_fn)axm_sq_sym("sqlite3_finalize"); g_axm_sq_lastid = (axm_sq_last_id_fn)axm_sq_sym("sqlite3_last_insert_rowid"); g_axm_sq_changes = (axm_sq_changes_fn)axm_sq_sym("sqlite3_changes"); return (g_axm_sq_open && g_axm_sq_exec && g_axm_sq_close) ? 1 : 0; }',
+      'static inline int64_t axm_sql_open(const char *path) { if (!axm_sql_init()) return 0; void *db = NULL; return g_axm_sq_open(path ? path : ":memory:", &db) == 0 ? (int64_t)(uintptr_t)db : 0; }',
+      'static inline int64_t axm_sql_exec(int64_t h, const char *q) { if (!h || !g_axm_sq_exec) return -1; char *err = NULL; return (int64_t)g_axm_sq_exec((void *)(uintptr_t)h, q ? q : "", NULL, NULL, &err); }',
+      'static int axm_sql_i64_cb(void *ud, int n, char **vals, char **cols) { (void)cols; if (n > 0 && vals && vals[0]) *((int64_t *)ud) = strtoll(vals[0], NULL, 10); return 0; }',
+      'static inline int64_t axm_sql_query_i64(int64_t h, const char *q) { if (!h || !g_axm_sq_exec) return -1; int64_t out = 0; char *err = NULL; return g_axm_sq_exec((void *)(uintptr_t)h, q ? q : "", axm_sql_i64_cb, &out, &err) == 0 ? out : -1; }',
+      'typedef struct AxmSqlBuf { char *p; size_t len; size_t cap; int rows; } AxmSqlBuf;',
+      'static inline void axm_sqb_put(AxmSqlBuf *b, const char *s, size_t n) { if (b->len + n + 1 > b->cap) { size_t nc = b->cap ? b->cap * 2 : 256; while (nc < b->len + n + 1) nc *= 2; char *np = (char *)realloc(b->p, nc); if (!np) return; b->p = np; b->cap = nc; } if (n) memcpy(b->p + b->len, s, n); b->len += n; b->p[b->len] = \'\\0\'; }',
+      'static inline void axm_sqb_jstr(AxmSqlBuf *b, const char *s) { axm_sqb_put(b, "\\"", 1); if (s) { for (const unsigned char *p = (const unsigned char *)s; *p; p++) { if (*p == \'"\') axm_sqb_put(b, "\\\\\\"", 2); else if (*p == \'\\\\\') axm_sqb_put(b, "\\\\\\\\", 2); else if (*p == \'\\n\') axm_sqb_put(b, "\\\\n", 2); else if (*p == \'\\r\') axm_sqb_put(b, "\\\\r", 2); else if (*p == \'\\t\') axm_sqb_put(b, "\\\\t", 2); else { char ch = (char)*p; axm_sqb_put(b, &ch, 1); } } } axm_sqb_put(b, "\\"", 1); }',
+      'static int axm_sql_str_cb(void *ud, int n, char **vals, char **cols) { (void)cols; AxmSqlBuf *b = (AxmSqlBuf *)ud; if (b->rows == 0 && n > 0 && vals && vals[0]) { axm_sqb_put(b, vals[0], strlen(vals[0])); b->rows = 1; } return 0; }',
+      'static inline const char *axm_sql_query_str(int64_t h, const char *q) { if (!h || !g_axm_sq_exec) return ""; AxmSqlBuf b = { NULL, 0, 0, 0 }; char *err = NULL; int rc = g_axm_sq_exec((void *)(uintptr_t)h, q ? q : "", axm_sql_str_cb, &b, &err); if (rc != 0 || !b.p) { free(b.p); return ""; } return b.p; }',
+      'static int axm_sql_json_cb(void *ud, int n, char **vals, char **cols) { AxmSqlBuf *b = (AxmSqlBuf *)ud; if (b->rows > 0) axm_sqb_put(b, ",", 1); axm_sqb_put(b, "{", 1); for (int i = 0; i < n; i++) { if (i > 0) axm_sqb_put(b, ",", 1); axm_sqb_jstr(b, cols && cols[i] ? cols[i] : ""); axm_sqb_put(b, ":", 1); if (!vals || !vals[i]) axm_sqb_put(b, "null", 4); else axm_sqb_jstr(b, vals[i]); } axm_sqb_put(b, "}", 1); b->rows++; return 0; }',
+      'static inline const char *axm_sql_query_rows_json(int64_t h, const char *q) { if (!h || !g_axm_sq_exec) return "[]"; AxmSqlBuf b = { NULL, 0, 0, 0 }; axm_sqb_put(&b, "[", 1); char *err = NULL; int rc = g_axm_sq_exec((void *)(uintptr_t)h, q ? q : "", axm_sql_json_cb, &b, &err); if (rc != 0) { free(b.p); return "[]"; } axm_sqb_put(&b, "]", 1); return b.p ? b.p : "[]"; }',
+      'static inline int64_t axm_sql_stmt_prepare(int64_t h, const char *q) { if (!h || !g_axm_sq_prep || !q) return 0; void *st = NULL; return g_axm_sq_prep((void *)(uintptr_t)h, q, -1, &st, NULL) == 0 ? (int64_t)(uintptr_t)st : 0; }',
+      'static inline int64_t axm_sql_stmt_bind_str(int64_t st, int64_t idx, const char *v) { if (!st || !g_axm_sq_btxt) return -1; const char *s = v ? v : ""; return (int64_t)g_axm_sq_btxt((void *)(uintptr_t)st, (int)idx, s, (int)strlen(s), (void (*)(void *))(intptr_t)-1); }',
+      'static inline int64_t axm_sql_stmt_bind_i64(int64_t st, int64_t idx, int64_t v) { if (!st || !g_axm_sq_bi64) return -1; return (int64_t)g_axm_sq_bi64((void *)(uintptr_t)st, (int)idx, v); }',
+      'static inline int64_t axm_sql_stmt_step(int64_t st) { if (!st || !g_axm_sq_step) return -1; return (int64_t)g_axm_sq_step((void *)(uintptr_t)st); }',
+      'static inline const char *axm_sql_stmt_col_str(int64_t st, int64_t col) { if (!st || !g_axm_sq_ctxt) return ""; const unsigned char *t = g_axm_sq_ctxt((void *)(uintptr_t)st, (int)col); if (!t) return ""; size_t n = strlen((const char *)t); char *o = (char *)malloc(n + 1); if (!o) return ""; memcpy(o, t, n + 1); return o; }',
+      'static inline int64_t axm_sql_stmt_col_i64(int64_t st, int64_t col) { if (!st || !g_axm_sq_ci64) return 0; return g_axm_sq_ci64((void *)(uintptr_t)st, (int)col); }',
+      'static inline void axm_sql_stmt_finalize(int64_t st) { if (st && g_axm_sq_fin) (void)g_axm_sq_fin((void *)(uintptr_t)st); }',
+      'static inline int64_t axm_sql_last_insert_rowid(int64_t h) { if (!h || !g_axm_sq_lastid) return 0; return g_axm_sq_lastid((void *)(uintptr_t)h); }',
+      'static inline int64_t axm_sql_changes(int64_t h) { if (!h || !g_axm_sq_changes) return 0; return (int64_t)g_axm_sq_changes((void *)(uintptr_t)h); }',
+      'static inline void axm_sql_close(int64_t h) { if (h && g_axm_sq_close) (void)g_axm_sq_close((void *)(uintptr_t)h); }',
       ''
     );
   }

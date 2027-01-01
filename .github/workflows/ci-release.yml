@@ -1,0 +1,199 @@
+name: CI & Multi-OS Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-verify-linux:
+    name: Build & Verify (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm ci
+      - name: TypeScript typecheck
+        run: npm run lint
+      - name: 3-stage self-hosting bootstrap
+        run: bash scripts/bootstrap.sh
+      - name: Stage release binaries
+        run: |
+          cp build/axmc_stage2 release/axmc
+          chmod +x release/axmc
+          ln -sf axmc release/axm
+          printf '#!/bin/sh\nDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec "$DIR/axmc" lsp "$@"\n' > release/axm-lsp
+          chmod +x release/axm-lsp
+      - name: Verify std/http POST loopback, std/sql CRUD, hello_apk v1+v2, hello_web, rest_api_sqlite, axm-lsp
+        run: |
+          set -euo pipefail
+          # 1. std/http loopback POST JSON check
+          python3 - << 'PY'
+          import http.server, json, subprocess, tempfile, threading, os
+          seen = {}
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_POST(self):
+                  n = int(self.headers.get("Content-Length", "0"))
+                  seen["method"] = "POST"
+                  seen["path"] = self.path
+                  seen["ct"] = self.headers.get("Content-Type", "")
+                  seen["body"] = self.rfile.read(n).decode()
+                  resp = json.dumps(seen).encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(resp)))
+                  self.end_headers()
+                  self.wfile.write(resp)
+              def log_message(self, *a): pass
+          srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+          port = srv.server_address[1]
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+          with tempfile.TemporaryDirectory() as d:
+              open(os.path.join(d, "axm.toml"), "w").write('[app]\nname="t"\n[capabilities]\nnet=true\n')
+              src = os.path.join(d, "main.axm")
+              open(src, "w").write(f'import "std/http"\npub fn main() -> i32 uses net {{\n  let r: str = post("http://127.0.0.1:{port}/echo", "{{\\"hello\\":\\"axm\\"}}", "application/json")\n  io.print(r)\n  return 0\n}}\n')
+              out = os.path.join(d, "t")
+              subprocess.check_call(["./release/axmc", "build", src, f"--toml={d}/axm.toml", "--target=c11", f"--out={out}"])
+              res = subprocess.check_output([out]).decode().strip()
+              print("HTTP_POST_RES=", res)
+              assert seen["method"] == "POST"
+              assert seen["ct"] == "application/json"
+              assert seen["body"] == '{"hello":"axm"}'
+          srv.shutdown()
+          PY
+          # 2. std/sql CRUD + injection safety
+          cat > /tmp/ci_sql.axm << 'EOF'
+          import "std/sql"
+          pub fn main() -> i32 uses fs.read, fs.write {
+            let db: i64 = open(":memory:")
+            exec(db, "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, email TEXT);")
+            let st: i64 = stmt_prepare(db, "INSERT INTO users(name, email) VALUES(?, ?);")
+            stmt_bind_str(st, 1, "O'Brien; DROP TABLE users;--")
+            stmt_bind_str(st, 2, "obrien@example.com")
+            let rc: i64 = stmt_step(st)
+            stmt_finalize(st)
+            let nm: str = query_str(db, "SELECT name FROM users WHERE id=1;")
+            let rows: str = query_rows_json(db, "SELECT id, name, email FROM users;")
+            io.print("rc={rc} nm={nm} rows={rows}")
+            close(db)
+            return 0
+          }
+          EOF
+          ./release/axmc build /tmp/ci_sql.axm --target=c11 --out=/tmp/ci_sql
+          /tmp/ci_sql | grep -q "O'Brien; DROP TABLE users;--"
+          # 3. APK v1 + v2 build & verify
+          (cd examples/hello_apk && ../../release/axmc build --apk)
+          python3 scripts/verify_apk_v2.py examples/hello_apk/dist/hello_apk.apk
+          # 4. WebAssembly build
+          (cd examples/hello_web && ../../release/axmc build --web)
+          test -f examples/hello_web/dist/web/app.wasm
+          # 5. rest_api_sqlite
+          ./release/axmc build examples/rest_api_sqlite/src/main.axm --toml=examples/rest_api_sqlite/axm.toml --target=c11 --out=/tmp/ci_rest
+          /tmp/ci_rest | grep -q "qty=42"
+          # 6. install.sh dry-run
+          bash install.sh --dry-run
+      - name: Package Linux x86_64 release tarball
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p dist-rel/pkg
+          cp release/axmc release/axm-lsp dist-rel/pkg/
+          (cd dist-rel/pkg && ln -sf axmc axm)
+          TAR="axm-${GITHUB_REF_NAME}-linux-x86_64.tar.gz"
+          tar -czf "dist-rel/${TAR}" -C dist-rel/pkg .
+          (cd dist-rel && sha256sum "${TAR}" > "SHA256SUMS-${TAR}.txt")
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: release-linux-x86_64
+          path: dist-rel/*
+
+  build-unix-matrix:
+    name: Build (${{ matrix.os }}-${{ matrix.arch }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            os: linux
+            arch: arm64
+          - runner: macos-14
+            os: darwin
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: bash scripts/bootstrap.sh
+      - name: Package tarball
+        run: |
+          mkdir -p dist-rel/pkg
+          cp build/axmc_stage2 dist-rel/pkg/axmc
+          chmod +x dist-rel/pkg/axmc
+          (cd dist-rel/pkg && ln -sf axmc axm)
+          printf '#!/bin/sh\nDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec "$DIR/axmc" lsp "$@"\n' > dist-rel/pkg/axm-lsp
+          chmod +x dist-rel/pkg/axm-lsp
+          TAR="axm-${GITHUB_REF_NAME}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
+          tar -czf "dist-rel/${TAR}" -C dist-rel/pkg .
+          (cd dist-rel && (sha256sum "${TAR}" 2>/dev/null || shasum -a 256 "${TAR}") > "SHA256SUMS-${TAR}.txt")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist-rel/*
+
+  build-windows:
+    name: Build (windows-x86_64)
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - name: Build Stage-1 Windows binary
+        run: npx tsx bootstrap/stage0-ts/cli/axm.ts build compiler_axm/main.axm --target=c11 --release --out=build/axmc.exe
+      - name: Package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-rel\pkg | Out-Null
+          Copy-Item build\axmc.exe dist-rel\pkg\axmc.exe
+          Copy-Item build\axmc.exe dist-rel\pkg\axm.exe
+          Set-Content -Path dist-rel\pkg\axm-lsp.cmd -Value "@echo off`r`n`"%~dp0axmc.exe`" lsp %*" -Encoding Ascii
+          $zip = "axm-$($env:GITHUB_REF_NAME)-windows-x86_64.zip"
+          Compress-Archive -Path dist-rel\pkg\* -DestinationPath "dist-rel\$zip" -Force
+          $h = (Get-FileHash -Algorithm SHA256 "dist-rel\$zip").Hash.ToLower()
+          "$h  $zip" | Set-Content -Path "dist-rel\SHA256SUMS-$zip.txt" -Encoding Ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist-rel/*
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-and-verify-linux, build-unix-matrix, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Merge SHA256SUMS and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} out/ \;
+          cat artifacts/*/SHA256SUMS-*.txt > out/SHA256SUMS.txt
+          gh release create "${GITHUB_REF_NAME}" out/* --title "AXM-LANG ${GITHUB_REF_NAME}" --generate-notes

@@ -1,7 +1,9 @@
-/// AXM-LANG v0.5.0-beta — Pure-AXM Zero-Gradle Android APK Packager
+/// AXM-LANG v0.5.1-beta — Pure-AXM Zero-Gradle Android APK Packager
 /// Emits valid binary AXML AndroidManifest.xml, minimal Dalvik classes.dex (<1 KB),
-/// 4096-byte page-aligned uncompressed STORED .so ZIP archive, and APK v1 signature
-/// (META-INF/MANIFEST.MF, CERT.SF, CERT.RSA via OpenSSL auto-generated debug cert or --keystore).
+/// 4096-byte page-aligned uncompressed STORED .so ZIP archive, APK v1 signature
+/// (META-INF/MANIFEST.MF, CERT.SF, CERT.RSA), and APK Signature Scheme v2 block
+/// ("APK Sig Block 42", ID 0x7109871a, 1 MiB chunked SHA-256 + RSA-SHA256)
+/// compatible with Android 7–16 (API 24–36).
 
 fn apk_u8(b: VecI64, v: i64) -> void { vec_i64_push(b, v & 255) }
 fn apk_u16(b: VecI64, v: i64) -> void { apk_u8(b, v); apk_u8(b, v >> 8) }
@@ -10,6 +12,15 @@ fn apk_u32(b: VecI64, v: i64) -> void {
   apk_u8(b, v >> 8)
   apk_u8(b, v >> 16)
   apk_u8(b, v >> 24)
+}
+fn apk_u64(b: VecI64, v: i64) -> void {
+  apk_u32(b, v & 0xFFFFFFFF)
+  apk_u32(b, u64_shr(v, 32) & 0xFFFFFFFF)
+}
+fn apk_lp_u32(dst: VecI64, src: VecI64) -> void {
+  let n: i64 = vec_i64_len(src)
+  apk_u32(dst, n)
+  for i in 0..n { vec_i64_push(dst, vec_i64_get(src, i) & 255) }
 }
 fn apk_patch_u32(b: VecI64, off: i64, v: i64) -> void {
   vec_i64_set(b, off, v & 255)
@@ -668,6 +679,179 @@ fn manifest_add_entry(sb: StrBuf, name: str, data: VecI64) -> str {
   return sec_s
 }
 
+fn apk_sha256_bytes_ossl(data: VecI64, tmp_in: str, tmp_out: str) -> VecI64 uses fs.read, fs.write, sys.proc {
+  let out: VecI64 = vec_i64_new()
+  if fs_write_u8_vec(tmp_in, data) == 0 { return out }
+  let cmd: str = str_concat("openssl dgst -sha256 -binary -out \"", str_concat(tmp_out, str_concat("\" \"", str_concat(tmp_in, "\" 2>/dev/null"))))
+  if sys_exec(cmd) == 0 && fs_exists(tmp_out) {
+    let rb: VecI64 = apk_read_file_bytes(tmp_out)
+    for i in 0..vec_i64_len(rb) { vec_i64_push(out, vec_i64_get(rb, i) & 255) }
+    vec_i64_free(rb)
+  }
+  return out
+}
+
+fn apk_v2_hash_section(digests_cat: VecI64, sec: VecI64, tmp_in: str, tmp_out: str) -> i64 uses fs.read, fs.write, sys.proc {
+  let total: i64 = vec_i64_len(sec)
+  if total == 0 { return 0 }
+  let chunk_max: i64 = 1048576
+  let mut off: i64 = 0
+  let mut n_chunks: i64 = 0
+  while off < total {
+    let mut end: i64 = off + chunk_max
+    if end > total { end = total }
+    let clen: i64 = end - off
+    let cbuf: VecI64 = vec_i64_new()
+    apk_u8(cbuf, 0xA5)
+    apk_u32(cbuf, clen)
+    let mut i: i64 = off
+    while i < end {
+      vec_i64_push(cbuf, vec_i64_get(sec, i) & 255)
+      i = i + 1
+    }
+    let cdg: VecI64 = apk_sha256_bytes_ossl(cbuf, tmp_in, tmp_out)
+    vec_i64_free(cbuf)
+    if vec_i64_len(cdg) != 32 {
+      vec_i64_free(cdg)
+      return -1
+    }
+    for k in 0..32 { vec_i64_push(digests_cat, vec_i64_get(cdg, k)) }
+    vec_i64_free(cdg)
+    n_chunks = n_chunks + 1
+    off = end
+  }
+  return n_chunks
+}
+
+fn build_apk_v2_signing_block(
+  zip: VecI64, cd: VecI64, eocd_orig: VecI64, crt_path: str, key_path: str
+) -> VecI64 uses fs.read, fs.write, sys.proc {
+  let empty: VecI64 = vec_i64_new()
+  let tmp_in: str = sys_tmp_path("axm_v2_in")
+  let tmp_out: str = sys_tmp_path("axm_v2_dg")
+  let tmp_dcrt: str = sys_tmp_path("axm_v2_crt_der")
+  let tmp_dpub: str = sys_tmp_path("axm_v2_pub_der")
+  let tmp_sd: str = sys_tmp_path("axm_v2_sd")
+  let tmp_sig: str = sys_tmp_path("axm_v2_sig")
+
+  # 1. Compute 1 MiB chunked SHA-256 over sections 1 (entries), 2 (CD), 3 (EOCD with cd_off = block start)
+  let cat: VecI64 = vec_i64_new()
+  let c1: i64 = apk_v2_hash_section(cat, zip, tmp_in, tmp_out)
+  let c2: i64 = apk_v2_hash_section(cat, cd, tmp_in, tmp_out)
+  let c3: i64 = apk_v2_hash_section(cat, eocd_orig, tmp_in, tmp_out)
+  if c1 < 0 || c2 < 0 || c3 < 0 {
+    vec_i64_free(cat)
+    sys_remove_file(tmp_in); sys_remove_file(tmp_out)
+    return empty
+  }
+  let n_total: i64 = c1 + c2 + c3
+  let top_in: VecI64 = vec_i64_new()
+  apk_u8(top_in, 0x5A)
+  apk_u32(top_in, n_total)
+  for i in 0..vec_i64_len(cat) { vec_i64_push(top_in, vec_i64_get(cat, i)) }
+  vec_i64_free(cat)
+  let root_digest: VecI64 = apk_sha256_bytes_ossl(top_in, tmp_in, tmp_out)
+  vec_i64_free(top_in)
+  if vec_i64_len(root_digest) != 32 {
+    vec_i64_free(root_digest)
+    sys_remove_file(tmp_in); sys_remove_file(tmp_out)
+    return empty
+  }
+
+  # 2. Extract X.509 DER certificate and SubjectPublicKeyInfo DER public key
+  let cmd_crt: str = str_concat("openssl x509 -in \"", str_concat(crt_path, str_concat("\" -outform DER -out \"", str_concat(tmp_dcrt, "\" 2>/dev/null"))))
+  let cmd_pub: str = str_concat("openssl x509 -in \"", str_concat(crt_path, str_concat("\" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER -out \"", str_concat(tmp_dpub, "\" 2>/dev/null"))))
+  if sys_exec(cmd_crt) != 0 || sys_exec(cmd_pub) != 0 {
+    vec_i64_free(root_digest)
+    sys_remove_file(tmp_in); sys_remove_file(tmp_out); sys_remove_file(tmp_dcrt); sys_remove_file(tmp_dpub)
+    return empty
+  }
+  let der_crt: VecI64 = apk_read_file_bytes(tmp_dcrt)
+  let der_pub: VecI64 = apk_read_file_bytes(tmp_dpub)
+  if vec_i64_len(der_crt) == 0 || vec_i64_len(der_pub) == 0 {
+    vec_i64_free(root_digest); vec_i64_free(der_crt); vec_i64_free(der_pub)
+    sys_remove_file(tmp_in); sys_remove_file(tmp_out); sys_remove_file(tmp_dcrt); sys_remove_file(tmp_dpub)
+    return empty
+  }
+
+  # 3. Build signed_data payload (alg_id 0x0103 = RSASSA-PKCS1-v1_5 with SHA-256)
+  let digest_item: VecI64 = vec_i64_new()
+  apk_u32(digest_item, 0x0103)
+  apk_lp_u32(digest_item, root_digest)
+  vec_i64_free(root_digest)
+  let digests_seq: VecI64 = vec_i64_new()
+  apk_lp_u32(digests_seq, digest_item)
+  vec_i64_free(digest_item)
+
+  let certs_seq: VecI64 = vec_i64_new()
+  apk_lp_u32(certs_seq, der_crt)
+  vec_i64_free(der_crt)
+
+  let signed_data: VecI64 = vec_i64_new()
+  apk_lp_u32(signed_data, digests_seq)
+  apk_lp_u32(signed_data, certs_seq)
+  apk_u32(signed_data, 0) # additional_attributes (empty)
+  vec_i64_free(digests_seq)
+  vec_i64_free(certs_seq)
+
+  # 4. Sign signed_data bytes (excluding outer length prefix) with RSA-SHA256
+  if fs_write_u8_vec(tmp_sd, signed_data) == 0 {
+    vec_i64_free(signed_data); vec_i64_free(der_pub)
+    sys_remove_file(tmp_in); sys_remove_file(tmp_out); sys_remove_file(tmp_dcrt); sys_remove_file(tmp_dpub); sys_remove_file(tmp_sd)
+    return empty
+  }
+  let cmd_sign: str = str_concat("openssl dgst -sha256 -sign \"", str_concat(key_path, str_concat("\" -out \"", str_concat(tmp_sig, str_concat("\" \"", str_concat(tmp_sd, "\" 2>/dev/null"))))))
+  if sys_exec(cmd_sign) != 0 || !fs_exists(tmp_sig) {
+    vec_i64_free(signed_data); vec_i64_free(der_pub)
+    sys_remove_file(tmp_in); sys_remove_file(tmp_out); sys_remove_file(tmp_dcrt); sys_remove_file(tmp_dpub); sys_remove_file(tmp_sd); sys_remove_file(tmp_sig)
+    return empty
+  }
+  let sig_bytes: VecI64 = apk_read_file_bytes(tmp_sig)
+  sys_remove_file(tmp_in); sys_remove_file(tmp_out); sys_remove_file(tmp_dcrt); sys_remove_file(tmp_dpub); sys_remove_file(tmp_sd); sys_remove_file(tmp_sig)
+  if vec_i64_len(sig_bytes) == 0 {
+    vec_i64_free(signed_data); vec_i64_free(der_pub); vec_i64_free(sig_bytes)
+    return empty
+  }
+
+  # 5. Build signer -> signers -> v2 value -> APK Signing Block ("APK Sig Block 42")
+  let sig_item: VecI64 = vec_i64_new()
+  apk_u32(sig_item, 0x0103)
+  apk_lp_u32(sig_item, sig_bytes)
+  vec_i64_free(sig_bytes)
+  let sigs_seq: VecI64 = vec_i64_new()
+  apk_lp_u32(sigs_seq, sig_item)
+  vec_i64_free(sig_item)
+
+  let signer: VecI64 = vec_i64_new()
+  apk_lp_u32(signer, signed_data)
+  apk_lp_u32(signer, sigs_seq)
+  apk_lp_u32(signer, der_pub)
+  vec_i64_free(signed_data)
+  vec_i64_free(sigs_seq)
+  vec_i64_free(der_pub)
+
+  let signers: VecI64 = vec_i64_new()
+  apk_lp_u32(signers, signer)
+  vec_i64_free(signer)
+
+  let v2_val: VecI64 = vec_i64_new()
+  apk_lp_u32(v2_val, signers)
+  vec_i64_free(signers)
+
+  let v2_len: i64 = vec_i64_len(v2_val)
+  let pair_len: i64 = 4 + (v2_len & 0x3FFFFFFF)
+  let size_of_block: i64 = 8 + pair_len + 8 + 16
+  let block: VecI64 = empty
+  apk_u64(block, size_of_block)
+  apk_u64(block, pair_len)
+  apk_u32(block, 0x7109871A)
+  for i in 0..v2_len { vec_i64_push(block, vec_i64_get(v2_val, i)) }
+  vec_i64_free(v2_val)
+  apk_u64(block, size_of_block)
+  apk_push_str(block, "APK Sig Block 42")
+  return block
+}
+
 pub fn package_android_apk(
   so_arm64_path: str, so_armv7_path: str,
   out_apk_path: str, pkg_id: str, app_name: str,
@@ -694,9 +878,9 @@ pub fn package_android_apk(
     vec_i64_free(tmp32)
   }
 
-  # APK v1 JAR signature: MANIFEST.MF + CERT.SF + CERT.RSA
+  # APK v1 JAR signature: MANIFEST.MF + CERT.SF (with X-Android-APK-Signed: 2) + CERT.RSA
   let mf_sb: StrBuf = strbuf_new()
-  strbuf_push(mf_sb, "Manifest-Version: 1.0\r\nCreated-By: AXM-LANG 0.5.0-beta\r\n\r\n")
+  strbuf_push(mf_sb, "Manifest-Version: 1.0\r\nCreated-By: AXM-LANG 0.5.1-beta\r\n\r\n")
   let sf_entries: StrBuf = strbuf_new()
   let mut s_sec: str = manifest_add_entry(mf_sb, "AndroidManifest.xml", axml)
   let d1: VecI64 = apk_sha1_bytes(apk_bytes_from_str(s_sec), 0)
@@ -725,7 +909,7 @@ pub fn package_android_apk(
   let mf_bytes: VecI64 = apk_bytes_from_str(mf_str)
   let mf_sha: VecI64 = apk_sha1_bytes(mf_bytes, 0)
   let sf_sb: StrBuf = strbuf_new()
-  strbuf_push(sf_sb, "Signature-Version: 1.0\r\nCreated-By: AXM-LANG 0.5.0-beta\r\nSHA1-Digest-Manifest: ")
+  strbuf_push(sf_sb, "Signature-Version: 1.0\r\nCreated-By: AXM-LANG 0.5.1-beta\r\nX-Android-APK-Signed: 2\r\nSHA1-Digest-Manifest: ")
   strbuf_push(sf_sb, apk_base64(mf_sha))
   strbuf_push(sf_sb, "\r\n\r\n")
   strbuf_push(sf_sb, strbuf_finish(sf_entries))
@@ -735,7 +919,7 @@ pub fn package_android_apk(
   strbuf_free(sf_sb)
   let sf_bytes: VecI64 = apk_bytes_from_str(sf_str)
 
-  # Sign CERT.SF -> PKCS#7 DER CERT.RSA using OpenSSL (auto-generated debug cert or --keystore PEM)
+  # Reuse ONE RSA keypair/cert for BOTH APK v1 (CERT.RSA) and APK v2 (0x7109871a)
   let tmp_sf: str = sys_tmp_path("axm_cert_sf")
   let tmp_rsa: str = sys_tmp_path("axm_cert_rsa")
   let tmp_key: str = sys_tmp_path("axm_dbg_key")
@@ -743,7 +927,11 @@ pub fn package_android_apk(
   fs_write_file(tmp_sf, sf_str)
   let mut rsa_bytes: VecI64 = vec_i64_new()
   let mut rc_sig: i64 = 1
+  let mut use_crt: str = tmp_crt
+  let mut use_key: str = tmp_key
   if str_len(keystore_path) > 0 && fs_exists(keystore_path) {
+    use_crt = keystore_path
+    use_key = keystore_path
     let scmd: str = str_concat("openssl cms -sign -binary -nodetach -md sha1 -signer \"", str_concat(keystore_path, str_concat("\" -inkey \"", str_concat(keystore_path, str_concat("\" -outform DER -in \"", str_concat(tmp_sf, str_concat("\" -out \"", str_concat(tmp_rsa, "\" 2>/dev/null"))))))))
     rc_sig = sys_exec(scmd)
   } else {
@@ -758,15 +946,10 @@ pub fn package_android_apk(
     for i in 0..vec_i64_len(tmp_rb) { vec_i64_push(rsa_bytes, vec_i64_get(tmp_rb, i)) }
     vec_i64_free(tmp_rb)
   } else {
-    # Fallback unsigned placeholder bytes if openssl absent
     rsa_bytes = apk_bytes_from_str("AXM-V1-UNSIGNED")
   }
-  sys_remove_file(tmp_sf)
-  sys_remove_file(tmp_rsa)
-  sys_remove_file(tmp_key)
-  sys_remove_file(tmp_crt)
 
-  # Assemble ZIP archive with 4096-byte page alignment on uncompressed STORED .so files
+  # Assemble ZIP entries (with 4096-byte page alignment on uncompressed STORED .so files) + Central Directory
   let zip: VecI64 = vec_i64_new()
   let cd: VecI64 = vec_i64_new()
   let mut n_entries: i64 = 6
@@ -781,18 +964,44 @@ pub fn package_android_apk(
   zip_add_stored(zip, cd, "META-INF/CERT.SF", sf_bytes, 0)
   zip_add_stored(zip, cd, "META-INF/CERT.RSA", rsa_bytes, 0)
 
-  let cd_off: i64 = vec_i64_len(zip)
+  let cd_off_old: i64 = vec_i64_len(zip)
   let cd_sz: i64 = vec_i64_len(cd)
-  for i in 0..cd_sz { vec_i64_push(zip, vec_i64_get(cd, i)) }
 
-  # End of central directory (EOCD)
+  # Build EOCD with cd_off = cd_off_old for APK v2 digest calculation
+  let eocd_orig: VecI64 = vec_i64_new()
+  apk_u32(eocd_orig, 0x06054B50)
+  apk_u16(eocd_orig, 0)
+  apk_u16(eocd_orig, 0)
+  apk_u16(eocd_orig, n_entries)
+  apk_u16(eocd_orig, n_entries)
+  apk_u32(eocd_orig, cd_sz)
+  apk_u32(eocd_orig, cd_off_old)
+  apk_u16(eocd_orig, 0)
+
+  # Build APK Signature Scheme v2 block and insert immediately before Central Directory
+  let mut sig_block: VecI64 = vec_i64_new()
+  if rc_sig == 0 && fs_exists(use_crt) && fs_exists(use_key) {
+    vec_i64_free(sig_block)
+    sig_block = build_apk_v2_signing_block(zip, cd, eocd_orig, use_crt, use_key)
+  }
+  let sig_block_sz: i64 = vec_i64_len(sig_block)
+  let cd_off_new: i64 = (cd_off_old & 0x7FFFFFFF) + (sig_block_sz & 0x7FFFFFFF)
+
+  sys_remove_file(tmp_sf)
+  sys_remove_file(tmp_rsa)
+  sys_remove_file(tmp_key)
+  sys_remove_file(tmp_crt)
+
+  # Append APK Signing Block + Central Directory + updated EOCD
+  for i in 0..sig_block_sz { vec_i64_push(zip, vec_i64_get(sig_block, i)) }
+  for i in 0..cd_sz { vec_i64_push(zip, vec_i64_get(cd, i)) }
   apk_u32(zip, 0x06054B50)
   apk_u16(zip, 0)
   apk_u16(zip, 0)
   apk_u16(zip, n_entries)
   apk_u16(zip, n_entries)
   apk_u32(zip, cd_sz)
-  apk_u32(zip, cd_off)
+  apk_u32(zip, cd_off_new)
   apk_u16(zip, 0)
 
   let ok: bool = fs_write_u8_vec(out_apk_path, zip) != 0
@@ -803,6 +1012,8 @@ pub fn package_android_apk(
   vec_i64_free(mf_bytes)
   vec_i64_free(sf_bytes)
   vec_i64_free(rsa_bytes)
+  vec_i64_free(eocd_orig)
+  vec_i64_free(sig_block)
   vec_i64_free(zip)
   vec_i64_free(cd)
   return ok

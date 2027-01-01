@@ -1,5 +1,5 @@
-# AXM-LANG 0.5.0-beta — Universal AI-First App, Web & Systems Toolchain
-> Standalone native self-hosted compiler (`axmc` in pure `.axm`, bit-exact 3-stage bootstrap, zero Node.js/JS deps). Packages signed Android `.apk` (zero Gradle/Java), WebAssembly 1.0 bundles (`dist/web/`), iOS `.app` bundles, Desktop X11 GUI binaries, and zero-libc native ELF64 executables. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
+# AXM-LANG 0.5.1-beta — Universal AI-First App, Web & Systems Toolchain
+> Standalone native self-hosted compiler (`axmc` in pure `.axm`, bit-exact 3-stage bootstrap, zero Node.js/JS deps). Packages v1+v2 signed Android `.apk` (zero Gradle/Java), WebAssembly 1.0 bundles (`dist/web/`), iOS `.app` bundles, Desktop X11 GUI binaries, and zero-libc native ELF64 executables. Creator: AYUSH MONDAL (TRB FIREOPS). Apache-2.0.
 
 ## Single Source of Truth
 - [Agent Guide](AGENTS.md) · [Skill File](skills/axm-lang/SKILL.md) · [Language Spec](docs/AXM_LLM_SPEC.md) · [Grammar](docs/axm_grammar.ebnf)
@@ -15,11 +15,11 @@
 - `axmc pkg add github.com/<owner>/<repo>@<tag>` (SHA-256 pinned in `axm.lock`)
 
 ## Universal App Packagers
-- `axmc build --apk [--keystore=<pem>]` -> `dist/<name>.apk` (binary AXML, `classes.dex`, 4KB-aligned `lib/arm64-v8a/libaxm_app.so`, APK v1 signature)
+- `axmc build --apk [--keystore=<pem>]` -> `dist/<name>.apk` (binary AXML, `classes.dex`, 4KB-aligned `lib/arm64-v8a/libaxm_app.so`, APK v1 + v2 signatures)
 - `axmc build --web` -> `dist/web/{app.wasm, index.html, axm_web_runtime.js (<4 KB)}`
 - `axmc build --ios` -> `dist/ios/<Name>.app/{Info.plist, libaxm_app.a, AxmUIKitShim.m}`
 - `axmc build --desktop` -> GUI binary (`dlopen("libX11.so.6")`, headless-safe)
 - `axmc build <file.axm> --target=native-x64 --release` (zero-libc ELF64) | `--release-unchecked`
 
 ## Standard Library (`std/`)
-- `core`, `math`, `str`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `fs`, `net`, `sys`, `json`, `sql` (`dlopen libsqlite3.so.0`), `http`, `crypto` (`sha256`, `hmac_sha256`, `csprng_u64`), `async`, `ui`, `android`, `web`, `test` (`MemFs`, `NetOffline`, `FixedClock`)
+- `core`, `math`, `str`, `buf`, `arena`, `vec`, `map`, `bitset`, `chan`, `simd`, `fs`, `net`, `sys`, `json`, `sql` (SQLite3 prepared statements, text/JSON rows, cross-platform dlopen), `http` (real GET/POST/PUT/DELETE + headers + cross-platform TLS probe), `crypto` (`sha256`, `hmac_sha256`, `csprng_u64`), `async`, `ui`, `android`, `web`, `test` (`MemFs`, `NetOffline`, `FixedClock`)

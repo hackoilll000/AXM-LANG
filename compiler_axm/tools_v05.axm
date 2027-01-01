@@ -1,4 +1,4 @@
-/// AXM-LANG v0.5.0-beta — Unified axm.toml parser, AI-Agent Introspection,
+/// AXM-LANG v0.5.1-beta — Unified axm.toml parser, AI-Agent Introspection,
 /// Scaffolder (`axm new`), Web/iOS/Desktop bundlers, and stdio LSP server.
 
 fn v05_trim(s: str) -> str {
@@ -131,17 +131,30 @@ fn fill_symbol_catalog(names: VecStr, sigs: VecStr, docs: VecStr) -> void {
   vec_str_push(names, "std.web.fetch"); vec_str_push(sigs, "pub fn fetch(url: str) -> str uses net"); vec_str_push(docs, "HTTP request via browser fetch API.")
   vec_str_push(names, "std.web.canvas_rect"); vec_str_push(sigs, "pub fn canvas_rect(x: i64, y: i64, w: i64, h: i64, color: str) -> void"); vec_str_push(docs, "Draw rectangle on HTML5 canvas.")
 
+  vec_str_push(names, "std.http.request"); vec_str_push(sigs, "pub fn request(method: str, url: str, headers: str, body: str) -> str uses net"); vec_str_push(docs, "Send HTTP/HTTPS request with explicit method, headers, and body.")
   vec_str_push(names, "std.http.get"); vec_str_push(sigs, "pub fn get(url: str) -> str uses net"); vec_str_push(docs, "Perform HTTP/1.1 or TLS HTTPS GET request.")
-  vec_str_push(names, "std.http.post"); vec_str_push(sigs, "pub fn post(url: str, body: str, content_type: str) -> str uses net"); vec_str_push(docs, "Perform HTTP/1.1 or TLS HTTPS POST request.")
-  vec_str_push(names, "std.http.serve_once"); vec_str_push(sigs, "pub fn serve_once(port: i64, response_body: str) -> i64 uses net"); vec_str_push(docs, "Serve one HTTP/1.1 JSON response.")
+  vec_str_push(names, "std.http.post"); vec_str_push(sigs, "pub fn post(url: str, body: str, content_type: str) -> str uses net"); vec_str_push(docs, "Perform HTTP/1.1 or TLS HTTPS POST request with Content-Type and body.")
+  vec_str_push(names, "std.http.put"); vec_str_push(sigs, "pub fn put(url: str, body: str, content_type: str) -> str uses net"); vec_str_push(docs, "Perform HTTP/1.1 or TLS HTTPS PUT request with Content-Type and body.")
+  vec_str_push(names, "std.http.delete"); vec_str_push(sigs, "pub fn delete(url: str) -> str uses net"); vec_str_push(docs, "Perform HTTP/1.1 or TLS HTTPS DELETE request.")
 
   vec_str_push(names, "std.json.escape"); vec_str_push(sigs, "pub fn escape(s: str) -> str"); vec_str_push(docs, "Escape string for JSON output.")
   vec_str_push(names, "std.json.object_str"); vec_str_push(sigs, "pub fn object_str(k: str, v: str) -> str"); vec_str_push(docs, "Format single-field JSON string object.")
   vec_str_push(names, "std.json.get_str"); vec_str_push(sigs, "pub fn get_str(doc: str, key: str) -> str"); vec_str_push(docs, "Extract string value by key from JSON object.")
 
-  vec_str_push(names, "std.sql.open"); vec_str_push(sigs, "pub fn open(path: str) -> i64 uses fs.read, fs.write"); vec_str_push(docs, "Open SQLite3 database (:memory: or file) via dlopen libsqlite3.so.0.")
+  vec_str_push(names, "std.sql.open"); vec_str_push(sigs, "pub fn open(path: str) -> i64 uses fs.read, fs.write"); vec_str_push(docs, "Open SQLite3 database (Linux .so, macOS .dylib, Windows .dll).")
   vec_str_push(names, "std.sql.exec"); vec_str_push(sigs, "pub fn exec(db: i64, sql: str) -> i64"); vec_str_push(docs, "Execute SQL statement.")
   vec_str_push(names, "std.sql.query_i64"); vec_str_push(sigs, "pub fn query_i64(db: i64, sql: str) -> i64"); vec_str_push(docs, "Execute scalar integer query.")
+  vec_str_push(names, "std.sql.query_str"); vec_str_push(sigs, "pub fn query_str(db: i64, sql: str) -> str"); vec_str_push(docs, "Execute scalar text query.")
+  vec_str_push(names, "std.sql.query_rows_json"); vec_str_push(sigs, "pub fn query_rows_json(db: i64, sql: str) -> str"); vec_str_push(docs, "Execute multi-column query returning JSON array of row objects.")
+  vec_str_push(names, "std.sql.stmt_prepare"); vec_str_push(sigs, "pub fn stmt_prepare(db: i64, sql: str) -> i64"); vec_str_push(docs, "Prepare parameterized SQL statement with '?' placeholders.")
+  vec_str_push(names, "std.sql.stmt_bind_str"); vec_str_push(sigs, "pub fn stmt_bind_str(stmt: i64, idx: i64, val: str) -> i64"); vec_str_push(docs, "Bind UTF-8 string parameter to prepared statement (1-indexed).")
+  vec_str_push(names, "std.sql.stmt_bind_i64"); vec_str_push(sigs, "pub fn stmt_bind_i64(stmt: i64, idx: i64, val: i64) -> i64"); vec_str_push(docs, "Bind i64 parameter to prepared statement (1-indexed).")
+  vec_str_push(names, "std.sql.stmt_step"); vec_str_push(sigs, "pub fn stmt_step(stmt: i64) -> i64"); vec_str_push(docs, "Advance prepared statement (100=ROW, 101=DONE).")
+  vec_str_push(names, "std.sql.stmt_col_str"); vec_str_push(sigs, "pub fn stmt_col_str(stmt: i64, col: i64) -> str"); vec_str_push(docs, "Read text column from current row (0-indexed).")
+  vec_str_push(names, "std.sql.stmt_col_i64"); vec_str_push(sigs, "pub fn stmt_col_i64(stmt: i64, col: i64) -> i64"); vec_str_push(docs, "Read i64 column from current row (0-indexed).")
+  vec_str_push(names, "std.sql.stmt_finalize"); vec_str_push(sigs, "pub fn stmt_finalize(stmt: i64) -> void"); vec_str_push(docs, "Finalize and free prepared statement.")
+  vec_str_push(names, "std.sql.last_insert_rowid"); vec_str_push(sigs, "pub fn last_insert_rowid(db: i64) -> i64"); vec_str_push(docs, "Return rowid of most recent INSERT.")
+  vec_str_push(names, "std.sql.changes"); vec_str_push(sigs, "pub fn changes(db: i64) -> i64"); vec_str_push(docs, "Return number of rows modified by last DML statement.")
   vec_str_push(names, "std.sql.close"); vec_str_push(sigs, "pub fn close(db: i64) -> void"); vec_str_push(docs, "Close SQLite3 database handle.")
 
   vec_str_push(names, "std.crypto.sha256"); vec_str_push(sigs, "pub fn sha256(msg: str) -> str"); vec_str_push(docs, "Compute lowercase hex SHA-256 digest (FIPS 180-4).")
@@ -236,7 +249,7 @@ pub fn cmd_new_project(kind: str, name: str) -> i64 uses fs.write, sys.proc {
 
   let mut main_src: str = "pub fn add(a: i64, b: i64) -> i64 { return a + b }\npub fn main() -> i32 {\n  let r: i64 = add(20, 22)\n  io.print(\"AXM app ready: {r}\")\n  return 0\n}\n"
   if str_eq(kind, "apk") {
-    main_src = "pub fn ANativeActivity_onCreate(state: i64, saved: i64, size: i64) -> i64 { return 0 }\npub fn JNI_OnLoad(vm: i64, reserved: i64) -> i64 { return 65542 }\npub fn add(a: i64, b: i64) -> i64 { return a + b }\npub fn main() -> i32 {\n  io.print(\"Hello Android APK from AXM-LANG 0.5.0-beta!\")\n  return 0\n}\n"
+    main_src = "pub fn ANativeActivity_onCreate(state: i64, saved: i64, size: i64) -> i64 { return 0 }\npub fn JNI_OnLoad(vm: i64, reserved: i64) -> i64 { return 65542 }\npub fn add(a: i64, b: i64) -> i64 { return a + b }\npub fn main() -> i32 {\n  io.print(\"Hello Android APK from AXM-LANG 0.5.1-beta!\")\n  return 0\n}\n"
   } else if str_eq(kind, "web") {
     main_src = "pub fn add(a: i64, b: i64) -> i64 { return a + b }\npub fn fib(n: i64) -> i64 {\n  if n <= 1 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\npub fn main() -> i32 { return 0 }\n"
   }
@@ -270,7 +283,7 @@ pub fn bundle_ios_app(a_path: str, app_name: str, bundle_id: str, ver: str, out_
   if !str_eq(a_path, dst_a) {
     sys_exec(str_concat("cp \"", str_concat(a_path, str_concat("\" \"", str_concat(dst_a, "\"")))))
   }
-  let shim: str = "// Minimal UIKit/Metal bridge generated by AXM-LANG 0.5.0-beta\n#if defined(__APPLE__)\n#import <UIKit/UIKit.h>\nextern int axm_main(void);\n@interface AxmAppDelegate : UIResponder <UIApplicationDelegate>\n@property (strong, nonatomic) UIWindow *window;\n@end\n@implementation AxmAppDelegate\n- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts { (void)app; (void)opts; axm_main(); return YES; }\n@end\n#endif\n"
+  let shim: str = "// Minimal UIKit/Metal bridge generated by AXM-LANG 0.5.1-beta\n#if defined(__APPLE__)\n#import <UIKit/UIKit.h>\nextern int axm_main(void);\n@interface AxmAppDelegate : UIResponder <UIApplicationDelegate>\n@property (strong, nonatomic) UIWindow *window;\n@end\n@implementation AxmAppDelegate\n- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts { (void)app; (void)opts; axm_main(); return YES; }\n@end\n#endif\n"
   fs_write_file(str_concat(app_dir, "/AxmUIKitShim.m"), shim)
   return true
 }
@@ -363,7 +376,7 @@ pub fn run_lsp_stdio() -> i64 uses fs.read, fs.write {
     let method: str = lsp_json_extract_str(body, "method")
     let id: str = lsp_json_extract_id(body)
     if str_eq(method, "initialize") {
-      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"axm-lsp\",\"version\":\"0.5.0-beta\"}}}")))
+      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"axm-lsp\",\"version\":\"0.5.1-beta\"}}}")))
     } else if str_eq(method, "shutdown") {
       lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":null}")))
     } else if str_eq(method, "exit") {
@@ -407,7 +420,7 @@ pub fn run_lsp_stdio() -> i64 uses fs.read, fs.write {
       lsp_send(strbuf_finish(sb))
       strbuf_free(sb)
     } else if str_eq(method, "textDocument/hover") {
-      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**AXM-LANG 0.5.0-beta** symbol\"}}}")))
+      lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**AXM-LANG 0.5.1-beta** symbol\"}}}")))
     } else if str_eq(method, "textDocument/completion") {
       lsp_send(str_concat("{\"jsonrpc\":\"2.0\",\"id\":", str_concat(id, ",\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"io.print\",\"kind\":3},{\"label\":\"std.android.toast\",\"kind\":3},{\"label\":\"std.ui.window\",\"kind\":3},{\"label\":\"std.http.get\",\"kind\":3},{\"label\":\"std.sql.open\",\"kind\":3},{\"label\":\"std.crypto.sha256\",\"kind\":3}]}}")))
     } else if str_eq(method, "textDocument/definition") {

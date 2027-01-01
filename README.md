@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://hackoilll000.github.io/AXM-LANG/"><img src="https://img.shields.io/badge/GitHub%20Pages-Official%20Website-0EA5E9?style=flat-square&amp;labelColor=0F172A" alt="Official Website" /></a>
-  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-0.3.0--beta-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 0.3.0-beta" /></a>
+  <a href="https://github.com/hackoilll000/AXM-LANG/releases"><img src="https://img.shields.io/badge/version-0.5.1--beta-34D399?style=flat-square&amp;labelColor=0F172A" alt="Version 0.5.1-beta" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-38BDF8?style=flat-square&amp;labelColor=0F172A" alt="Apache-2.0 License" /></a>
   <a href="./bootstrap/stage0-ts/axm/tests.ts"><img src="https://img.shields.io/badge/TS%20tests-250%2F250%20passing-34D399?style=flat-square&amp;labelColor=0F172A" alt="250/250 TS tests passing" /></a>
   <a href="./.github/workflows/verify-and-bench.yml"><img src="https://github.com/hackoilll000/AXM-LANG/actions/workflows/verify-and-bench.yml/badge.svg" alt="Independent Proof &amp; Fair Benchmarks" /></a>
@@ -21,13 +21,13 @@
   </a>
 </p>
 
-# AXM-LANG (v0.3.0-beta — Universal OS/Chip Targets, Generics/Traits, C-ABI FFI & AI-Agent DX)
+# AXM-LANG (v0.5.1-beta — Universal AI-First App, Web & Systems Toolchain)
 
 **Created by Ayush Mondal — [TRB FireOps YouTube Channel](https://www.youtube.com/channel/UCvZOqChEy0RztDfZP5ag1ZQ)**  
 **Official Website & Documentation:** [https://hackoilll000.github.io/AXM-LANG/](https://hackoilll000.github.io/AXM-LANG/)  
 **Companion Motion Engine:** [KINETA](https://github.com/hackoilll000/KINETA)
 
-**AXM** (`.axm`) is an open-source, offline-first, **self-hosting systems language** created by **Ayush Mondal (TRB FireOps)** with direct binary emission for Linux ELF64 (`x86_64` / `AArch64` / `RV64GC`), Windows PE32+ (`win-x64` `.exe`/`.dll`), Apple Mach-O 64 (`macos-arm64` / `ios-arm64` exe/`.dylib`/`.a`), Android zero-glibc `.so` (`android-arm64` / `android-armv7`), bare-metal `no_std` ELF32 (`bare-arm32` / `bare-rv32`), WebAssembly/WASI, and SPIR-V/WGSL (with ISO C11 kept as the differential oracle and FFI/complex-AST execution path). Version **`0.3.0-beta`** adds monomorphized generics and traits (`AXM-TRAIT-001`), tagged `enum` + exhaustive `match` (`AXM-MATCH-001`), `Result<T, E>` / `Option<T>` with `?`, bidirectional C-ABI FFI (`extern "C"`, `export fn`, `--emit-header`, `--link=`), structured `--error-format=json` diagnostics with `span`/`suggested_fix`, deterministic property fuzzing (`axmc test --fuzz` with `forall` shrinking), `axmc fmt`, and offline SHA-256 `axmc pkg` (`axm.lock`). Non-Linux target headers (PE32+, Mach-O 64, Android `.so`, bare-metal ELF32) are verified structurally; host execution requires native OS SDKs or QEMU. It keeps a **bit-exact self-hosting fixed point** (`stage2.c === stage3.c`, `SHA-256: f49fde8693cd2782ef968ce582c743593f2bb52d7c147fec80253ba542ba1f9f`, `1,522,040`-byte native binary `axmc_stage2 === axmc_stage3`, `SHA-256: ed1c92fcdc39018203b56ba1c4a4c200f6dd024b1d627fa9c83fd28d869a3988`, 0 GCC `-Wall -Wextra` warnings, zero Node.js/V8 dependencies), **compile-time `mut`/`move` ownership, linear types (`AXM-LIN-303/304`), refinement types (`AXM-REF-401`), compile-time effects (`AXM-EFF-501`)**, and **`Secret<T>` taint tracking** (`AXM-SEC-201`).
+**AXM** (`.axm`) is an open-source, offline-first, **self-hosting systems language** created by **Ayush Mondal (TRB FireOps)** with direct binary emission for Linux ELF64 (`x86_64` / `AArch64` / `RV64GC`), Windows PE32+ (`win-x64` `.exe`/`.dll`), Apple Mach-O 64 (`macos-arm64` / `ios-arm64` exe/`.dylib`/`.a`), Android zero-glibc `.so` (`android-arm64` / `android-armv7`), bare-metal `no_std` ELF32 (`bare-arm32` / `bare-rv32`), WebAssembly/WASI, and SPIR-V/WGSL (with ISO C11 kept as the differential oracle and FFI/complex-AST execution path). Version **`0.5.1-beta`** delivers **real `std/http` (`GET`/`POST`/`PUT`/`DELETE` + custom headers + request bodies + cross-platform system TLS probing)**, **hardened `std/sql` (parameterized `?` prepared statements, text/JSON row reads, `last_insert_rowid`, `changes`, cross-platform SQLite3 loader)**, **Android 11–16 APK Signature Scheme v2 (`APK Sig Block 42` + ID `0x7109871a` + 1 MiB chunked SHA-256 + RSA-SHA256 + `X-Android-APK-Signed: 2`) alongside v1**, and **one-line `curl | bash` / `install.ps1` installers with SHA-256 verification and GitHub Actions release CI**. It preserves zero-libc native speed, `axmc lsp`, universal `--apk`/`--web`/`--ios`/`--desktop` packagers, `Secret<T>` taint tracking (`AXM-SEC-201`), monomorphized generics/traits, and `Result<T, E>`/`Option<T>`.
 
 Every claim is backed by runnable verification scripts and GitHub Actions workflows ([`.github/workflows/verify-and-bench.yml`](./.github/workflows/verify-and-bench.yml), [`.github/workflows/release.yml`](./.github/workflows/release.yml)):
 - `bash scripts/bootstrap.sh` — 3-stage self-host fixed-point SHA-256 + `ldd` check
@@ -42,7 +42,7 @@ Every claim is backed by runnable verification scripts and GitHub Actions workfl
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hackoilll000/AXM-LANG/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/hackoilll000/AXM-LANG/main/install.sh | bash
 ```
 
 **Windows (PowerShell x64):**

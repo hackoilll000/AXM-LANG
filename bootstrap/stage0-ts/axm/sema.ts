@@ -27,7 +27,7 @@ export interface SemaReport {
 }
 
 const CALL_CAPABILITY_MAP: Array<{ pattern: RegExp; cap: string; label: string }> = [
-  { pattern: /\b(http\.|fetch\(|net\.|net_tcp_connect\(|net_tcp_listen\(|net_tcp_accept\(|net_send\(|net_recv\(|net_http_get\(|net_tcp_close\(|net_socket\(|net_bind|net_listen\(|net_accept\(|net_connect|net_read\(|net_write\(|net_close\(|async_http_serve\(|async_http_serve_n\(|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
+  { pattern: /\b(http\.|fetch\(|net\.|net_tcp_connect\(|net_tcp_listen\(|net_tcp_accept\(|net_send\(|net_recv\(|net_http_get\(|net_http_request\(|net_tcp_close\(|net_socket\(|net_bind|net_listen\(|net_accept\(|net_connect|net_read\(|net_write\(|net_close\(|async_http_serve\(|async_http_serve_n\(|sync\.p2p|std\.net|std\.http|socket\()/gi, cap: 'net', label: 'Network access' },
   { pattern: /\b(fs\.read|fs\.exists|fs\.file_size|read_file\(|fs_read_file\(|fs_exists\(|fs_file_size\(|std\.fs\.read)/gi, cap: 'fs.read', label: 'Filesystem read' },
   { pattern: /\b(fs\.write|write_file\(|fs_write_file\(|std\.fs\.write|std\.vault\.commit)/gi, cap: 'fs.write', label: 'Filesystem write' },
   { pattern: /\b(std\.sys\.env|env\.get\()/gi, cap: 'env', label: 'Environment variable read' },
@@ -908,7 +908,7 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'map_i64_new', 'map_i64_set', 'map_i64_get', 'map_i64_has', 'map_i64_len', 'map_i64_free',
   'fs_read_file', 'fs_write_file', 'fs_write_u8_vec', 'fs_chmod_exec', 'fs_exists', 'fs_file_size', 'fs_mmap_read', 'fs_mmap_close',
   'i64_mulh', 'u64_mulh', 'u64_shr', 'f64_str_to_bits',
-  'net_tcp_listen', 'net_tcp_accept', 'net_tcp_connect', 'net_send', 'net_recv', 'net_tcp_close', 'net_http_get',
+  'net_tcp_listen', 'net_tcp_accept', 'net_tcp_connect', 'net_send', 'net_recv', 'net_tcp_close', 'net_http_get', 'net_http_request',
   'net_socket', 'net_bind', 'net_bind_ipv4', 'net_listen', 'net_accept', 'net_connect', 'net_connect_ipv4', 'net_read', 'net_write', 'net_close',
   'json_get_str', 'json_get_i64', 'json_has_key', 'json_is_valid', 'json_has_path', 'json_get_val_as_str', 'json_get_path_as_str',
   'json_slice_is_valid', 'json_slice_match_path', 'json_slice_scan_record', 'json_slice_find_val_end',
@@ -933,7 +933,7 @@ const BUILTIN_GLOBAL_SYMBOLS = new Set<string>([
   'str_char_at', 'str_substr', 'str_concat', 'str_index_of', 'i64_to_str', 'char_to_str', 'str_to_i64',
   'sys_argc', 'sys_argv', 'sys_exec', 'sys_getenv', 'sys_eprintln', 'sys_eprint', 'sys_print_raw', 'sys_flush', 'sys_stdin_line', 'sys_stdin_read', 'sys_tmp_path', 'sys_remove_file', 'sys_path_dir', 'sys_path_join', 'sys_time_ms', 'sys_time_us',
   'sys_clock_ns', 'sys_mmap', 'sys_munmap', 'sys_open', 'sys_read', 'sys_write', 'sys_close', 'sys_socket', 'sys_listen', 'sys_accept',
-  'hmac_sha256', 'csprng_u64', 'sql_open', 'sql_exec', 'sql_query_i64', 'sql_close',
+  'hmac_sha256', 'csprng_u64', 'sql_open', 'sql_exec', 'sql_query_i64', 'sql_query_str', 'sql_query_rows_json', 'sql_stmt_prepare', 'sql_stmt_bind_str', 'sql_stmt_bind_i64', 'sql_stmt_step', 'sql_stmt_col_str', 'sql_stmt_col_i64', 'sql_stmt_finalize', 'sql_last_insert_rowid', 'sql_changes', 'sql_close',
 ]);
 
 function findClosestSymbol(target: string, scope: Set<string>, globals: Set<string>): string | null {
